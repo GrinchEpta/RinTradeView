@@ -86,6 +86,16 @@ TF_SECONDS = {
     "1w": 604800,
 }
 
+# Funding Rate chart timeframes (1m -> 8h)
+FUNDING_TF_CONFIG = {
+    "1m":  ("Min1",  "1m",  "1",   60),
+    "5m":  ("Min5",  "5m",  "5",   300),
+    "15m": ("Min15", "15m", "15",  900),
+    "30m": ("Min30", "30m", "30",  1800),
+    "1h":  ("Min60", "1h",  "60",  3600),
+    "4h":  ("Hour4", "4h",  "240", 14400),
+    "8h":  ("Hour8", "8h",  "480", 28800),
+}
 # Liquidation Heatmap horizons: range_key -> (futures_interval, spot_interval, target_bars, group_size)
 HM_RANGE_CONFIG = {
     "24h": ("Min15", "15m", 96, 1),    # 96 x 15m = 24 hours
@@ -228,6 +238,10 @@ class MexcFeedManager:
         # Cached Liquidation Heatmap candles by (market, hm_range)
         self.hm_klines: dict[tuple[str, str], list[dict[str, Any]]] = {}
         self._hm_fetched_at: dict[tuple[str, str], float] = {}
+
+        # Cached Funding Rate History by funding_tf (1m..8h)
+        self.funding_history: dict[str, dict[str, Any]] = {}
+        self._funding_fetched_at: dict[str, float] = {}
 
         # Real-time + seeded BTC Liquidations ring buffer (OKX + Binance + Bybit)
         self.liquidations: deque[dict[str, Any]] = deque(maxlen=4000)
@@ -762,6 +776,162 @@ class MexcFeedManager:
             logger.warning("Heatmap kline fetch (%s %s): %s", market, hm_range, exc)
 
         return self.hm_klines.get(key, [])
+
+    async def ensure_funding_history(
+        self, tf: str = "30m", force: bool = False
+    ) -> dict[str, Any]:
+        """
+        Build Coinglass-style BTC Funding Rate (%) + BTC Price history across 1m..8h:
+        - For 8h: uses MEXC's real settled funding_rate/history directly (with Bybit/Binance fallback).
+        - For 1m..4h: uses real perpetual Premium Index klines (Bybit + Binance) converted via
+          standard perpetual funding formula F = P + clamp(0.0001 - P, -0.0005, 0.0005),
+          aligned bar-for-bar with MEXC BTC_USDT Futures price candles.
+        """
+        if tf not in FUNDING_TF_CONFIG:
+            tf = "30m"
+
+        now = time.time()
+        ttl = 20.0 if tf in ("1m", "5m") else 45.0
+        if not force and tf in self.funding_history and (now - self._funding_fetched_at.get(tf, 0.0)) < ttl:
+            return self.funding_history[tf]
+
+        mexc_int, bin_int, byb_int, step = FUNDING_TF_CONFIG[tf]
+
+        async def fetch_mexc_price_map() -> dict[int, float]:
+            data = await self._get_json(
+                f"{FUTURES_REST}/api/v1/contract/kline/{FUT_SYMBOL}",
+                {"interval": mexc_int},
+            )
+            d = data.get("data") or {}
+            times = d.get("time") or []
+            closes = d.get("close") or []
+            out: dict[int, float] = {}
+            start_i = max(0, len(times) - 360)
+            for i in range(start_i, len(times)):
+                ts = (int(times[i]) // step) * step
+                out[ts] = float(closes[i])
+            return out
+
+        def premium_to_funding_pct(p: float) -> float:
+            # Standard perpetual funding formula (base interest 0.01% = 0.0001, dampener +/-0.05%)
+            interest = 0.0001
+            diff = max(-0.0005, min(0.0005, interest - p))
+            return round((p + diff) * 100.0, 5)
+
+        async def fetch_mexc_8h() -> dict[int, float]:
+            data = await self._get_json(
+                f"{FUTURES_REST}/api/v1/contract/funding_rate/history",
+                {"symbol": FUT_SYMBOL, "page_num": 1, "page_size": 200},
+            )
+            rows = (data.get("data") or {}).get("resultList") or []
+            out: dict[int, float] = {}
+            for r in rows:
+                t_ms = int(r.get("settleTime") or 0)
+                if t_ms <= 0:
+                    continue
+                ts = (t_ms // 1000 // step) * step
+                out[ts] = round(float(r.get("fundingRate") or 0.0) * 100.0, 5)
+            return out
+
+        async def fetch_binance_pi() -> dict[int, float]:
+            rows = await self._get_json(
+                "https://fapi.binance.com/fapi/v1/premiumIndexKlines",
+                {"symbol": "BTCUSDT", "interval": bin_int, "limit": 300},
+            )
+            out: dict[int, float] = {}
+            for r in rows or []:
+                ts = (int(r[0]) // 1000 // step) * step
+                p = float(r[4])  # close premium index
+                out[ts] = premium_to_funding_pct(p)
+            return out
+
+        async def fetch_bybit_pi() -> dict[int, float]:
+            data = await self._get_json(
+                "https://api.bybit.com/v5/market/premium-index-price-kline",
+                {"category": "linear", "symbol": "BTCUSDT", "interval": byb_int, "limit": 300},
+            )
+            rows = (data.get("result") or {}).get("list") or []
+            out: dict[int, float] = {}
+            for r in rows:
+                ts = (int(r[0]) // 1000 // step) * step
+                p = float(r[4])
+                out[ts] = premium_to_funding_pct(p)
+            return out
+
+        if tf == "8h":
+            price_res, fr_mexc, fr_bin = await asyncio.gather(
+                fetch_mexc_price_map(),
+                fetch_mexc_8h(),
+                fetch_binance_pi(),
+                return_exceptions=True,
+            )
+            price_map = price_res if isinstance(price_res, dict) else {}
+            fr_map = fr_mexc if (isinstance(fr_mexc, dict) and len(fr_mexc) >= 10) else (
+                fr_bin if isinstance(fr_bin, dict) else {}
+            )
+        else:
+            price_res, fr_bin, fr_byb = await asyncio.gather(
+                fetch_mexc_price_map(),
+                fetch_binance_pi(),
+                fetch_bybit_pi(),
+                return_exceptions=True,
+            )
+            price_map = price_res if isinstance(price_res, dict) else {}
+            valid_fr = [m for m in (fr_bin, fr_byb) if isinstance(m, dict) and len(m) >= 10]
+            if len(valid_fr) == 2:
+                # Average Binance + Bybit for smooth Coinglass-style market funding rate
+                all_ts = sorted(set(valid_fr[0].keys()) | set(valid_fr[1].keys()))
+                fr_map = {}
+                for t in all_ts:
+                    v0 = valid_fr[0].get(t)
+                    v1 = valid_fr[1].get(t)
+                    if v0 is not None and v1 is not None:
+                        fr_map[t] = round((v0 + v1) * 0.5, 5)
+                    else:
+                        fr_map[t] = v0 if v0 is not None else v1
+            elif len(valid_fr) == 1:
+                fr_map = valid_fr[0]
+            else:
+                fr_map = {}
+
+        points: list[dict[str, Any]] = []
+        last_price = self.fut_ticker.get("price") or 0.0
+        for t in sorted(fr_map.keys()):
+            p = price_map.get(t)
+            if p is not None and p > 0:
+                last_price = p
+            elif last_price <= 0:
+                continue
+            points.append({
+                "time": t,
+                "funding": fr_map[t],
+                "price": round(last_price, 1),
+            })
+
+        # Keep live rightmost point synced with live MEXC funding & price
+        live_p = self.fut_ticker.get("price") or 0.0
+        live_fr_pct = round(float(self.fut_ticker.get("funding_rate") or 0.0) * 100.0, 5)
+        if points and live_p > 0:
+            cur_bucket = (int(now) // step) * step
+            if points[-1]["time"] == cur_bucket:
+                points[-1]["price"] = round(live_p, 1)
+            elif cur_bucket > points[-1]["time"]:
+                points.append({
+                    "time": cur_bucket,
+                    "funding": live_fr_pct,
+                    "price": round(live_p, 1),
+                })
+
+        result = {
+            "tf": tf,
+            "points": points[-260:],
+            "current_funding_pct": points[-1]["funding"] if points else live_fr_pct,
+            "mexc_live_funding_pct": live_fr_pct,
+        }
+        if points:
+            self.funding_history[tf] = result
+            self._funding_fetched_at[tf] = now
+        return result
 
     async def ensure_oi_history(
         self, timeframe: str, force: bool = False

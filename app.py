@@ -50,7 +50,7 @@ except ImportError:
 from aiohttp import WSMsgType, web
 
 from analyzer import MarketAnalyzer
-from mexc_client import HM_RANGE_CONFIG, MexcFeedManager, TF_SECONDS
+from mexc_client import FUNDING_TF_CONFIG, HM_RANGE_CONFIG, MexcFeedManager, TF_SECONDS
 
 logging.basicConfig(
     level=logging.INFO,
@@ -409,6 +409,14 @@ class RadarServer:
             content_type="application/json",
         )
 
+    async def handle_funding(self, request: web.Request) -> web.Response:
+        """Return Coinglass-style Funding Rate (%) + BTC Price history for 1m..8h."""
+        tf = request.query.get("tf", "30m")
+        if tf not in FUNDING_TF_CONFIG:
+            tf = "30m"
+        data = await self.feed.ensure_funding_history(tf=tf)
+        return web.Response(text=fast_dumps(data), content_type="application/json")
+
     async def handle_ws(self, request: web.Request) -> web.WebSocketResponse:
         ws = web.WebSocketResponse(heartbeat=20.0, compress=False)
         await ws.prepare(request)
@@ -494,6 +502,7 @@ def create_app() -> web.Application:
     app.router.add_get("/api/health", radar.handle_health)
     app.router.add_get("/api/state", radar.handle_state)
     app.router.add_get("/api/history", radar.handle_history)
+    app.router.add_get("/api/funding", radar.handle_funding)
     app.router.add_get("/ws", radar.handle_ws)
     app.router.add_static("/static", STATIC_DIR, show_index=False)
     return app
