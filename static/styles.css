@@ -1000,6 +1000,52 @@ body.resizing-chart {
 #osc-overlay-canvas.drawing-active {
   pointer-events: auto;
   cursor: crosshair;
+  touch-action: none !important;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.draw-lock-badge {
+  position: absolute;
+  top: 8px;
+  left: 10px;
+  z-index: 15;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  background: rgba(15, 23, 42, 0.92);
+  border: 1px solid var(--accent);
+  color: #e2e8f0;
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 4px 8px 4px 10px;
+  border-radius: 999px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4);
+}
+
+.draw-lock-badge button {
+  border: none;
+  background: var(--accent);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.hist-loading-badge {
+  position: absolute;
+  top: 8px;
+  right: 76px;
+  z-index: 14;
+  background: rgba(15, 23, 42, 0.88);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 11px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  pointer-events: none;
 }
 
 /* TradingView-Style Drawing Toolbar */

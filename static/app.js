@@ -27,6 +27,8 @@
     reconnectTimer: null,
     chartInitialized: false,
     lastCandleSetKey: "",
+    loadingHistory: false,
+    hasMoreHistory: true,
     lastFutPrice: 0,
     lastSpotPrice: 0,
     lastZonesHash: "",
@@ -435,17 +437,147 @@
     },
   });
 
-  // Sync main chart time range -> RSI/CCI subchart
+  // Sync main chart time range -> RSI/CCI subchart + infinite scroll-left history loader
   let syncingRange = false;
   chart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
     scheduleOverlayDraw();
-    if (!range || syncingRange) return;
+    if (!range) return;
+    if (range.from < 25 && !state.loadingHistory && state.hasMoreHistory && state.candles.length >= 20) {
+      loadOlderHistory();
+    }
+    if (syncingRange) return;
     syncingRange = true;
     try {
       oscChart.timeScale().setVisibleLogicalRange(range);
     } catch (_) {}
     syncingRange = false;
   });
+
+  function computeOscillatorsClient(candles) {
+    const n = candles.length;
+    const rsiP = 14;
+    const cciP = 20;
+    const rsi = [];
+    const cci = [];
+    if (n < cciP + 2) return { rsi, cci };
+
+    let avgGain = 0;
+    let avgLoss = 0;
+    for (let i = 1; i <= rsiP; i++) {
+      const d = candles[i].close - candles[i - 1].close;
+      if (d > 0) avgGain += d;
+      else avgLoss -= d;
+    }
+    avgGain /= rsiP;
+    avgLoss /= rsiP;
+
+    for (let i = rsiP; i < n; i++) {
+      if (i > rsiP) {
+        const d = candles[i].close - candles[i - 1].close;
+        const g = d > 0 ? d : 0;
+        const l = d < 0 ? -d : 0;
+        avgGain = (avgGain * (rsiP - 1) + g) / rsiP;
+        avgLoss = (avgLoss * (rsiP - 1) + l) / rsiP;
+      }
+      const val = avgLoss <= 1e-12 ? (avgGain > 0 ? 100 : 50) : 100 - 100 / (1 + avgGain / avgLoss);
+      rsi.push({ time: candles[i].time, value: Number(val.toFixed(2)) });
+    }
+
+    const tp = candles.map((c) => (c.high + c.low + c.close) / 3);
+    for (let i = cciP - 1; i < n; i++) {
+      let sum = 0;
+      for (let k = i - cciP + 1; k <= i; k++) sum += tp[k];
+      const sma = sum / cciP;
+      let mad = 0;
+      for (let k = i - cciP + 1; k <= i; k++) mad += Math.abs(tp[k] - sma);
+      mad /= cciP;
+      const v = mad <= 1e-12 ? 0 : Math.max(-400, Math.min(400, (tp[i] - sma) / (0.015 * mad)));
+      cci.push({ time: candles[i].time, value: Number(v.toFixed(1)) });
+    }
+    return { rsi, cci };
+  }
+
+  async function loadOlderHistory() {
+    if (state.loadingHistory || !state.hasMoreHistory || !state.candles.length) return;
+    const reqKey = `${state.market}-${state.tf}`;
+    const oldestTime = state.candles[0].time;
+    state.loadingHistory = true;
+    const badge = $("hist-loading-badge");
+    if (badge) badge.classList.remove("hidden");
+
+    try {
+      const resp = await fetch(`/api/history?market=${state.market}&tf=${state.tf}&before=${oldestTime}`);
+      if (!resp.ok) {
+        state.hasMoreHistory = false;
+        return;
+      }
+      const data = await resp.json();
+      // Ignore stale response if user switched timeframe/market while fetching
+      if (`${state.market}-${state.tf}` !== reqKey) return;
+
+      const older = Array.isArray(data.candles) ? data.candles : [];
+      if (!older.length) {
+        state.hasMoreHistory = false;
+        return;
+      }
+
+      const existingFirst = state.candles[0].time;
+      const uniqueOlder = older.filter((c) => c.time < existingFirst);
+      if (!uniqueOlder.length) {
+        state.hasMoreHistory = false;
+        return;
+      }
+
+      const prevRange = chart.timeScale().getVisibleLogicalRange();
+      state.candles = [...uniqueOlder, ...state.candles];
+      state.hasMoreHistory = Boolean(data.has_more);
+
+      candleSeries.setData(
+        state.candles.map((c) => ({
+          time: c.time,
+          open: c.open,
+          high: c.high,
+          low: c.low,
+          close: c.close,
+        }))
+      );
+      volumeSeries.setData(
+        state.candles.map((c) => ({
+          time: c.time,
+          value: c.volume,
+          color: c.close >= c.open ? hexToRgba(theme.candleUp, 0.35) : hexToRgba(theme.candleDown, 0.35),
+        }))
+      );
+
+      // Recompute RSI/CCI across full extended history so subchart scrolls back seamlessly too!
+      const oscFull = computeOscillatorsClient(state.candles);
+      if (oscFull.rsi.length) rsiSeries.setData(oscFull.rsi);
+      if (oscFull.cci.length) cciSeries.setData(oscFull.cci);
+
+      // Keep viewport anchored on the exact same candles (zero jump!)
+      if (prevRange) {
+        const shift = uniqueOlder.length;
+        syncingRange = true;
+        try {
+          chart.timeScale().setVisibleLogicalRange({
+            from: prevRange.from + shift,
+            to: prevRange.to + shift,
+          });
+          oscChart.timeScale().setVisibleLogicalRange({
+            from: prevRange.from + shift,
+            to: prevRange.to + shift,
+          });
+        } catch (_) {}
+        syncingRange = false;
+      }
+      scheduleOverlayDraw();
+    } catch (_) {
+      // keep silent; retry on next scroll
+    } finally {
+      state.loadingHistory = false;
+      if (badge) badge.classList.add("hidden");
+    }
+  }
   oscChart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
     scheduleOverlayDraw();
     if (!range || syncingRange) return;
@@ -635,44 +767,45 @@
       }
     }
 
-    // 1. Order Book Liquidity Heatmap Bars (along right edge of plot, with de-cluttered wall labels)
+    // 1. Order Book Liquidity Heatmap Bars (sleek narrow ribbon hugging the far-right edge!)
     if (state.layers.liq && Array.isArray(liq.clusters)) {
-      const maxBarW = Math.min(95, plotW * 0.13);
-      // Track last drawn label Y to prevent text overlap
+      const isCompactPlot = plotW < 520;
+      const maxBarW = isCompactPlot ? 24 : Math.min(48, plotW * 0.065);
       const drawnLabelYs = [];
-      // Sort biggest walls first so the strongest walls get priority labels
       const wallCandidates = liq.clusters
         .filter((c) => c.is_wall)
         .sort((a, b) => b.total_usd - a.total_usd)
-        .slice(0, 6);
+        .slice(0, 4);
       const wallLabelSet = new Set(wallCandidates.map((c) => `${c.side}-${c.price}`));
 
       for (const cl of liq.clusters) {
         const y = candleSeries.priceToCoordinate(cl.price);
         if (y === null || y < -10 || y > plotH + 10) continue;
 
-        const barW = Math.max(8, cl.intensity * maxBarW);
-        const barH = cl.is_wall ? 6 : 3.5;
+        const barW = Math.max(4, cl.intensity * maxBarW);
+        const barH = isCompactPlot ? (cl.is_wall ? 3.5 : 2) : (cl.is_wall ? 4.5 : 2.5);
         const isBid = cl.side === "bid";
 
         overlayCtx.fillStyle = isBid
-          ? hexToRgba(theme.bull, cl.is_wall ? 0.52 : 0.25)
-          : hexToRgba(theme.bear, cl.is_wall ? 0.52 : 0.25);
+          ? hexToRgba(theme.bull, cl.is_wall ? 0.42 : 0.2)
+          : hexToRgba(theme.bear, cl.is_wall ? 0.42 : 0.2);
         overlayCtx.fillRect(plotW - barW, y - barH / 2, barW, barH);
 
+        // Hide floating USD text on smartphones so candles stay 100% unobstructed
         const clearOfZones = zoneMidYs.every((zy) => Math.abs(zy - y) >= 20);
         if (
+          !isCompactPlot &&
           wallLabelSet.has(`${cl.side}-${cl.price}`) &&
           clearOfZones &&
           drawnLabelYs.every((ly) => Math.abs(ly - y) >= 18)
         ) {
           drawnLabelYs.push(y);
           const lbl = cl.total_fmt;
-          overlayCtx.font = "600 10px ui-monospace, Consolas, monospace";
+          overlayCtx.font = "600 9.5px ui-monospace, Consolas, monospace";
           const tw = overlayCtx.measureText(lbl).width;
-          const lx = plotW - barW - 6;
-          overlayCtx.fillStyle = hexToRgba(theme.btcBg, 0.85);
-          overlayCtx.fillRect(lx - tw - 4, y - 7, tw + 7, 14);
+          const lx = plotW - barW - 4;
+          overlayCtx.fillStyle = hexToRgba(theme.btcBg, 0.82);
+          overlayCtx.fillRect(lx - tw - 4, y - 6.5, tw + 6, 13);
           overlayCtx.fillStyle = isBid ? theme.bull : theme.bear;
           overlayCtx.textAlign = "right";
           overlayCtx.textBaseline = "middle";
@@ -699,6 +832,7 @@
 
     // 3. Support & Resistance Zones (with % strength + live flow label)
     if (state.layers.zones && Array.isArray(struct.zones)) {
+      const btcMeta = getTargetMeta("btc");
       for (const z of struct.zones) {
         const yTop = candleSeries.priceToCoordinate(z.high);
         const yBot = candleSeries.priceToCoordinate(z.low);
@@ -708,10 +842,10 @@
         const height = Math.max(8, Math.abs(yBot - yTop));
         if (top > plotH || top + height < 0) continue;
 
-        let xStart = ts.timeToCoordinate(z.start_time);
+        let xStart = dataTimeToX(btcMeta, z.start_time);
         if (xStart === null || xStart < 0) xStart = 0;
         const xEnd = plotW - 4;
-        if (xEnd <= xStart + 8) continue;
+        if (xStart > xEnd - 12) continue;
 
         const isSup = z.type === "support";
         const baseCol = isSup ? theme.bull : theme.bear;
@@ -1144,9 +1278,11 @@
     return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
   }
 
-  function hitTestDrawings(chartKey, x, y) {
+  function hitTestDrawings(chartKey, x, y, isTouch = false) {
     const meta = getTargetMeta(chartKey);
     const list = state.drawings.filter((d) => d.chart === chartKey);
+    const handleRad = isTouch ? 20 : 10;
+    const lineRad = isTouch ? 16 : 8;
     // Test newest first
     for (let i = list.length - 1; i >= 0; i--) {
       const d = list[i];
@@ -1157,10 +1293,10 @@
       const g = getDrawingScreenGeom(meta, d);
       if (!g) continue;
       if (g.type === "hline") {
-        if (Math.abs(y - g.y) <= 8) return { d, part: "hline" };
+        if (Math.abs(y - g.y) <= lineRad) return { d, part: "hline" };
       } else {
-        if (Math.hypot(x - g.x1, y - g.y1) <= 10) return { d, part: "p1" };
-        if (Math.hypot(x - g.x2, y - g.y2) <= 10) return { d, part: "p2" };
+        if (Math.hypot(x - g.x1, y - g.y1) <= handleRad) return { d, part: "p1" };
+        if (Math.hypot(x - g.x2, y - g.y2) <= handleRad) return { d, part: "p2" };
         let ex = g.x2;
         let ey = g.y2;
         if (g.type === "ray") {
@@ -1172,12 +1308,18 @@
             ey = g.y1 + (dy / len) * 2000;
           }
         }
-        if (distPointToSeg(x, y, g.x1, g.y1, ex, ey) <= 8) {
+        if (distPointToSeg(x, y, g.x1, g.y1, ex, ey) <= lineRad) {
           return { d, part: "body" };
         }
       }
     }
     return null;
+  }
+
+  function setChartInteractionLocked(locked) {
+    const opts = { handleScroll: !locked, handleScale: !locked };
+    chart.applyOptions(opts);
+    oscChart.applyOptions(opts);
   }
 
   function setDrawTool(tool) {
@@ -1204,11 +1346,16 @@
     const isDrawing = tool !== "cursor";
     overlayCanvas.classList.toggle("drawing-active", isDrawing);
     oscOverlayCanvas.classList.toggle("drawing-active", isDrawing);
+    // Lock pan & pinch-zoom on charts so smartphones NEVER slip or zoom while drawing!
+    setChartInteractionLocked(isDrawing);
+
+    const lockBadge = $("draw-lock-badge");
+    if (lockBadge) lockBadge.classList.toggle("hidden", !isDrawing);
 
     const hints = {
       cursor: "",
-      trend: "Тренд: 2 клика (Esc — отмена)",
-      ray: "Луч: 2 клика вправо (Esc — отмена)",
+      trend: "Тренд: протяните или 2 клика (Esc — отмена)",
+      ray: "Луч: протяните или 2 клика вправо (Esc — отмена)",
       hline: "Уровень: 1 клик по графику",
     };
     const hintEl = $("draw-hint");
@@ -1271,10 +1418,12 @@
   function attachDrawingHandlers(chartKey) {
     const wrap = chartKey === "btc" ? chartWrap : oscWrap;
     const canvas = chartKey === "btc" ? overlayCanvas : oscOverlayCanvas;
+    let draftDownScreen = null;
 
-    // 1. Drawing creation directly on active overlay canvas
+    // 1. Drawing creation directly on active overlay canvas (supports BOTH touch-drag & 2-tap!)
     canvas.addEventListener("pointerdown", (e) => {
-      if (state.drawTool === "cursor" || e.button !== 0) return;
+      if (state.drawTool === "cursor") return;
+      if (e.pointerType === "mouse" && e.button !== 0) return;
       const meta = getTargetMeta(chartKey);
       const rect = canvas.getBoundingClientRect();
       const x = e.clientX - rect.left;
@@ -1289,6 +1438,7 @@
 
       e.preventDefault();
       e.stopPropagation();
+      try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
 
       if (state.drawTool === "hline") {
         const newLine = {
@@ -1309,6 +1459,7 @@
       if (tSec === null) return;
 
       if (!draftDrawing) {
+        draftDownScreen = { x, y };
         draftDrawing = {
           id: "d_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6),
           chart: chartKey,
@@ -1323,6 +1474,7 @@
         state.drawings.push(draftDrawing);
         state.selectedDrawId = draftDrawing.id;
         draftDrawing = null;
+        draftDownScreen = null;
         saveDrawings();
         setDrawTool("cursor");
       }
@@ -1331,10 +1483,11 @@
 
     canvas.addEventListener("pointermove", (e) => {
       if (!draftDrawing || draftDrawing.chart !== chartKey) return;
+      e.preventDefault();
       const meta = getTargetMeta(chartKey);
       const rect = canvas.getBoundingClientRect();
-      const x = e.clientX - rect.left;
-      const y = e.clientY - rect.top;
+      const x = Math.max(meta.leftX, Math.min(meta.rightX, e.clientX - rect.left));
+      const y = Math.max(0, Math.min(meta.plotH, e.clientY - rect.top));
       const series = meta.getSeries(draftDrawing.oscScale);
       const val = series.coordinateToPrice(y);
       const tSec = xToDataTime(meta, x);
@@ -1344,15 +1497,34 @@
       }
     });
 
-    // 2. Selecting & dragging existing lines in Cursor mode (without breaking normal pan/zoom!)
+    // Touch-friendly press-and-drag completion: if dragged >= 18px, finish line on finger lift!
+    canvas.addEventListener("pointerup", (e) => {
+      if (!draftDrawing || draftDrawing.chart !== chartKey || !draftDownScreen) return;
+      const rect = canvas.getBoundingClientRect();
+      const x = e.clientX - rect.left;
+      const y = e.clientY - rect.top;
+      const dist = Math.hypot(x - draftDownScreen.x, y - draftDownScreen.y);
+      draftDownScreen = null;
+      if (dist >= 18) {
+        state.drawings.push(draftDrawing);
+        state.selectedDrawId = draftDrawing.id;
+        draftDrawing = null;
+        saveDrawings();
+        setDrawTool("cursor");
+      }
+    });
+
+    // 2. Selecting & dragging existing lines in Cursor mode (locks chart while dragging!)
     wrap.addEventListener(
       "pointerdown",
       (e) => {
-        if (state.drawTool !== "cursor" || e.button !== 0) return;
+        if (state.drawTool !== "cursor") return;
+        if (e.pointerType === "mouse" && e.button !== 0) return;
         const rect = wrap.getBoundingClientRect();
         const x = e.clientX - rect.left;
         const y = e.clientY - rect.top;
-        const hit = hitTestDrawings(chartKey, x, y);
+        const isTouch = e.pointerType === "touch" || e.pointerType === "pen";
+        const hit = hitTestDrawings(chartKey, x, y, isTouch);
 
         if (!hit) {
           if (state.selectedDrawId) {
@@ -1381,6 +1553,7 @@
         if (dragPart === "p1" || dragPart === "p2" || dragPart === "hline" || dragPart === "body") {
           e.preventDefault();
           e.stopPropagation();
+          setChartInteractionLocked(true);
           const meta0 = getTargetMeta(chartKey);
           const series0 = meta0.getSeries(targetDrawing.oscScale);
           const startVal = series0.coordinateToPrice(y);
@@ -1398,6 +1571,7 @@
 
           const onDragMove = (ev) => {
             if (!draggingHandle) return;
+            ev.preventDefault();
             const dObj = state.drawings.find((it) => it.id === draggingHandle.id);
             if (!dObj) return;
             const meta = getTargetMeta(draggingHandle.chartKey);
@@ -1411,7 +1585,6 @@
             if (draggingHandle.part === "hline") {
               dObj.value = Number(v.toFixed(2));
             } else if (draggingHandle.part === "body" && draggingHandle.origP1 && draggingHandle.origP2) {
-              // Parallel move: shift both endpoints by identical (dTime, dVal)
               const t = xToDataTime(meta, mx);
               const dVal = draggingHandle.startVal !== null ? (v - draggingHandle.startVal) : 0;
               const dTime = (t !== null && draggingHandle.startTime !== null) ? (t - draggingHandle.startTime) : 0;
@@ -1434,16 +1607,19 @@
 
           const onDragUp = () => {
             draggingHandle = null;
+            setChartInteractionLocked(false);
             window.removeEventListener("pointermove", onDragMove);
             window.removeEventListener("pointerup", onDragUp);
+            window.removeEventListener("pointercancel", onDragUp);
             saveDrawings();
           };
 
-          window.addEventListener("pointermove", onDragMove);
+          window.addEventListener("pointermove", onDragMove, { passive: false });
           window.addEventListener("pointerup", onDragUp);
+          window.addEventListener("pointercancel", onDragUp);
         }
       },
-      true // capture phase so dragging a selected handle doesn't pan the chart
+      true
     );
   }
 
@@ -1719,7 +1895,24 @@
       updateOiBadge(oic.status, oic.label);
 
       if (!state.chartInitialized || state.lastCandleSetKey !== setKey) {
-        chart.timeScale().fitContent();
+        state.hasMoreHistory = true;
+        state.loadingHistory = false;
+        const totalBars = candles.length;
+        // Show clean readable recent ~130 bars by default while keeping 1000+ bars scrollable to the left!
+        if (totalBars > 140) {
+          const fromIdx = totalBars - 135;
+          const toIdx = totalBars + 10;
+          syncingRange = true;
+          try {
+            chart.timeScale().setVisibleLogicalRange({ from: fromIdx, to: toIdx });
+            oscChart.timeScale().setVisibleLogicalRange({ from: fromIdx, to: toIdx });
+          } catch (_) {
+            chart.timeScale().fitContent();
+          }
+          syncingRange = false;
+        } else {
+          chart.timeScale().fitContent();
+        }
         state.chartInitialized = true;
         state.lastCandleSetKey = setKey;
       }
@@ -1752,7 +1945,7 @@
         state.candles[state.candles.length - 1] = bar;
       } else if (!prev || bar.time > prev.time) {
         state.candles.push(bar);
-        if (state.candles.length > 260) state.candles.shift();
+        if (state.candles.length > 6000) state.candles.shift();
       }
       candleSeries.update({
         time: bar.time,
@@ -2611,6 +2804,11 @@
   $("draw-custom-color").addEventListener("input", (e) => {
     applyDrawColor(e.target.value);
   });
+
+  const unlockBtn = $("btn-draw-unlock");
+  if (unlockBtn) {
+    unlockBtn.addEventListener("click", () => setDrawTool("cursor"));
+  }
 
   $("btn-draw-clone").addEventListener("click", () => {
     if (!state.selectedDrawId) return;
