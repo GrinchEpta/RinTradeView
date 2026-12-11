@@ -1,0 +1,26 @@
+{
+  "name": "MEXC BTC Radar — Ликвидность и Поток Ордеров",
+  "short_name": "BTC Radar",
+  "description": "Живой анализ Bitcoin на MEXC: зоны S/R, MSB, стакан ликвидности, RSI/CCI, Open Interest и тепловая карта ликвидаций.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0a0e16",
+  "theme_color": "#0a0e16",
+  "lang": "ru",
+  "icons": [
+    {
+      "src": "/static/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/static/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

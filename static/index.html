@@ -1,0 +1,493 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0a0e16" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="BTC Radar" />
+  <title>MEXC BTC Radar — Ликвидность, Зоны и Поток Ордеров</title>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" type="image/png" href="/static/icon-192.png" />
+  <link rel="apple-touch-icon" href="/static/icon-192.png" />
+  <link rel="stylesheet" href="/static/styles.css?v=15" />
+  <script src="https://unpkg.com/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js"></script>
+</head>
+<body data-mtab="chart">
+  <div class="app-shell">
+    <!-- Top Market Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-logo">₿</div>
+        <div>
+          <h1>MEXC BTC Radar</h1>
+          <div class="subtitle">Зоны S/R • Ликвидность • Лонгисты vs Шортисты</div>
+        </div>
+      </div>
+
+      <div class="price-strip">
+        <div class="ticker-box">
+          <span class="ticker-label">MEXC Фьючерсы (BTC_USDT)</span>
+          <div class="ticker-row">
+            <span id="fut-price" class="price-main">—</span>
+            <span id="fut-change" class="change-pill">—</span>
+          </div>
+        </div>
+
+        <div class="ticker-box">
+          <span class="ticker-label">MEXC Спот (BTCUSDT)</span>
+          <div class="ticker-row">
+            <span id="spot-price" class="price-sub">—</span>
+            <span id="basis-pill" class="meta-pill" title="Разница цены Фьючерсы минус Спот">Базис: —</span>
+          </div>
+        </div>
+
+        <div class="ticker-box compact">
+          <span class="ticker-label">Funding Rate</span>
+          <span id="funding-val" class="metric-val">—</span>
+        </div>
+
+        <div class="ticker-box compact">
+          <span class="ticker-label">Open Interest</span>
+          <div class="ticker-row">
+            <span id="oi-val" class="metric-val">—</span>
+            <span id="oi-chg" class="meta-pill">15м: —</span>
+          </div>
+        </div>
+
+        <div class="ticker-box compact">
+          <span class="ticker-label">Структура (MSB)</span>
+          <span id="structure-val" class="metric-val">—</span>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <button id="btn-pwa-install" class="btn-theme install-btn hidden" title="Установить как отдельное приложение на устройство">📲 Установить</button>
+        <button id="btn-theme-open" class="btn-theme" title="Настроить цвета интерфейса и всех графиков">🎨 Цвета</button>
+        <div class="conn-status" id="conn-status">
+          <span class="dot"></span>
+          <span id="conn-text">Подключение...</span>
+        </div>
+      </div>
+    </header>
+
+    <!-- Full Theme & Color Customizer Drawer -->
+    <div id="theme-backdrop" class="theme-backdrop hidden"></div>
+    <aside id="theme-drawer" class="theme-drawer hidden" aria-label="Настройка цветов">
+      <div class="theme-drawer-head">
+        <h2>🎨 Настройка цветов и темы</h2>
+        <button id="btn-theme-close" class="btn-icon" title="Закрыть">✕</button>
+      </div>
+
+      <div class="theme-drawer-body">
+        <div class="theme-section">
+          <div class="theme-section-title">Быстрые пресеты</div>
+          <div class="preset-grid" id="theme-presets">
+            <button class="preset-btn" data-preset="dark">Тёмная</button>
+            <button class="preset-btn" data-preset="light">Светлая (TV)</button>
+            <button class="preset-btn" data-preset="amoled">AMOLED</button>
+            <button class="preset-btn" data-preset="navy">Синяя ночь</button>
+          </div>
+        </div>
+
+        <div class="theme-section">
+          <div class="theme-section-title">Интерфейс программы</div>
+          <label class="color-row"><span>Фон программы</span><input type="color" data-ckey="appBg" /></label>
+          <label class="color-row"><span>Фон панелей / карточек</span><input type="color" data-ckey="panelBg" /></label>
+          <label class="color-row"><span>Рамки и границы</span><input type="color" data-ckey="border" /></label>
+          <label class="color-row"><span>Основной текст</span><input type="color" data-ckey="text" /></label>
+          <label class="color-row"><span>Акцент кнопок</span><input type="color" data-ckey="accent" /></label>
+        </div>
+
+        <div class="theme-section">
+          <div class="theme-section-title">График BTC (свечи и зоны)</div>
+          <label class="color-row"><span>Фон графика BTC</span><input type="color" data-ckey="btcBg" /></label>
+          <label class="color-row"><span>Сетка графика</span><input type="color" data-ckey="grid" /></label>
+          <label class="color-row"><span>Подписи осей</span><input type="color" data-ckey="axisText" /></label>
+          <label class="color-row"><span>Свечи вверх (бычьи)</span><input type="color" data-ckey="candleUp" /></label>
+          <label class="color-row"><span>Свечи вниз (медвежьи)</span><input type="color" data-ckey="candleDown" /></label>
+          <label class="color-row"><span>Зоны поддержки / Bids / MSB ↑</span><input type="color" data-ckey="bull" /></label>
+          <label class="color-row"><span>Зоны сопротивления / Asks / MSB ↓</span><input type="color" data-ckey="bear" /></label>
+        </div>
+
+        <div class="theme-section">
+          <div class="theme-section-title">График RSI (14) & CCI (20)</div>
+          <label class="color-row"><span>Фон графика RSI / CCI</span><input type="color" data-ckey="oscBg" /></label>
+          <label class="color-row"><span>Линия RSI (14)</span><input type="color" data-ckey="rsiColor" /></label>
+          <label class="color-row"><span>Линия CCI (20)</span><input type="color" data-ckey="cciColor" /></label>
+        </div>
+
+        <div class="theme-section">
+          <div class="theme-section-title">График Открытого интереса и Ликвидаций</div>
+          <label class="color-row"><span>Фон графика OI</span><input type="color" data-ckey="oiBg" /></label>
+          <label class="color-row"><span>Линия цены BTC</span><input type="color" data-ckey="oiPriceColor" /></label>
+          <label class="color-row"><span>Линия и заливка OI</span><input type="color" data-ckey="oiAreaColor" /></label>
+          <label class="color-row"><span>Фон графика ликвидаций</span><input type="color" data-ckey="liqBg" /></label>
+        </div>
+      </div>
+
+      <div class="theme-drawer-foot">
+        <button id="btn-theme-reset" class="btn-action danger">↺ Сбросить цвета</button>
+        <button id="btn-theme-done" class="btn-action primary">Готово</button>
+      </div>
+    </aside>
+
+    <!-- Main Dashboard Grid -->
+    <main class="main-grid">
+      <!-- Left / Center: Chart + Zones Table + Whale Tape -->
+      <section class="left-column">
+        <!-- Minimalist Unified Chart & Drawing Toolbar -->
+        <div class="toolbar unified card" data-mobile-tab="chart">
+          <div class="toolbar-group">
+            <!-- Timeframe Dropdown (1m -> 1w) -->
+            <div class="dd-wrap" id="dd-tf">
+              <button class="dd-trigger" id="btn-tf-trigger" title="Выбрать таймфрейм">
+                <span class="dd-icon">⏱</span>
+                <span id="tf-current-label">1h</span>
+                <span class="dd-caret">▾</span>
+              </button>
+              <div class="dd-menu tf-grid-menu hidden" id="tf-group">
+                <button class="dd-item" data-tf="1m">1m</button>
+                <button class="dd-item" data-tf="5m">5m</button>
+                <button class="dd-item" data-tf="15m">15m</button>
+                <button class="dd-item" data-tf="30m">30m</button>
+                <button class="dd-item active" data-tf="1h">1h</button>
+                <button class="dd-item" data-tf="4h">4h</button>
+                <button class="dd-item" data-tf="1d">1d</button>
+                <button class="dd-item" data-tf="1w">1w</button>
+              </div>
+            </div>
+
+            <!-- Market Source Switch -->
+            <div class="btn-group" id="market-group">
+              <button class="btn-seg active" data-market="futures">Фьючерсы</button>
+              <button class="btn-seg" data-market="spot">Спот</button>
+            </div>
+
+            <!-- Drawing Tool Dropdown -->
+            <div class="dd-wrap" id="dd-draw">
+              <button class="dd-trigger" id="btn-draw-trigger" title="Инструменты рисования (BTC и RSI/CCI)">
+                <span id="draw-tool-label">↖ Курсор</span>
+                <span class="dd-caret">▾</span>
+              </button>
+              <div class="dd-menu draw-list-menu hidden" id="draw-tool-group">
+                <button class="dd-item active" data-tool="cursor"><span>↖ Курсор</span><kbd>Esc</kbd></button>
+                <button class="dd-item" data-tool="trend"><span>╱ Тренд</span><kbd>T</kbd></button>
+                <button class="dd-item" data-tool="ray"><span>↗ Луч</span><kbd>R</kbd></button>
+                <button class="dd-item" data-tool="hline"><span>― Уровень</span><kbd>H</kbd></button>
+                <div class="dd-sep"></div>
+                <button class="dd-item" id="menu-draw-clear"><span>🗑 Очистить все линии</span></button>
+              </div>
+            </div>
+
+            <!-- Line Color Dropdown -->
+            <div class="dd-wrap" id="dd-color">
+              <button class="dd-trigger" id="btn-color-trigger" title="Цвет линий рисования">
+                <span class="live-color-dot" id="draw-color-preview" style="background:#facc15"></span>
+                <span>Цвет</span>
+                <span class="dd-caret">▾</span>
+              </button>
+              <div class="dd-menu color-pop-menu hidden" id="draw-color-group">
+                <div class="color-pop-row">
+                  <button class="color-dot active" data-color="#facc15" style="background:#facc15"></button>
+                  <button class="color-dot" data-color="#38bdf8" style="background:#38bdf8"></button>
+                  <button class="color-dot" data-color="#10b981" style="background:#10b981"></button>
+                  <button class="color-dot" data-color="#ef4444" style="background:#ef4444"></button>
+                  <button class="color-dot" data-color="#f8fafc" style="background:#f8fafc"></button>
+                </div>
+                <label class="draw-color-picker-full">
+                  <span>Свободный цвет:</span>
+                  <input type="color" id="draw-custom-color" value="#facc15" />
+                </label>
+              </div>
+            </div>
+
+            <!-- Quick 1-click Edit Actions -->
+            <div class="quick-draw-actions">
+              <button class="btn-mini-icon" id="btn-draw-clone" title="Параллельно скопировать (Ctrl+D)" disabled>⧉</button>
+              <button class="btn-mini-icon" id="btn-draw-undo" title="Отменить (Ctrl+Z)" disabled>↩</button>
+              <button class="btn-mini-icon danger" id="btn-draw-del" title="Удалить выбранную (Delete)" disabled>✕</button>
+            </div>
+          </div>
+
+          <div class="toolbar-group">
+            <span id="draw-hint" class="draw-hint compact"></span>
+            <!-- Chart Layers Dropdown -->
+            <div class="dd-wrap right-aligned" id="dd-layers">
+              <button class="dd-trigger" id="btn-layers-trigger" title="Слои на графике">
+                <span>Слои</span>
+                <span class="dd-caret">▾</span>
+              </button>
+              <div class="dd-menu layers-pop-menu hidden">
+                <label class="dd-check"><input type="checkbox" id="toggle-zones" checked /><span>Зоны S/R</span></label>
+                <label class="dd-check"><input type="checkbox" id="toggle-msb" checked /><span>MSB (Структура)</span></label>
+                <label class="dd-check"><input type="checkbox" id="toggle-liq" checked /><span>Ликвидность стакана</span></label>
+                <label class="dd-check"><input type="checkbox" id="toggle-whales" checked /><span>Маркеры китов</span></label>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Interactive Chart Card -->
+        <div class="chart-card card" data-mobile-tab="chart">
+          <div class="chart-legend">
+            <span class="legend-item"><i class="swatch sup"></i> Поддержка (спрос + %)</span>
+            <span class="legend-item"><i class="swatch res"></i> Сопротивление (предложение + %)</span>
+            <span class="legend-item"><i class="swatch msb-up"></i> MSB вверх / вниз</span>
+            <span class="legend-item"><i class="swatch liq"></i> Полосы справа — ликвидность стакана</span>
+            <span class="legend-item poc-tag" id="poc-label">POC: —</span>
+          </div>
+          <div class="chart-wrap" id="chart-wrap">
+            <div id="tv-chart"></div>
+            <canvas id="overlay-canvas"></canvas>
+          </div>
+          <div class="resize-handle" data-target="chart-wrap" data-key="btc" data-default="470" data-min="240" data-max="900" title="Потяните вверх/вниз для изменения размера (двойной клик — сброс)"><span></span></div>
+        </div>
+
+        <!-- Synchronized RSI(14) & CCI(20) Card -->
+        <div class="subchart-card card" data-mobile-tab="chart">
+          <div class="subchart-header">
+            <div class="subchart-left">
+              <span class="subchart-title">RSI (14) & CCI (20)</span>
+              <span class="osc-pill rsi" id="rsi-val">RSI: —</span>
+              <span class="osc-pill cci" id="cci-val">CCI: —</span>
+            </div>
+            <div class="btn-group tiny" id="osc-mode-group">
+              <button class="btn-seg active" data-omode="both">Оба</button>
+              <button class="btn-seg" data-omode="rsi">RSI</button>
+              <button class="btn-seg" data-omode="cci">CCI</button>
+            </div>
+          </div>
+          <div class="osc-wrap" id="osc-wrap">
+            <div id="osc-chart"></div>
+            <canvas id="osc-overlay-canvas"></canvas>
+          </div>
+          <div class="resize-handle" data-target="osc-wrap" data-key="osc" data-default="150" data-min="95" data-max="460" title="Потяните вверх/вниз для изменения размера (двойной клик — сброс)"><span></span></div>
+        </div>
+
+        <!-- Minimalist Price vs Open Interest Divergence Card -->
+        <div class="subchart-card card" data-mobile-tab="maps">
+          <div class="subchart-header">
+            <div class="subchart-left">
+              <span class="subchart-title">Цена vs Открытый интерес (OI)</span>
+              <span class="oi-legend-item"><i class="line-swatch price"></i> Цена BTC</span>
+              <span class="oi-legend-item"><i class="line-swatch oi"></i> OI (BTC)</span>
+            </div>
+            <span id="oi-div-pill" class="oi-div-pill neutral">Загрузка OI...</span>
+          </div>
+          <div class="oi-wrap" id="oi-wrap">
+            <div id="oi-chart"></div>
+          </div>
+          <div class="resize-handle" data-target="oi-wrap" data-key="oi" data-default="215" data-min="115" data-max="560" title="Потяните вверх/вниз для изменения размера (двойной клик — сброс)"><span></span></div>
+        </div>
+
+        <!-- Coinglass-Style BTC Liquidation Heatmap Card -->
+        <div class="subchart-card card" id="liq-card" data-mobile-tab="maps">
+          <div class="subchart-header">
+            <div class="subchart-left">
+              <span class="subchart-title">Тепловая карта (Heatmap)</span>
+              <span id="liq-summary-long" class="liq-pill long">Снизу: —</span>
+              <span id="liq-summary-short" class="liq-pill short">Сверху: —</span>
+            </div>
+            <div class="hm-controls">
+              <div class="btn-group tiny" id="hm-range-group" title="Горизонт ликвидности">
+                <button class="btn-seg" data-hm="24h">24ч</button>
+                <button class="btn-seg active" data-hm="7d">7д</button>
+                <button class="btn-seg" data-hm="30d">30д</button>
+                <button class="btn-seg" data-hm="1y">1г</button>
+                <button class="btn-seg" data-hm="2y">2г</button>
+              </div>
+              <div class="btn-group tiny" id="liq-mode-group">
+                <button class="btn-seg active" data-lmode="map">Heatmap</button>
+                <button class="btn-seg" data-lmode="live">Live</button>
+              </div>
+              <div class="hm-size-btns">
+                <button class="btn-mini-icon sm" id="btn-hm-smaller" title="Уменьшить высоту карты">−</button>
+                <button class="btn-mini-icon sm" id="btn-hm-larger" title="Увеличить высоту карты">+</button>
+                <button class="btn-mini-icon sm" id="btn-hm-fullscreen" title="Развернуть на весь экран (Esc — выход)">⛶</button>
+              </div>
+            </div>
+          </div>
+          <div class="liq-wrap" id="liq-wrap">
+            <canvas id="liq-canvas"></canvas>
+            <div id="liq-tooltip" class="liq-tooltip hidden"></div>
+          </div>
+          <div class="resize-handle" data-target="liq-wrap" data-key="liq" data-default="320" data-min="160" data-max="950" title="Потяните вверх/вниз для изменения размера (двойной клик — сброс)"><span></span></div>
+        </div>
+
+        <!-- Lower Dual Grid: Key Zones + Whale & Zone Activity Tape -->
+        <div class="bottom-grid">
+          <div class="card panel" data-mobile-tab="book">
+            <div class="panel-header">
+              <h2>Ключевые зоны и активность внутри них</h2>
+              <span class="badge-muted" id="zones-count">0 зон</span>
+            </div>
+            <div class="zones-list" id="zones-list">
+              <div class="empty-msg">Загрузка зон с MEXC...</div>
+            </div>
+          </div>
+
+          <div class="card panel" data-mobile-tab="flow">
+            <div class="panel-header">
+              <h2>Крупные покупки и продажи (Live)</h2>
+              <div class="tape-controls">
+                <select id="whale-threshold" class="mini-select" title="Порог крупной сделки (фьючерсы)">
+                  <option value="15000">От $15K</option>
+                  <option value="40000" selected>От $40K</option>
+                  <option value="100000">От $100K</option>
+                </select>
+                <label class="mini-check">
+                  <input type="checkbox" id="only-zone-events" />
+                  <span>Только в зонах</span>
+                </label>
+              </div>
+            </div>
+            <div class="tape-list" id="tape-list">
+              <div class="empty-msg">Ожидание крупных сделок на MEXC...</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right Column: Dominance, Beginner Guide, Liquidity Book -->
+      <aside class="right-column">
+        <!-- Dominance Meter Card -->
+        <div class="card panel dominance-card" data-mobile-tab="flow">
+          <div class="panel-header">
+            <h2>Кто доминирует сейчас</h2>
+            <span id="dom-badge" class="verdict-badge neutral">АНАЛИЗ...</span>
+          </div>
+
+          <div id="dom-headline" class="dom-headline">Загрузка потока сделок...</div>
+
+          <div class="tug-wrap">
+            <div class="tug-labels">
+              <span class="bull-text">Лонгисты <strong id="dom-long-pct">50%</strong></span>
+              <span class="bear-text"><strong id="dom-short-pct">50%</strong> Шортисты</span>
+            </div>
+            <div class="tug-bar">
+              <div id="tug-long" class="tug-fill-long" style="width: 50%"></div>
+            </div>
+          </div>
+
+          <!-- Futures vs Spot Comparison -->
+          <div class="flow-compare">
+            <div class="compare-head">
+              <span>Поток ордеров: Фьючерсы vs Спот</span>
+              <div class="btn-group tiny" id="flow-win-group">
+                <button class="btn-seg" data-win="1m">1м</button>
+                <button class="btn-seg active" data-win="5m">5м</button>
+                <button class="btn-seg" data-win="15m">15м</button>
+              </div>
+            </div>
+
+            <div class="flow-row">
+              <div class="flow-row-top">
+                <span>Фьючерсы BTC_USDT</span>
+                <span id="fut-flow-delta" class="mono">—</span>
+              </div>
+              <div class="mini-bar">
+                <div id="fut-flow-bar" class="mini-bar-fill" style="width: 50%"></div>
+              </div>
+              <div class="flow-row-sub">
+                <span id="fut-flow-buy" class="bull-text">Покупки: —</span>
+                <span id="fut-flow-sell" class="bear-text">Продажи: —</span>
+              </div>
+            </div>
+
+            <div class="flow-row">
+              <div class="flow-row-top">
+                <span>Спот BTCUSDT</span>
+                <span id="spot-flow-delta" class="mono">—</span>
+              </div>
+              <div class="mini-bar">
+                <div id="spot-flow-bar" class="mini-bar-fill" style="width: 50%"></div>
+              </div>
+              <div class="flow-row-sub">
+                <span id="spot-flow-buy" class="bull-text">Покупки: —</span>
+                <span id="spot-flow-sell" class="bear-text">Продажи: —</span>
+              </div>
+            </div>
+
+            <div id="sync-banner" class="sync-banner neutral">
+              Сравнение спота и фьючерсов...
+            </div>
+          </div>
+
+          <!-- CVD Mini Chart -->
+          <div class="cvd-box">
+            <div class="cvd-header">
+              <span>Кумулятивная дельта (CVD)</span>
+              <span class="cvd-legend">
+                <i class="dot-fut"></i> Фьючерсы
+                <i class="dot-spot"></i> Спот
+              </span>
+            </div>
+            <canvas id="cvd-canvas" height="72"></canvas>
+          </div>
+        </div>
+
+        <!-- Order Book Liquidity Clusters Card -->
+        <div class="card panel" data-mobile-tab="book">
+          <div class="panel-header">
+            <h2>Стакан: крупные заявки и зоны</h2>
+            <div class="btn-group tiny" id="book-mode-group">
+              <button class="btn-seg active" data-bmode="all">Все + Зоны</button>
+              <button class="btn-seg" data-bmode="zones">Только зоны S/R</button>
+            </div>
+          </div>
+
+          <div class="imbalance-wrap">
+            <div class="tug-labels">
+              <span class="bull-text">Покупатели (Bids): <strong id="book-bid-total">—</strong></span>
+              <span class="bear-text">Продавцы (Asks): <strong id="book-ask-total">—</strong></span>
+            </div>
+            <div class="mini-bar">
+              <div id="book-imb-bar" class="mini-bar-fill" style="width: 50%"></div>
+            </div>
+          </div>
+
+          <div class="walls-summary">
+            <div class="wall-pill ask">
+              <span class="wall-lbl">Стена продаж (отбой ↓)</span>
+              <strong id="top-ask-wall">—</strong>
+            </div>
+            <div class="wall-pill bid">
+              <span class="wall-lbl">Стена покупок (отскок ↑)</span>
+              <strong id="top-bid-wall">—</strong>
+            </div>
+          </div>
+
+          <div class="book-ladder" id="book-ladder">
+            <div class="empty-msg">Загрузка стакана MEXC...</div>
+          </div>
+        </div>
+      </aside>
+    </main>
+    <!-- Smartphone Bottom Navigation Bar (shown on <=768px) -->
+    <nav class="mobile-nav" id="mobile-nav" aria-label="Мобильная навигация">
+      <button class="mnav-btn active" data-mtab="chart">
+        <span class="mnav-ico">📈</span>
+        <span>График</span>
+      </button>
+      <button class="mnav-btn" data-mtab="maps">
+        <span class="mnav-ico">🔥</span>
+        <span>Карты OI/Liq</span>
+      </button>
+      <button class="mnav-btn" data-mtab="flow">
+        <span class="mnav-ico">⚖️</span>
+        <span>Поток</span>
+      </button>
+      <button class="mnav-btn" data-mtab="book">
+        <span class="mnav-ico">📊</span>
+        <span>Стакан</span>
+      </button>
+    </nav>
+
+    <div id="pwa-toast" class="pwa-toast hidden"></div>
+  </div>
+
+  <script src="/static/app.js?v=15"></script>
+</body>
+</html>
