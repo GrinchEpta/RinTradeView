@@ -17,6 +17,7 @@
   --osc-bg: #0c111b;
   --oi-bg: #0c111b;
   --liq-bg: #0c111b;
+  --fr-bg: #0c111b;
   --radius: 12px;
 }
 
@@ -979,6 +980,52 @@ body.resizing-chart {
 
 .line-swatch.price { background: #e2e8f0; }
 .line-swatch.oi { background: #10b981; }
+.line-swatch.fr { background: linear-gradient(90deg, #22c55e 50%, #ef4444 50%); }
+
+/* Funding Rate Coinglass Card */
+#funding-card {
+  overflow: visible;
+}
+
+.funding-wrap {
+  position: relative;
+  width: 100%;
+  max-width: 100%;
+  height: 225px;
+  background: var(--fr-bg);
+  overflow: hidden;
+}
+
+#funding-chart {
+  width: 100%;
+  height: 100%;
+}
+
+.fr-live-pill {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  background: var(--panel-2);
+  color: var(--muted);
+}
+
+.fr-live-pill.pos {
+  background: var(--bull-soft);
+  color: #4ade80;
+}
+
+.fr-live-pill.neg {
+  background: var(--bear-soft);
+  color: #fca5a5;
+}
+
+.dd-trigger.compact-dd {
+  padding: 3px 8px;
+  font-size: 11px;
+  border-radius: 7px;
+}
 
 .oi-div-pill {
   font-size: 11.5px;

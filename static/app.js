@@ -5,6 +5,7 @@
     tf: "1h",
     market: "futures",
     hmRange: "7d",
+    frTf: "30m",
     flowWin: "5m",
     bookMode: "all",
     oscMode: "both",
@@ -16,6 +17,7 @@
     onlyZoneEvents: false,
     layers: {
       zones: true,
+      poc: true,
       msb: true,
       liq: true,
       whales: true,
@@ -122,6 +124,7 @@
       oiPriceColor: "#e2e8f0",
       oiAreaColor: "#10b981",
       liqBg: "#0c111b",
+      frBg: "#0c111b",
     },
     light: {
       appBg: "#eef2f7",
@@ -143,6 +146,7 @@
       oiPriceColor: "#1e293b",
       oiAreaColor: "#10b981",
       liqBg: "#ffffff",
+      frBg: "#ffffff",
     },
     amoled: {
       appBg: "#000000",
@@ -164,6 +168,7 @@
       oiPriceColor: "#ffffff",
       oiAreaColor: "#00e676",
       liqBg: "#000000",
+      frBg: "#000000",
     },
     navy: {
       appBg: "#060f1d",
@@ -185,6 +190,7 @@
       oiPriceColor: "#e2e8f0",
       oiAreaColor: "#14b8a6",
       liqBg: "#081426",
+      frBg: "#081426",
     },
   };
 
@@ -437,6 +443,104 @@
     },
   });
 
+  // ------------------------------------------------------------------
+  // Sub-Chart 3: Coinglass-Style Funding Rate History (1m -> 8h)
+  // (Green area > 0%, Red area < 0% on Left Axis + White BTC Price on Right Axis)
+  // ------------------------------------------------------------------
+  const fundingWrap = $("funding-wrap");
+  const fundingChart = LightweightCharts.createChart($("funding-chart"), {
+    layout: {
+      background: { type: "solid", color: "#0c111b" },
+      textColor: "#94a3b8",
+      fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
+      fontSize: 10.5,
+    },
+    grid: {
+      vertLines: { visible: false },
+      horzLines: { color: "rgba(34, 46, 68, 0.28)" },
+    },
+    crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
+    leftPriceScale: {
+      visible: true,
+      borderColor: "#1e293b",
+      scaleMargins: { top: 0.12, bottom: 0.12 },
+    },
+    rightPriceScale: {
+      visible: true,
+      borderColor: "#1e293b",
+      scaleMargins: { top: 0.1, bottom: 0.1 },
+    },
+    timeScale: {
+      borderColor: "#1e293b",
+      timeVisible: true,
+      secondsVisible: false,
+      rightOffset: 6,
+    },
+  });
+
+  const fundingBaselineSeries = fundingChart.addBaselineSeries({
+    priceScaleId: "left",
+    baseValue: { type: "price", price: 0 },
+    topLineColor: "#22c55e",
+    topFillColor1: "rgba(34, 197, 94, 0.72)",
+    topFillColor2: "rgba(34, 197, 94, 0.10)",
+    bottomLineColor: "#ef4444",
+    bottomFillColor1: "rgba(239, 68, 68, 0.12)",
+    bottomFillColor2: "rgba(239, 68, 68, 0.78)",
+    lineWidth: 1.5,
+    priceLineVisible: false,
+    lastValueVisible: true,
+    priceFormat: {
+      type: "custom",
+      formatter: (v) => `${v >= 0 ? "+" : ""}${Number(v).toFixed(4)}%`,
+    },
+  });
+  fundingBaselineSeries.createPriceLine({
+    price: 0,
+    color: "rgba(148, 163, 184, 0.45)",
+    lineWidth: 1,
+    lineStyle: 2,
+    axisLabelVisible: true,
+    title: "0%",
+  });
+
+  const fundingPriceSeries = fundingChart.addLineSeries({
+    priceScaleId: "right",
+    color: "#e2e8f0",
+    lineWidth: 1.5,
+    priceLineVisible: false,
+    lastValueVisible: true,
+    priceFormat: {
+      type: "custom",
+      formatter: (v) => (v >= 1000 ? `$${(v / 1000).toFixed(2)}K` : `$${Math.round(v)}`),
+    },
+  });
+
+  let fundingPoints = [];
+
+  async function fetchFundingHistory(tf) {
+    const targetTf = tf || state.frTf;
+    try {
+      const resp = await fetch(`/api/funding?tf=${targetTf}`);
+      if (!resp.ok) return;
+      const data = await resp.json();
+      if (targetTf !== state.frTf) return;
+      const pts = Array.isArray(data.points) ? data.points : [];
+      fundingPoints = pts;
+      if (pts.length) {
+        fundingBaselineSeries.setData(pts.map((p) => ({ time: p.time, value: p.funding })));
+        fundingPriceSeries.setData(pts.map((p) => ({ time: p.time, value: p.price })));
+        fundingChart.timeScale().fitContent();
+      }
+      const curFr = Number(data.current_funding_pct ?? 0);
+      const pill = $("fr-live-pill");
+      if (pill) {
+        pill.textContent = `${curFr >= 0 ? "+" : ""}${curFr.toFixed(4)}%`;
+        pill.className = `fr-live-pill ${curFr >= 0 ? "pos" : "neg"}`;
+      }
+    } catch (_) {}
+  }
+
   // Sync main chart time range -> RSI/CCI subchart + infinite scroll-left history loader
   let syncingRange = false;
   chart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
@@ -637,6 +741,14 @@
       });
     }
 
+    const frRect = fundingWrap.getBoundingClientRect();
+    if (frRect.width > 50) {
+      fundingChart.applyOptions({
+        width: Math.max(200, Math.min(Math.floor(frRect.width), vpMaxW)),
+        height: Math.max(100, Math.floor(frRect.height)),
+      });
+    }
+
     scheduleOverlayDraw();
   }
 
@@ -647,6 +759,7 @@
   ro.observe(oscWrap);
   ro.observe(oiWrap);
   ro.observe(liqWrap);
+  ro.observe(fundingWrap);
   chart.timeScale().subscribeVisibleTimeRangeChange(scheduleOverlayDraw);
   chart.subscribeCrosshairMove(scheduleOverlayDraw);
   oscChart.subscribeCrosshairMove(scheduleOverlayDraw);
@@ -814,14 +927,16 @@
       }
     }
 
-    // 2. POC (Point of Control) dashed amber line
-    if (state.layers.zones && struct.poc) {
+    // 2. POC (Point of Control) dashed amber line (pill drawn AFTER zones so it is never hidden!)
+    let pocLineY = null;
+    if (state.layers.poc && struct.poc) {
       const yPoc = candleSeries.priceToCoordinate(struct.poc);
-      if (yPoc !== null && yPoc >= 0 && yPoc <= plotH) {
+      if (yPoc !== null && yPoc >= 8 && yPoc <= plotH - 8) {
+        pocLineY = yPoc;
         overlayCtx.save();
-        overlayCtx.strokeStyle = "rgba(245, 158, 11, 0.5)";
-        overlayCtx.lineWidth = 1;
-        overlayCtx.setLineDash([4, 4]);
+        overlayCtx.strokeStyle = "rgba(245, 158, 11, 0.72)";
+        overlayCtx.lineWidth = 1.3;
+        overlayCtx.setLineDash([6, 4]);
         overlayCtx.beginPath();
         overlayCtx.moveTo(0, yPoc);
         overlayCtx.lineTo(plotW, yPoc);
@@ -955,6 +1070,25 @@
           overlayCtx.fillText(labelTxt, px, midY);
         }
       }
+    }
+
+    // 3b. Draw POC pill ON TOP of zones so it is always visible across all timeframes (1m..1w)
+    if (pocLineY !== null && struct.poc) {
+      overlayCtx.save();
+      const pocTxt = `POC ${fmtPrice(struct.poc)}`;
+      overlayCtx.font = "700 10.5px ui-monospace, Consolas, monospace";
+      const tw = overlayCtx.measureText(pocTxt).width;
+      const px = 8;
+      // Nudge slightly above POC line if a zone midline sits on the same Y
+      const collidesZone = zoneMidYs.some((zy) => Math.abs(zy - pocLineY) < 16);
+      const pillY = collidesZone ? Math.max(12, pocLineY - 19) : pocLineY;
+      overlayCtx.fillStyle = "rgba(245, 158, 11, 0.95)";
+      overlayCtx.fillRect(px, pillY - 9, tw + 12, 18);
+      overlayCtx.fillStyle = "#0b0f17";
+      overlayCtx.textAlign = "left";
+      overlayCtx.textBaseline = "middle";
+      overlayCtx.fillText(pocTxt, px + 6, pillY);
+      overlayCtx.restore();
     }
 
     // 4. MSB (Market Structure Break) Lines & Labels
@@ -1801,7 +1935,14 @@
       ? "#ef4444"
       : "#f59e0b";
 
-    $("poc-label").textContent = struct.poc ? `POC (макс. объём): ${fmtPrice(struct.poc)}` : "POC: —";
+    // Keep Funding chart rightmost BTC price synced live on 250ms ticks
+    if (fundingPoints.length && fut.price > 0) {
+      const lastFp = fundingPoints[fundingPoints.length - 1];
+      lastFp.price = fut.price;
+      try {
+        fundingPriceSeries.update({ time: lastFp.time, value: fut.price });
+      } catch (_) {}
+    }
 
     // Dominance Panel
     const badge = $("dom-badge");
@@ -2832,6 +2973,16 @@
     scheduleOverlayDraw();
   });
 
+  $("fr-tf-group").addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-frtf]");
+    if (!btn) return;
+    state.frTf = btn.dataset.frtf;
+    $("fr-tf-label").textContent = state.frTf;
+    $("fr-tf-group").querySelectorAll("button").forEach((b) => b.classList.toggle("active", b === btn));
+    closeAllDropdowns();
+    fetchFundingHistory(state.frTf);
+  });
+
   $("hm-range-group").addEventListener("click", (e) => {
     const btn = e.target.closest("button[data-hm]");
     if (!btn) return;
@@ -2927,6 +3078,10 @@
     state.layers.zones = e.target.checked;
     scheduleOverlayDraw();
   });
+  $("toggle-poc").addEventListener("change", (e) => {
+    state.layers.poc = e.target.checked;
+    scheduleOverlayDraw();
+  });
   $("toggle-msb").addEventListener("change", (e) => {
     state.layers.msb = e.target.checked;
     scheduleOverlayDraw();
@@ -2975,6 +3130,7 @@
     root.style.setProperty("--osc-bg", theme.oscBg);
     root.style.setProperty("--oi-bg", theme.oiBg);
     root.style.setProperty("--liq-bg", theme.liqBg || theme.oiBg);
+    root.style.setProperty("--fr-bg", theme.frBg || theme.oiBg);
 
     // 1. Main BTC chart
     chart.applyOptions({
@@ -3047,6 +3203,22 @@
       topColor: hexToRgba(theme.oiAreaColor, 0.36),
       bottomColor: hexToRgba(theme.oiAreaColor, 0.02),
     });
+
+    // 4. Funding Rate chart
+    fundingChart.applyOptions({
+      layout: {
+        background: { type: "solid", color: theme.frBg || theme.oiBg },
+        textColor: theme.axisText,
+      },
+      grid: {
+        vertLines: { visible: false },
+        horzLines: { color: hexToRgba(theme.grid, 0.28) },
+      },
+      leftPriceScale: { borderColor: theme.border },
+      rightPriceScale: { borderColor: theme.border },
+      timeScale: { borderColor: theme.border },
+    });
+    fundingPriceSeries.applyOptions({ color: theme.oiPriceColor });
 
     // Update legend swatches for OI chart
     const swPrice = document.querySelector(".line-swatch.price");
@@ -3199,5 +3371,7 @@
   applyTheme(theme, false);
   resizeChart();
   fetchStateFallback();
+  fetchFundingHistory(state.frTf);
+  setInterval(() => fetchFundingHistory(state.frTf), 35000);
   connectWs();
 })();

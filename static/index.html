@@ -11,7 +11,7 @@
   <link rel="manifest" href="/manifest.json?v=16" />
   <link rel="icon" type="image/png" href="/static/favicon.png?v=16" />
   <link rel="apple-touch-icon" href="/static/icon-192.png?v=16" />
-  <link rel="stylesheet" href="/static/styles.css?v=19" />
+  <link rel="stylesheet" href="/static/styles.css?v=20" />
   <script src="https://unpkg.com/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js"></script>
 </head>
 <body data-mtab="chart">
@@ -119,11 +119,12 @@
         </div>
 
         <div class="theme-section">
-          <div class="theme-section-title">График Открытого интереса и Ликвидаций</div>
+          <div class="theme-section-title">Графики OI, Ликвидаций и Фандинга</div>
           <label class="color-row"><span>Фон графика OI</span><input type="color" data-ckey="oiBg" /></label>
           <label class="color-row"><span>Линия цены BTC</span><input type="color" data-ckey="oiPriceColor" /></label>
           <label class="color-row"><span>Линия и заливка OI</span><input type="color" data-ckey="oiAreaColor" /></label>
           <label class="color-row"><span>Фон графика ликвидаций</span><input type="color" data-ckey="liqBg" /></label>
+          <label class="color-row"><span>Фон графика фандинга</span><input type="color" data-ckey="frBg" /></label>
         </div>
       </div>
 
@@ -221,6 +222,7 @@
               </button>
               <div class="dd-menu layers-pop-menu hidden">
                 <label class="dd-check"><input type="checkbox" id="toggle-zones" checked /><span>Зоны S/R</span></label>
+                <label class="dd-check"><input type="checkbox" id="toggle-poc" checked /><span>POC (макс. объём)</span></label>
                 <label class="dd-check"><input type="checkbox" id="toggle-msb" checked /><span>MSB (Структура)</span></label>
                 <label class="dd-check"><input type="checkbox" id="toggle-liq" checked /><span>Ликвидность стакана</span></label>
                 <label class="dd-check"><input type="checkbox" id="toggle-whales" checked /><span>Маркеры китов</span></label>
@@ -232,13 +234,6 @@
 
         <!-- Interactive Chart Card -->
         <div class="chart-card card" data-mobile-tab="chart">
-          <div class="chart-legend">
-            <span class="legend-item"><i class="swatch sup"></i> Поддержка (спрос + %)</span>
-            <span class="legend-item"><i class="swatch res"></i> Сопротивление (предложение + %)</span>
-            <span class="legend-item"><i class="swatch msb-up"></i> MSB вверх / вниз</span>
-            <span class="legend-item"><i class="swatch liq"></i> Полосы справа — ликвидность стакана</span>
-            <span class="legend-item poc-tag" id="poc-label">POC: —</span>
-          </div>
           <div class="chart-wrap" id="chart-wrap">
             <div id="tv-chart"></div>
             <canvas id="overlay-canvas"></canvas>
@@ -323,6 +318,38 @@
             <div id="liq-tooltip" class="liq-tooltip hidden"></div>
           </div>
           <div class="resize-handle" data-target="liq-wrap" data-key="liq" data-default="320" data-min="160" data-max="950" title="Потяните вверх/вниз для изменения размера (двойной клик — сброс)"><span></span></div>
+        </div>
+
+        <!-- Coinglass-Style Funding Rate History Card (1m -> 8h) -->
+        <div class="subchart-card card" id="funding-card" data-mobile-tab="maps">
+          <div class="subchart-header">
+            <div class="subchart-left">
+              <span class="subchart-title">Ставка финансирования (Funding)</span>
+              <span class="oi-legend-item"><i class="line-swatch price"></i> Цена BTC</span>
+              <span class="oi-legend-item"><i class="line-swatch fr"></i> Фандинг</span>
+              <span id="fr-live-pill" class="fr-live-pill">—</span>
+            </div>
+            <div class="dd-wrap right-aligned" id="dd-fr-tf">
+              <button class="dd-trigger compact-dd" id="btn-fr-tf-trigger" title="Таймфрейм графика фандинга">
+                <span>⏱</span>
+                <span id="fr-tf-label">30m</span>
+                <span class="dd-caret">▾</span>
+              </button>
+              <div class="dd-menu tf-grid-menu hidden" id="fr-tf-group">
+                <button class="dd-item" data-frtf="1m">1m</button>
+                <button class="dd-item" data-frtf="5m">5m</button>
+                <button class="dd-item" data-frtf="15m">15m</button>
+                <button class="dd-item active" data-frtf="30m">30m</button>
+                <button class="dd-item" data-frtf="1h">1h</button>
+                <button class="dd-item" data-frtf="4h">4h</button>
+                <button class="dd-item" data-frtf="8h">8h</button>
+              </div>
+            </div>
+          </div>
+          <div class="funding-wrap" id="funding-wrap">
+            <div id="funding-chart"></div>
+          </div>
+          <div class="resize-handle" data-target="funding-wrap" data-key="fr" data-default="225" data-min="120" data-max="560" title="Потяните вверх/вниз для изменения размера (двойной клик — сброс)"><span></span></div>
         </div>
 
         <!-- Lower Dual Grid: Key Zones + Whale & Zone Activity Tape -->
@@ -497,6 +524,6 @@
     <div id="pwa-toast" class="pwa-toast hidden"></div>
   </div>
 
-  <script src="/static/app.js?v=19"></script>
+  <script src="/static/app.js?v=20"></script>
 </body>
 </html>
