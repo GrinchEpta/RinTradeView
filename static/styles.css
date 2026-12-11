@@ -351,7 +351,7 @@ body {
   background: var(--bear);
 }
 
-/* Main Grid: 2-column on standard desktop (1221px-2049px), 3-column cockpit on 21:9 ultrawide (>=2050px) */
+/* Full-Width 2-Column Layout across ALL Desktop & 21:9 Ultrawide Screens */
 .main-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 410px;
@@ -360,6 +360,18 @@ body {
     "maps right";
   gap: 12px;
   align-items: start;
+}
+
+/* 100% Full-Screen Chart Mode (when right sidebar is collapsed via ◧ Панель) */
+body.sidebar-collapsed .main-grid {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas:
+    "primary"
+    "maps";
+}
+
+body.sidebar-collapsed .right-column {
+  display: none !important;
 }
 
 .primary-column {
@@ -1734,20 +1746,22 @@ body.resizing-chart {
   display: none;
 }
 
-/* Responsive: 21:9 Ultrawide Cockpit (2560x1080, 3440x1440, 3840x1600, 5K2K) */
+/* Responsive: 21:9 Ultrawide Full-Width Chart Expansion (2560x1080, 3440x1440+) */
 @media (min-width: 2050px) {
   .app-shell {
-    padding: 10px 18px 18px;
+    padding: 10px 18px 20px;
   }
 
   .main-grid {
-    grid-template-columns: minmax(820px, 1.45fr) minmax(560px, 1fr) 420px;
-    grid-template-areas: "primary maps right";
+    grid-template-columns: minmax(0, 1fr) 420px;
+    grid-template-areas:
+      "primary right"
+      "maps right";
     gap: 14px;
   }
 
   .chart-wrap {
-    height: 560px;
+    height: 600px;
   }
 
   .osc-wrap {
@@ -1755,40 +1769,33 @@ body.resizing-chart {
   }
 
   .oi-wrap {
-    height: 295px;
+    height: 260px;
   }
 
   .liq-wrap {
-    height: 455px;
+    height: 400px;
   }
 
   .book-ladder {
-    max-height: 620px;
-  }
-
-  .zones-list,
-  .tape-list {
-    max-height: 360px;
+    max-height: 640px;
   }
 }
 
-/* Extra-large 21:9 / 3440px+ refinement */
 @media (min-width: 2800px) {
   .main-grid {
-    grid-template-columns: minmax(1100px, 1.55fr) minmax(760px, 1fr) 460px;
-    gap: 16px;
+    grid-template-columns: minmax(0, 1fr) 440px;
   }
 
   .chart-wrap {
-    height: 640px;
+    height: 680px;
   }
 
   .oi-wrap {
-    height: 340px;
+    height: 300px;
   }
 
   .liq-wrap {
-    height: 520px;
+    height: 460px;
   }
 }
 
@@ -1914,18 +1921,23 @@ body.resizing-chart {
     display: none !important;
   }
 
+  .desktop-only {
+    display: none !important;
+  }
+
   body[data-mtab="chart"] .maps-column,
   body[data-mtab="chart"] .right-column,
   body[data-mtab="chart"] .bottom-grid,
   body[data-mtab="maps"] .primary-column,
   body[data-mtab="maps"] .right-column,
-  body[data-mtab="flow"] .maps-column,
-  body[data-mtab="book"] .maps-column {
+  body[data-mtab="maps"] .bottom-grid,
+  body[data-mtab="flow"] .primary-column,
+  body[data-mtab="book"] .primary-column {
     display: none !important;
   }
 
-  body[data-mtab="flow"] .primary-column,
-  body[data-mtab="book"] .primary-column {
+  body[data-mtab="flow"] .maps-column,
+  body[data-mtab="book"] .maps-column {
     order: 2;
   }
 

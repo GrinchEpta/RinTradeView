@@ -11,7 +11,7 @@
   <link rel="manifest" href="/manifest.json?v=16" />
   <link rel="icon" type="image/png" href="/static/favicon.png?v=16" />
   <link rel="apple-touch-icon" href="/static/icon-192.png?v=16" />
-  <link rel="stylesheet" href="/static/styles.css?v=18" />
+  <link rel="stylesheet" href="/static/styles.css?v=19" />
   <script src="https://unpkg.com/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js"></script>
 </head>
 <body data-mtab="chart">
@@ -226,6 +226,7 @@
                 <label class="dd-check"><input type="checkbox" id="toggle-whales" checked /><span>Маркеры китов</span></label>
               </div>
             </div>
+            <button class="dd-trigger desktop-only" id="btn-toggle-sidebar" title="Скрыть / показать правую панель (график на 100% ширины)">◧ Панель</button>
           </div>
         </div>
 
@@ -270,42 +271,9 @@
           </div>
           <div class="resize-handle" data-target="osc-wrap" data-key="osc" data-default="150" data-min="95" data-max="460" title="Потяните вверх/вниз для изменения размера (двойной клик — сброс)"><span></span></div>
         </div>
-
-        <!-- Lower Dual Grid: Key Zones + Whale & Zone Activity Tape -->
-        <div class="bottom-grid">
-          <div class="card panel" data-mobile-tab="book">
-            <div class="panel-header">
-              <h2>Ключевые зоны и активность внутри них</h2>
-              <span class="badge-muted" id="zones-count">0 зон</span>
-            </div>
-            <div class="zones-list" id="zones-list">
-              <div class="empty-msg">Загрузка зон с MEXC...</div>
-            </div>
-          </div>
-
-          <div class="card panel" data-mobile-tab="flow">
-            <div class="panel-header">
-              <h2>Крупные покупки и продажи (Live)</h2>
-              <div class="tape-controls">
-                <select id="whale-threshold" class="mini-select" title="Порог крупной сделки (фьючерсы)">
-                  <option value="15000">От $15K</option>
-                  <option value="40000" selected>От $40K</option>
-                  <option value="100000">От $100K</option>
-                </select>
-                <label class="mini-check">
-                  <input type="checkbox" id="only-zone-events" />
-                  <span>Только в зонах</span>
-                </label>
-              </div>
-            </div>
-            <div class="tape-list" id="tape-list">
-              <div class="empty-msg">Ожидание крупных сделок на MEXC...</div>
-            </div>
-          </div>
-        </div>
       </section>
 
-      <!-- Column 2 (sits beside BTC on 21:9 ultrawide, below BTC on 16:9): OI + 2D Liquidation Heatmap -->
+      <!-- Full-Width Maps (OI + 2D Liquidation Heatmap) -->
       <section class="maps-column">
         <!-- Minimalist Price vs Open Interest Divergence Card -->
         <div class="subchart-card card" data-mobile-tab="maps">
@@ -355,6 +323,39 @@
             <div id="liq-tooltip" class="liq-tooltip hidden"></div>
           </div>
           <div class="resize-handle" data-target="liq-wrap" data-key="liq" data-default="320" data-min="160" data-max="950" title="Потяните вверх/вниз для изменения размера (двойной клик — сброс)"><span></span></div>
+        </div>
+
+        <!-- Lower Dual Grid: Key Zones + Whale & Zone Activity Tape -->
+        <div class="bottom-grid">
+          <div class="card panel" data-mobile-tab="book">
+            <div class="panel-header">
+              <h2>Ключевые зоны и активность внутри них</h2>
+              <span class="badge-muted" id="zones-count">0 зон</span>
+            </div>
+            <div class="zones-list" id="zones-list">
+              <div class="empty-msg">Загрузка зон с MEXC...</div>
+            </div>
+          </div>
+
+          <div class="card panel" data-mobile-tab="flow">
+            <div class="panel-header">
+              <h2>Крупные покупки и продажи (Live)</h2>
+              <div class="tape-controls">
+                <select id="whale-threshold" class="mini-select" title="Порог крупной сделки (фьючерсы)">
+                  <option value="15000">От $15K</option>
+                  <option value="40000" selected>От $40K</option>
+                  <option value="100000">От $100K</option>
+                </select>
+                <label class="mini-check">
+                  <input type="checkbox" id="only-zone-events" />
+                  <span>Только в зонах</span>
+                </label>
+              </div>
+            </div>
+            <div class="tape-list" id="tape-list">
+              <div class="empty-msg">Ожидание крупных сделок на MEXC...</div>
+            </div>
+          </div>
         </div>
       </section>
 
@@ -496,6 +497,6 @@
     <div id="pwa-toast" class="pwa-toast hidden"></div>
   </div>
 
-  <script src="/static/app.js?v=18"></script>
+  <script src="/static/app.js?v=19"></script>
 </body>
 </html>

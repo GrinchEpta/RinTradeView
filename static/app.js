@@ -3098,6 +3098,27 @@
   });
 
   // ------------------------------------------------------------------
+  const sidebarBtn = $("btn-toggle-sidebar");
+  if (sidebarBtn) {
+    try {
+      if (localStorage.getItem("mexc_radar_sidebar_hidden_v1") === "1") {
+        document.body.classList.add("sidebar-collapsed");
+        sidebarBtn.classList.add("active-tool");
+      }
+    } catch (_) {}
+    sidebarBtn.addEventListener("click", () => {
+      const collapsed = document.body.classList.toggle("sidebar-collapsed");
+      sidebarBtn.classList.toggle("active-tool", collapsed);
+      try {
+        localStorage.setItem("mexc_radar_sidebar_hidden_v1", collapsed ? "1" : "0");
+      } catch (_) {}
+      requestAnimationFrame(() => {
+        resizeChart();
+        drawLiquidationsChart();
+      });
+    });
+  }
+
   // Mobile Bottom Navigation Tabs & PWA App Install Handling
   // ------------------------------------------------------------------
   const mobileNav = $("mobile-nav");
