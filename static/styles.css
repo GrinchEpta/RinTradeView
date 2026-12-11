@@ -46,12 +46,12 @@ body {
 
 .app-shell {
   width: 100%;
-  max-width: 1720px;
+  max-width: 100%;
   margin: 0 auto;
-  padding: 12px 14px 20px;
+  padding: 10px 14px 18px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
   overflow-x: hidden;
 }
 
@@ -351,15 +351,27 @@ body {
   background: var(--bear);
 }
 
-/* Main Grid */
+/* Main Grid: 2-column on standard desktop (1221px-2049px), 3-column cockpit on 21:9 ultrawide (>=2050px) */
 .main-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 410px;
+  grid-template-areas:
+    "primary right"
+    "maps right";
   gap: 12px;
   align-items: start;
 }
 
-.left-column {
+.primary-column {
+  grid-area: primary;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.maps-column {
+  grid-area: maps;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -367,9 +379,11 @@ body {
 }
 
 .right-column {
+  grid-area: right;
   display: flex;
   flex-direction: column;
   gap: 12px;
+  min-width: 0;
 }
 
 /* Toolbar & Minimalist Dropdown Popovers */
@@ -1720,10 +1734,72 @@ body.resizing-chart {
   display: none;
 }
 
+/* Responsive: 21:9 Ultrawide Cockpit (2560x1080, 3440x1440, 3840x1600, 5K2K) */
+@media (min-width: 2050px) {
+  .app-shell {
+    padding: 10px 18px 18px;
+  }
+
+  .main-grid {
+    grid-template-columns: minmax(820px, 1.45fr) minmax(560px, 1fr) 420px;
+    grid-template-areas: "primary maps right";
+    gap: 14px;
+  }
+
+  .chart-wrap {
+    height: 560px;
+  }
+
+  .osc-wrap {
+    height: 175px;
+  }
+
+  .oi-wrap {
+    height: 295px;
+  }
+
+  .liq-wrap {
+    height: 455px;
+  }
+
+  .book-ladder {
+    max-height: 620px;
+  }
+
+  .zones-list,
+  .tape-list {
+    max-height: 360px;
+  }
+}
+
+/* Extra-large 21:9 / 3440px+ refinement */
+@media (min-width: 2800px) {
+  .main-grid {
+    grid-template-columns: minmax(1100px, 1.55fr) minmax(760px, 1fr) 460px;
+    gap: 16px;
+  }
+
+  .chart-wrap {
+    height: 640px;
+  }
+
+  .oi-wrap {
+    height: 340px;
+  }
+
+  .liq-wrap {
+    height: 520px;
+  }
+}
+
 /* Responsive: Tablet (769px - 1220px) */
 @media (max-width: 1220px) {
   .main-grid {
     grid-template-columns: 1fr;
+    grid-template-areas:
+      "primary"
+      "maps"
+      "right";
   }
   .right-column {
     display: grid;
@@ -1818,7 +1894,8 @@ body.resizing-chart {
 
   /* Mobile Tabbed View: show only the active tab's panels cleanly */
   .main-grid,
-  .left-column,
+  .primary-column,
+  .maps-column,
   .right-column,
   .bottom-grid {
     display: flex;
@@ -1837,21 +1914,18 @@ body.resizing-chart {
     display: none !important;
   }
 
-  /* Collapse wrapper containers when all their children are hidden */
-  .bottom-grid:not(:has(> :not([style*="display: none"]))),
-  .right-column {
-    gap: 8px;
-  }
-
+  body[data-mtab="chart"] .maps-column,
   body[data-mtab="chart"] .right-column,
-  body[data-mtab="maps"] .right-column,
   body[data-mtab="chart"] .bottom-grid,
-  body[data-mtab="maps"] .bottom-grid {
+  body[data-mtab="maps"] .primary-column,
+  body[data-mtab="maps"] .right-column,
+  body[data-mtab="flow"] .maps-column,
+  body[data-mtab="book"] .maps-column {
     display: none !important;
   }
 
-  body[data-mtab="flow"] .left-column,
-  body[data-mtab="book"] .left-column {
+  body[data-mtab="flow"] .primary-column,
+  body[data-mtab="book"] .primary-column {
     order: 2;
   }
 
