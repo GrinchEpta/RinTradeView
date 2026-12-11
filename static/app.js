@@ -694,6 +694,108 @@
 
   // Keep overlay canvases & subcharts synced with container size
   let overlayRaf = null;
+  let lastMobileScaleMode = null;
+
+  function applyResponsiveChartScales(force = false) {
+    const isMobile = window.innerWidth <= 768;
+    if (!force && isMobile === lastMobileScaleMode) return;
+    lastMobileScaleMode = isMobile;
+
+    const fontFam = isMobile
+      ? "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif"
+      : "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
+
+    chart.applyOptions({
+      layout: {
+        fontSize: isMobile ? 8.5 : 11,
+        fontFamily: fontFam,
+      },
+      rightPriceScale: {
+        ticksVisible: !isMobile,
+        minimumWidth: 0,
+      },
+      timeScale: {
+        rightOffset: isMobile ? 4 : 10,
+      },
+    });
+    candleSeries.applyOptions({
+      priceFormat: isMobile
+        ? { type: "price", precision: 0, minMove: 1 }
+        : { type: "price", precision: 2, minMove: 0.01 },
+    });
+    volumeSeries.applyOptions({
+      lastValueVisible: !isMobile,
+    });
+
+    oscChart.applyOptions({
+      layout: {
+        fontSize: isMobile ? 8.5 : 10,
+        fontFamily: fontFam,
+      },
+      leftPriceScale: {
+        ticksVisible: !isMobile,
+        minimumWidth: 0,
+      },
+      rightPriceScale: {
+        ticksVisible: !isMobile,
+        minimumWidth: 0,
+      },
+      timeScale: {
+        rightOffset: isMobile ? 4 : 10,
+      },
+    });
+    const oscFmt = isMobile
+      ? { type: "price", precision: 0, minMove: 1 }
+      : { type: "price", precision: 2, minMove: 0.01 };
+    rsiSeries.applyOptions({ priceFormat: oscFmt });
+    cciSeries.applyOptions({ priceFormat: oscFmt });
+
+    oiChart.applyOptions({
+      layout: {
+        fontSize: isMobile ? 8.5 : 10.5,
+        fontFamily: fontFam,
+      },
+      leftPriceScale: {
+        ticksVisible: !isMobile,
+        minimumWidth: 0,
+      },
+      rightPriceScale: {
+        ticksVisible: !isMobile,
+        minimumWidth: 0,
+      },
+    });
+    oiPriceSeries.applyOptions({
+      priceFormat: isMobile
+        ? { type: "custom", formatter: (v) => (v >= 1000 ? `${(v / 1000).toFixed(1)}K` : `${Math.round(v)}`) }
+        : { type: "custom", formatter: (v) => "$" + Math.round(v).toLocaleString("en-US") },
+    });
+
+    fundingChart.applyOptions({
+      layout: {
+        fontSize: isMobile ? 8.5 : 10.5,
+        fontFamily: fontFam,
+      },
+      leftPriceScale: {
+        ticksVisible: !isMobile,
+        minimumWidth: 0,
+      },
+      rightPriceScale: {
+        ticksVisible: !isMobile,
+        minimumWidth: 0,
+      },
+    });
+    fundingBaselineSeries.applyOptions({
+      priceFormat: isMobile
+        ? { type: "custom", formatter: (v) => `${v >= 0 ? "+" : ""}${Number(v).toFixed(3)}%` }
+        : { type: "custom", formatter: (v) => `${v >= 0 ? "+" : ""}${Number(v).toFixed(4)}%` },
+    });
+    fundingPriceSeries.applyOptions({
+      priceFormat: isMobile
+        ? { type: "custom", formatter: (v) => (v >= 1000 ? `${(v / 1000).toFixed(1)}K` : `${Math.round(v)}`) }
+        : { type: "custom", formatter: (v) => (v >= 1000 ? `$${(v / 1000).toFixed(2)}K` : `$${Math.round(v)}`) },
+    });
+  }
+
   function scheduleOverlayDraw() {
     if (overlayRaf) return;
     overlayRaf = requestAnimationFrame(() => {
@@ -704,13 +806,21 @@
     });
   }
 
+  function getMobileAxisTrim() {
+    // Lightweight Charts enforces a 54px minimum priceScale width even when compact 8.5px labels only need ~36px.
+    // On smartphones, extending the chart width by 15px inside overflow:hidden trims only the empty right-side dead space -> sleek ~39px strip!
+    return window.innerWidth <= 768 ? 15 : 0;
+  }
+
   function resizeChart() {
+    applyResponsiveChartScales();
+    const axisTrim = getMobileAxisTrim();
     const vpMaxW = Math.max(240, document.documentElement.clientWidth - 18);
     const rect = chartWrap.getBoundingClientRect();
     const w = Math.max(200, Math.min(Math.floor(rect.width), vpMaxW));
     const h = Math.max(200, Math.floor(rect.height));
     if (rect.width > 50) {
-      chart.applyOptions({ width: w, height: h });
+      chart.applyOptions({ width: w + axisTrim, height: h });
 
       const dpr = window.devicePixelRatio || 1;
       overlayCanvas.width = Math.floor(w * dpr);
@@ -856,9 +966,10 @@
     if (!snap || !snap.candles || !snap.candles.length) return;
 
     // Exclude right price axis and bottom time axis
-    const priceScaleW = chart.priceScale("right").width() || 66;
+    const axisTrim = getMobileAxisTrim();
+    const priceScaleW = chart.priceScale("right").width() || (window.innerWidth <= 768 ? 54 : 66);
     const timeScaleH = chart.timeScale().height() || 28;
-    const plotW = Math.max(50, fullW - priceScaleW);
+    const plotW = Math.max(50, fullW + axisTrim - priceScaleW);
     const plotH = Math.max(50, fullH - timeScaleH);
 
     overlayCtx.save();
@@ -883,7 +994,7 @@
     // 1. Order Book Liquidity Heatmap Bars (sleek narrow ribbon hugging the far-right edge!)
     if (state.layers.liq && Array.isArray(liq.clusters)) {
       const isCompactPlot = plotW < 520;
-      const maxBarW = isCompactPlot ? 24 : Math.min(48, plotW * 0.065);
+      const maxBarW = isCompactPlot ? 16 : Math.min(48, plotW * 0.065);
       const drawnLabelYs = [];
       const wallCandidates = liq.clusters
         .filter((c) => c.is_wall)
@@ -1207,7 +1318,8 @@
   function getTargetMeta(chartKey) {
     if (chartKey === "btc") {
       const rect = chartWrap.getBoundingClientRect();
-      const rightW = chart.priceScale("right").width() || 66;
+      const axisTrim = getMobileAxisTrim();
+      const rightW = chart.priceScale("right").width() || (window.innerWidth <= 768 ? 54 : 66);
       const botH = chart.timeScale().height() || 28;
       return {
         key: "btc",
@@ -1216,7 +1328,7 @@
         canvas: overlayCanvas,
         ctx: overlayCtx,
         leftX: 0,
-        rightX: Math.max(50, rect.width - rightW),
+        rightX: Math.max(50, rect.width + axisTrim - rightW),
         plotH: Math.max(50, rect.height - botH),
         getSeries: () => candleSeries,
         fmtVal: (v) => "$" + Number(v).toLocaleString("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 }),
@@ -2214,8 +2326,8 @@
       }
 
       const isNarrow = w < 520;
-      const padL = isNarrow ? 38 : 56; // Left vertical Coinglass colorbar legend
-      const padR = isNarrow ? 54 : 66; // Right price axis
+      const padL = isNarrow ? 34 : 56; // Left vertical Coinglass colorbar legend
+      const padR = isNarrow ? 42 : 66; // Right price axis
       const padT = 10;
       const padB = 24; // Bottom time axis
       const pw = Math.max(60, w - padL - padR);
@@ -2329,7 +2441,9 @@
       liqCtx.restore();
 
       // 4. Right Price Axis + Live Price Tag
-      liqCtx.font = "10px ui-monospace, Consolas, monospace";
+      liqCtx.font = isNarrow
+        ? "8.5px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
+        : "10px ui-monospace, Consolas, monospace";
       liqCtx.fillStyle = theme.axisText || "#94a3b8";
       liqCtx.textAlign = "left";
       liqCtx.textBaseline = "middle";
@@ -2337,15 +2451,18 @@
       for (let i = 0; i <= pTicks; i++) {
         const tp = minP + (spanP / pTicks) * i;
         const ty = yForP(tp);
-        liqCtx.fillText("$" + Math.round(tp).toLocaleString("en-US"), padL + pw + 6, ty);
+        const lbl = isNarrow ? String(Math.round(tp)) : "$" + Math.round(tp).toLocaleString("en-US");
+        liqCtx.fillText(lbl, padL + pw + (isNarrow ? 4 : 6), ty);
       }
       if (curP > 0 && curY >= padT && curY <= padT + ph) {
-        const cpStr = "$" + Math.round(curP).toLocaleString("en-US");
+        const cpStr = isNarrow ? String(Math.round(curP)) : "$" + Math.round(curP).toLocaleString("en-US");
         liqCtx.fillStyle = theme.accent || "#3b82f6";
-        liqCtx.fillRect(padL + pw + 2, curY - 8, padR - 4, 16);
+        liqCtx.fillRect(padL + pw + 2, curY - 7.5, padR - 4, 15);
         liqCtx.fillStyle = "#ffffff";
-        liqCtx.font = "700 10px ui-monospace, Consolas, monospace";
-        liqCtx.fillText(cpStr, padL + pw + 6, curY);
+        liqCtx.font = isNarrow
+          ? "700 8.5px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
+          : "700 10px ui-monospace, Consolas, monospace";
+        liqCtx.fillText(cpStr, padL + pw + (isNarrow ? 4 : 6), curY);
       }
 
       // 5. Bottom Time Axis (auto-formatted for 24h / 7d / 30d / 1y / 2y)
