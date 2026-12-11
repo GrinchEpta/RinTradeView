@@ -214,7 +214,7 @@ class RadarServer:
                 "futures": self.feed.fut_ticker,
                 "spot": self.feed.spot_ticker,
             },
-            "candles": candles[-220:],
+            "candles": candles[-1000:],
             "oscillators": oscillators,
             "oi_chart": oi_chart,
             "liquidations": liquidations,
@@ -395,6 +395,20 @@ class RadarServer:
         snap = await self.build_snapshot(tf=tf, market=market, hm_range=hm_range)
         return web.Response(text=fast_dumps(snap), content_type="application/json")
 
+    async def handle_history(self, request: web.Request) -> web.Response:
+        """Return older historical candles + RSI/CCI before `before` timestamp for infinite scroll-left."""
+        tf = request.query.get("tf", "1h")
+        market = request.query.get("market", "futures")
+        try:
+            before_ts = int(request.query.get("before", "0"))
+        except ValueError:
+            before_ts = 0
+        older = await self.feed.fetch_older_klines(market=market, timeframe=tf, before_ts=before_ts)
+        return web.Response(
+            text=fast_dumps({"candles": older, "has_more": len(older) >= 50}),
+            content_type="application/json",
+        )
+
     async def handle_ws(self, request: web.Request) -> web.WebSocketResponse:
         ws = web.WebSocketResponse(heartbeat=20.0, compress=False)
         await ws.prepare(request)
@@ -479,6 +493,7 @@ def create_app() -> web.Application:
     app.router.add_get("/sw.js", radar.handle_sw)
     app.router.add_get("/api/health", radar.handle_health)
     app.router.add_get("/api/state", radar.handle_state)
+    app.router.add_get("/api/history", radar.handle_history)
     app.router.add_get("/ws", radar.handle_ws)
     app.router.add_static("/static", STATIC_DIR, show_index=False)
     return app

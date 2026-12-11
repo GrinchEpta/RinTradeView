@@ -568,7 +568,8 @@ class MexcFeedManager:
                 amounts = d.get("amount") or d.get("vol") or []
 
                 candles = []
-                start_i = max(0, len(times) - 280)
+                # Keep up to 1000 candles natively (e.g., 341 weekly = full history, 1000 daily = ~3 yrs)
+                start_i = max(0, len(times) - 1000)
                 for i in range(start_i, len(times)):
                     candles.append({
                         "time": int(times[i]),
@@ -586,7 +587,7 @@ class MexcFeedManager:
                 interval = TF_TO_SPOT_INTERVAL[timeframe]
                 rows = await self._get_json(
                     f"{SPOT_REST}/api/v3/klines",
-                    {"symbol": SPOT_SYMBOL, "interval": interval, "limit": 280},
+                    {"symbol": SPOT_SYMBOL, "interval": interval, "limit": 1000},
                 )
                 candles = []
                 for r in rows or []:
@@ -607,6 +608,77 @@ class MexcFeedManager:
             logger.warning("%s", self.last_error)
 
         return self.klines.get(key, [])
+
+    async def fetch_older_klines(
+        self, market: str, timeframe: str, before_ts: int
+    ) -> list[dict[str, Any]]:
+        """Fetch historical candles strictly older than before_ts (for infinite scroll-left)."""
+        if timeframe not in TF_SECONDS or before_ts <= 0:
+            return []
+        if market not in ("futures", "spot"):
+            market = "futures"
+
+        step = TF_SECONDS[timeframe]
+        try:
+            if market == "futures":
+                interval = TF_TO_FUT_INTERVAL[timeframe]
+                end_sec = before_ts - step
+                start_sec = max(1500000000, end_sec - step * 1000)
+                if end_sec <= start_sec:
+                    return []
+                data = await self._get_json(
+                    f"{FUTURES_REST}/api/v1/contract/kline/{FUT_SYMBOL}",
+                    {"interval": interval, "start": start_sec, "end": end_sec},
+                )
+                d = data.get("data") or {}
+                times = d.get("time") or []
+                opens = d.get("open") or []
+                highs = d.get("high") or []
+                lows = d.get("low") or []
+                closes = d.get("close") or []
+                amounts = d.get("amount") or d.get("vol") or []
+
+                out = []
+                for i in range(len(times)):
+                    t = int(times[i])
+                    if t < before_ts:
+                        out.append({
+                            "time": t,
+                            "open": float(opens[i]),
+                            "high": float(highs[i]),
+                            "low": float(lows[i]),
+                            "close": float(closes[i]),
+                            "volume": float(amounts[i]) if i < len(amounts) else 0.0,
+                        })
+                return out
+            else:
+                interval = TF_TO_SPOT_INTERVAL[timeframe]
+                end_ms = (before_ts - step) * 1000
+                rows = await self._get_json(
+                    f"{SPOT_REST}/api/v3/klines",
+                    {
+                        "symbol": SPOT_SYMBOL,
+                        "interval": interval,
+                        "endTime": end_ms,
+                        "limit": 1000,
+                    },
+                )
+                out = []
+                for r in rows or []:
+                    t = int(r[0]) // 1000
+                    if t < before_ts:
+                        out.append({
+                            "time": t,
+                            "open": float(r[1]),
+                            "high": float(r[2]),
+                            "low": float(r[3]),
+                            "close": float(r[4]),
+                            "volume": float(r[7]) if len(r) > 7 else float(r[5]),
+                        })
+                return out
+        except Exception as exc:
+            logger.warning("Older klines fetch (%s %s before %s): %s", market, timeframe, before_ts, exc)
+            return []
 
     def get_kline_version(self, market: str, timeframe: str) -> int:
         return self._kline_version.get((market, timeframe), 0)
@@ -825,7 +897,7 @@ class MexcFeedManager:
                     "close": price,
                     "volume": add_vol_usd,
                 })
-                if len(candles) > 300:
+                if len(candles) > 1200:
                     del candles[0]
                 self._kline_version[(m, tf)] = self._kline_version.get((m, tf), 0) + 1
 

@@ -314,7 +314,7 @@ class MarketAnalyzer:
                 "poc": current_price,
             }
 
-        # Work on the most recent 260 candles for crisp, relevant structure
+        # Work on the most recent 260 candles for crisp, timeframe-relevant S/R structure
         data = candles[-260:]
         n = len(data)
         times = np.array([c["time"] for c in data], dtype=np.int64)
@@ -525,15 +525,18 @@ class MarketAnalyzer:
                 merged.append(z_copy)
 
         # Evaluate mitigation, order book confluence, live zone order flow, and final strength %
+        # Adaptive max distance so S/R zones ALWAYS show on 1m, 5m, 15m, 1h, 4h, 1d, and 1w!
+        max_allowed_dist_pct = max(8.5, (price_span / max(current_price, 1.0)) * 95.0)
+        bucket_step = max(10.0, round(atr * 0.25))
+
         scored_zones: list[dict[str, Any]] = []
         for z in merged:
             z_low = z["low"]
             z_high = z["high"]
             mid = (z_low + z_high) * 0.5
 
-            # Filter zones far away from current price (> 8%) to keep chart crisp
             dist_pct = ((mid - current_price) / current_price) * 100.0 if current_price > 0 else 0.0
-            if abs(dist_pct) > 8.5:
+            if abs(dist_pct) > max_allowed_dist_pct:
                 continue
 
             # Determine current role relative to current price
@@ -582,8 +585,8 @@ class MarketAnalyzer:
             )
             strength_pct = int(round(_clamp(raw_strength * 100.0, 28.0, 95.0)))
 
-            # Stable zone id based on price bucket (rounded to $100) so live flow persists across recalculations
-            bucket_key = f"{z_type[0]}-{int(round(mid / 100.0) * 100)}"
+            # Stable zone id scaled to timeframe ATR so 1m/5m zones don't collide
+            bucket_key = f"{z_type[0]}-{int(round(mid / bucket_step) * bucket_step)}"
             act = self.zone_flow.get(bucket_key)
             buy_usd = act.buy_usd if act else 0.0
             sell_usd = act.sell_usd if act else 0.0
@@ -995,8 +998,8 @@ class MarketAnalyzer:
             cci_points.append({"time": times[i], "value": round(_clamp(cci_val, -400.0, 400.0), 1)})
 
         return {
-            "rsi": rsi_points[-220:],
-            "cci": cci_points[-220:],
+            "rsi": rsi_points[-1000:],
+            "cci": cci_points[-1000:],
             "rsi_last": rsi_points[-1]["value"] if rsi_points else None,
             "cci_last": cci_points[-1]["value"] if cci_points else None,
         }
