@@ -82,17 +82,14 @@ body {
   gap: 10px;
 }
 
-.brand-logo {
-  width: 36px;
-  height: 36px;
-  border-radius: 10px;
-  background: linear-gradient(135deg, #f59e0b, #ea580c);
-  color: #fff;
-  font-weight: 800;
-  font-size: 20px;
-  display: grid;
-  place-items: center;
-  box-shadow: 0 4px 14px rgba(245, 158, 11, 0.25);
+.brand-logo-img {
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  object-fit: cover;
+  display: block;
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.5);
+  border: 1px solid rgba(255, 255, 255, 0.14);
 }
 
 .brand h1 {
@@ -1708,11 +1705,9 @@ body.resizing-chart {
     gap: 8px;
   }
 
-  .brand-logo {
-    width: 30px;
-    height: 30px;
-    font-size: 16px;
-    border-radius: 8px;
+  .brand-logo-img {
+    width: 32px;
+    height: 32px;
   }
 
   .brand h1 {

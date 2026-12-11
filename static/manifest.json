@@ -1,23 +1,23 @@
 {
-  "name": "MEXC BTC Radar — Ликвидность и Поток Ордеров",
-  "short_name": "BTC Radar",
-  "description": "Живой анализ Bitcoin на MEXC: зоны S/R, MSB, стакан ликвидности, RSI/CCI, Open Interest и тепловая карта ликвидаций.",
+  "name": "RinTradeView — Ликвидность и Поток Ордеров",
+  "short_name": "RinTradeView",
+  "description": "Живой анализ Bitcoin на MEXC: зоны S/R, MSB, стакан ликвидности, RSI/CCI, Open Interest и 2D тепловая карта ликвидаций.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
   "orientation": "any",
-  "background_color": "#0a0e16",
+  "background_color": "#000000",
   "theme_color": "#0a0e16",
   "lang": "ru",
   "icons": [
     {
-      "src": "/static/icon-192.png",
+      "src": "/static/icon-192.png?v=16",
       "sizes": "192x192",
       "type": "image/png",
       "purpose": "any maskable"
     },
     {
-      "src": "/static/icon-512.png",
+      "src": "/static/icon-512.png?v=16",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any maskable"

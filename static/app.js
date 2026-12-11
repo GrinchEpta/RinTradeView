@@ -2956,7 +2956,7 @@
   window.addEventListener("appinstalled", () => {
     deferredInstallPrompt = null;
     if (installBtn) installBtn.classList.add("hidden");
-    showPwaToast("Приложение MEXC BTC Radar установлено!");
+    showPwaToast("Приложение RinTradeView установлено!");
   });
 
   if (installBtn) {
