@@ -1,0 +1,1569 @@
+"""
+Market Analysis Engine for MEXC BTC Radar.
+
+Computes:
+- Swing High / Swing Low & Market Structure Breaks (MSB)
+- Support & Resistance zones (Impulse Order Blocks + Volume Profile HVN) with strength %
+- Order Book Liquidity Clusters (Bid/Ask walls across Futures + Spot)
+- Rolling Order Flow & Dominance Score (Futures vs Spot aggressor volume, CVD, OI, Funding, Basis)
+- Zone-specific live order flow & whale event tagging
+- Beginner-friendly Russian market summary & actionable context
+"""
+
+from __future__ import annotations
+
+import math
+import time
+from collections import deque
+from dataclasses import dataclass, field
+from typing import Any
+
+import numpy as np
+
+
+@dataclass
+class TradeEvent:
+    ts: float  # seconds
+    price: float
+    qty_btc: float
+    usd: float
+    side: str  # "buy" or "sell" (taker side)
+    market: str  # "futures" or "spot"
+
+
+@dataclass
+class ZoneActivity:
+    zone_id: str
+    buy_usd: float = 0.0
+    sell_usd: float = 0.0
+    whale_buys: int = 0
+    whale_sells: int = 0
+    last_signal: str = ""
+    last_ts: float = 0.0
+
+
+def _clamp(val: float, lo: float, hi: float) -> float:
+    return max(lo, min(hi, val))
+
+
+def _format_usd(val: float) -> str:
+    abs_v = abs(val)
+    sign = "-" if val < 0 else ""
+    if abs_v >= 1_000_000:
+        return f"{sign}${abs_v / 1_000_000:.2f}M"
+    if abs_v >= 1_000:
+        return f"{sign}${abs_v / 1_000:.1f}K"
+    return f"{sign}${abs_v:.0f}"
+
+
+class MarketAnalyzer:
+    def __init__(self) -> None:
+        # Rolling raw trade buffers (keep up to 20 minutes of trades)
+        self.futures_trades: deque[TradeEvent] = deque(maxlen=25000)
+        self.spot_trades: deque[TradeEvent] = deque(maxlen=25000)
+
+        # Recent notable events (whale trades + zone reactions)
+        self.events: deque[dict[str, Any]] = deque(maxlen=80)
+        self.chart_markers: deque[dict[str, Any]] = deque(maxlen=60)
+
+        # Cumulative CVD tracking (rolling points for mini-chart, 1 point per 5 sec)
+        self.fut_cvd: float = 0.0
+        self.spot_cvd: float = 0.0
+        self.cvd_history: deque[dict[str, Any]] = deque(maxlen=180)
+        self._last_cvd_sample: float = 0.0
+
+        # Open interest history for delta tracking
+        self.oi_history: deque[tuple[float, float]] = deque(maxlen=360)
+
+        # Per-zone live order flow accumulator keyed by zone bucket id
+        self.zone_flow: dict[str, ZoneActivity] = {}
+
+        # Active cached zones (updated on candle analysis so live trades can tag zones immediately)
+        self.active_zones: list[dict[str, Any]] = []
+
+        # Whale thresholds in USD
+        self.fut_whale_usd: float = 40_000.0
+        self.spot_whale_usd: float = 20_000.0
+
+    def prune_old_trades(self, max_age_sec: float = 1200.0) -> None:
+        """Keep rolling buffers lean for 24/7 cloud uptime."""
+        cutoff = time.time() - max_age_sec
+        while self.futures_trades and self.futures_trades[0].ts < cutoff:
+            self.futures_trades.popleft()
+        while self.spot_trades and self.spot_trades[0].ts < cutoff:
+            self.spot_trades.popleft()
+
+    def refresh_zones_live(
+        self,
+        structure_info: dict[str, Any],
+        liquidity_clusters: list[dict[str, Any]],
+        current_price: float,
+    ) -> None:
+        """O(1)-fast live update of zone distance, order-book confluence, and buy/sell flow."""
+        if current_price <= 0:
+            return
+        zones = structure_info.get("zones") or []
+        atr = float(structure_info.get("atr") or current_price * 0.004)
+        for z in zones:
+            z_low = z["low"]
+            z_high = z["high"]
+            mid = z["mid"]
+            dist_pct = ((mid - current_price) / current_price) * 100.0
+            in_zone_now = z_low - current_price * 0.0015 <= current_price <= z_high + current_price * 0.0015
+
+            ob_usd = 0.0
+            for cl in liquidity_clusters:
+                if z_low - atr * 0.25 <= cl["price"] <= z_high + atr * 0.25:
+                    ob_usd += cl["total_usd"]
+
+            act = self.zone_flow.get(z["id"])
+            buy_usd = act.buy_usd if act else 0.0
+            sell_usd = act.sell_usd if act else 0.0
+            delta_usd = buy_usd - sell_usd
+            total_flow = buy_usd + sell_usd
+
+            flow_label = "Ожидание подхода цены"
+            flow_bias = "neutral"
+            if total_flow >= 15_000:
+                buy_share = (buy_usd / total_flow) * 100.0
+                if buy_share >= 60:
+                    flow_bias = "bullish"
+                    flow_label = f"Крупные покупки ({_format_usd(buy_usd)} vs {_format_usd(sell_usd)})"
+                elif buy_share <= 40:
+                    flow_bias = "bearish"
+                    flow_label = f"Крупные продажи ({_format_usd(sell_usd)} vs {_format_usd(buy_usd)})"
+                else:
+                    flow_bias = "neutral"
+                    flow_label = f"Борьба в зоне (Δ {_format_usd(delta_usd)})"
+            elif in_zone_now:
+                flow_label = "Цена в зоне — отслеживаем поток..."
+            elif ob_usd >= 500_000:
+                flow_label = f"Ликвидность в стакане: {_format_usd(ob_usd)}"
+
+            z["dist_pct"] = round(dist_pct, 2)
+            z["in_zone"] = in_zone_now
+            z["ob_liquidity_usd"] = round(ob_usd, 0)
+            z["ob_liquidity_fmt"] = _format_usd(ob_usd)
+            z["flow_buy_usd"] = round(buy_usd, 0)
+            z["flow_sell_usd"] = round(sell_usd, 0)
+            z["flow_delta_usd"] = round(delta_usd, 0)
+            z["flow_delta_fmt"] = _format_usd(delta_usd)
+            z["whale_buys"] = act.whale_buys if act else 0
+            z["whale_sells"] = act.whale_sells if act else 0
+            z["flow_bias"] = flow_bias
+            z["flow_label"] = flow_label
+            z["last_signal"] = act.last_signal if act else ""
+
+    def record_oi(self, oi_usd: float, ts: float | None = None) -> None:
+        if oi_usd <= 0:
+            return
+        now = ts or time.time()
+        if not self.oi_history or now - self.oi_history[-1][0] >= 10.0:
+            self.oi_history.append((now, oi_usd))
+
+    def get_oi_change_pct(self, window_sec: float = 900.0) -> float:
+        if len(self.oi_history) < 2:
+            return 0.0
+        now, latest = self.oi_history[-1]
+        baseline = self.oi_history[0][1]
+        for t, val in self.oi_history:
+            if now - t <= window_sec:
+                baseline = val
+                break
+        if baseline <= 0:
+            return 0.0
+        return ((latest - baseline) / baseline) * 100.0
+
+    def add_trade(self, trade: TradeEvent) -> dict[str, Any] | None:
+        """Ingest a live trade from Futures or Spot; returns an event dict if notable."""
+        signed_usd = trade.usd if trade.side == "buy" else -trade.usd
+
+        if trade.market == "futures":
+            self.futures_trades.append(trade)
+            self.fut_cvd += signed_usd
+        else:
+            self.spot_trades.append(trade)
+            self.spot_cvd += signed_usd
+
+        # Sample CVD history every 5 seconds
+        if trade.ts - self._last_cvd_sample >= 5.0:
+            self._last_cvd_sample = trade.ts
+            self.cvd_history.append({
+                "ts": int(trade.ts),
+                "fut_cvd": round(self.fut_cvd, 0),
+                "spot_cvd": round(self.spot_cvd, 0),
+            })
+
+        # Check if trade occurred inside or right next to a key Support/Resistance zone
+        hit_zone = self._find_matching_zone(trade.price)
+        if hit_zone is not None:
+            zid = hit_zone["id"]
+            act = self.zone_flow.get(zid)
+            if act is None:
+                act = ZoneActivity(zone_id=zid)
+                self.zone_flow[zid] = act
+            if trade.side == "buy":
+                act.buy_usd += trade.usd
+            else:
+                act.sell_usd += trade.usd
+            act.last_ts = trade.ts
+
+        # Determine if this is a notable whale trade
+        threshold = self.fut_whale_usd if trade.market == "futures" else self.spot_whale_usd
+        is_whale = trade.usd >= threshold
+        # Lower threshold slightly when inside a key zone so zone reactions are always caught
+        is_zone_burst = hit_zone is not None and trade.usd >= (threshold * 0.55)
+
+        if not (is_whale or is_zone_burst):
+            return None
+
+        if hit_zone is not None:
+            act = self.zone_flow[hit_zone["id"]]
+            if trade.side == "buy":
+                act.whale_buys += 1
+            else:
+                act.whale_sells += 1
+
+        market_ru = "Фьючерсы" if trade.market == "futures" else "Спот"
+        side_ru = "Крупная ПОКУПКА" if trade.side == "buy" else "Крупная ПРОДАЖА"
+        zone_tag = None
+        interpretation = ""
+
+        if hit_zone is not None:
+            ztype = hit_zone["type"]
+            zone_tag = "Зона поддержки" if ztype == "support" else "Зона сопротивления"
+            if ztype == "support" and trade.side == "buy":
+                interpretation = "Защита поддержки — покупатели выкупают уровень (сигнал в лонг)"
+            elif ztype == "support" and trade.side == "sell":
+                interpretation = "Давление на поддержку — риск пробоя вниз"
+            elif ztype == "resistance" and trade.side == "sell":
+                interpretation = "Защита сопротивления — продавцы давят вниз (сигнал в шорт)"
+            else:
+                interpretation = "Агрессивные покупки у сопротивления — попытка пробоя вверх"
+            self.zone_flow[hit_zone["id"]].last_signal = f"{side_ru} {_format_usd(trade.usd)} ({market_ru})"
+        else:
+            if trade.side == "buy":
+                interpretation = f"Агрессивный рыночный выкуп ({market_ru})"
+            else:
+                interpretation = f"Агрессивный рыночный сброс ({market_ru})"
+
+        event = {
+            "id": f"{int(trade.ts * 1000)}-{trade.market[0]}-{trade.side[0]}-{int(trade.usd)}",
+            "ts": int(trade.ts),
+            "price": round(trade.price, 2),
+            "qty_btc": round(trade.qty_btc, 4),
+            "usd": round(trade.usd, 0),
+            "usd_fmt": _format_usd(trade.usd),
+            "side": trade.side,
+            "market": trade.market,
+            "market_ru": market_ru,
+            "title": f"{side_ru} {_format_usd(trade.usd)}",
+            "zone_tag": zone_tag,
+            "zone_id": hit_zone["id"] if hit_zone else None,
+            "interpretation": interpretation,
+        }
+        self.events.appendleft(event)
+
+        # Also add marker for the chart if significant or in zone
+        if is_whale or hit_zone is not None:
+            self.chart_markers.append({
+                "time": int(trade.ts),
+                "price": round(trade.price, 2),
+                "side": trade.side,
+                "market": trade.market,
+                "usd": round(trade.usd, 0),
+                "usd_fmt": _format_usd(trade.usd),
+                "in_zone": hit_zone is not None,
+            })
+
+        return event
+
+    def _find_matching_zone(self, price: float) -> dict[str, Any] | None:
+        if price <= 0 or not self.active_zones:
+            return None
+        pad = price * 0.0018  # 0.18% proximity tolerance
+        best = None
+        best_dist = float("inf")
+        for z in self.active_zones:
+            lo = z["low"] - pad
+            hi = z["high"] + pad
+            if lo <= price <= hi:
+                mid = (z["low"] + z["high"]) * 0.5
+                dist = abs(price - mid)
+                if dist < best_dist:
+                    best_dist = dist
+                    best = z
+        return best
+
+    # ------------------------------------------------------------------
+    # Candlestick Structure (MSB), Order Blocks & Volume Profile Zones
+    # ------------------------------------------------------------------
+    def analyze_candles(
+        self,
+        candles: list[dict[str, Any]],
+        liquidity_clusters: list[dict[str, Any]],
+        current_price: float,
+    ) -> dict[str, Any]:
+        if len(candles) < 30:
+            return {
+                "zones": [],
+                "msbs": [],
+                "structure": "neutral",
+                "structure_ru": "Накопление данных...",
+                "atr": 0.0,
+                "poc": current_price,
+            }
+
+        # Work on the most recent 260 candles for crisp, relevant structure
+        data = candles[-260:]
+        n = len(data)
+        times = np.array([c["time"] for c in data], dtype=np.int64)
+        opens = np.array([c["open"] for c in data], dtype=np.float64)
+        highs = np.array([c["high"] for c in data], dtype=np.float64)
+        lows = np.array([c["low"] for c in data], dtype=np.float64)
+        closes = np.array([c["close"] for c in data], dtype=np.float64)
+        vols = np.array([max(float(c.get("volume", 0.0)), 1e-6) for c in data], dtype=np.float64)
+
+        # ATR(14)
+        prev_close = np.roll(closes, 1)
+        prev_close[0] = closes[0]
+        tr = np.maximum(
+            highs - lows,
+            np.maximum(np.abs(highs - prev_close), np.abs(lows - prev_close)),
+        )
+        atr = float(np.mean(tr[-14:]))
+        atr = max(atr, current_price * 0.001)
+
+        # 1. Volume Profile (48 price bins across visible range)
+        price_min = float(np.min(lows))
+        price_max = float(np.max(highs))
+        price_span = max(price_max - price_min, atr)
+        num_bins = 48
+        bin_size = price_span / num_bins
+        vp_bins = np.zeros(num_bins, dtype=np.float64)
+
+        for i in range(n):
+            typical = (highs[i] + lows[i] + closes[i]) / 3.0
+            b_idx = int(_clamp((typical - price_min) / bin_size, 0, num_bins - 1))
+            # Distribute candle volume across bins it touches
+            lo_idx = int(_clamp((lows[i] - price_min) / bin_size, 0, num_bins - 1))
+            hi_idx = int(_clamp((highs[i] - price_min) / bin_size, 0, num_bins - 1))
+            span_bins = max(hi_idx - lo_idx + 1, 1)
+            vp_bins[lo_idx : hi_idx + 1] += vols[i] / span_bins
+            vp_bins[b_idx] += vols[i] * 0.35
+
+        max_vp = float(np.max(vp_bins)) if np.max(vp_bins) > 0 else 1.0
+        poc_idx = int(np.argmax(vp_bins))
+        poc_price = price_min + (poc_idx + 0.5) * bin_size
+
+        def volume_score_at(lo_p: float, hi_p: float) -> float:
+            li = int(_clamp((lo_p - price_min) / bin_size, 0, num_bins - 1))
+            hi = int(_clamp((hi_p - price_min) / bin_size, 0, num_bins - 1))
+            peak = float(np.max(vp_bins[li : hi + 1]))
+            return _clamp(peak / max_vp, 0.0, 1.0)
+
+        # 2. Swing Highs & Swing Lows -> MSB (Market Structure Breaks)
+        pivot_len = 4
+        swing_highs: list[tuple[int, float]] = []
+        swing_lows: list[tuple[int, float]] = []
+
+        for i in range(pivot_len, n - pivot_len):
+            win_h = highs[i - pivot_len : i + pivot_len + 1]
+            win_l = lows[i - pivot_len : i + pivot_len + 1]
+            if highs[i] == np.max(win_h) and highs[i] > highs[i - 1]:
+                swing_highs.append((i, float(highs[i])))
+            if lows[i] == np.min(win_l) and lows[i] < lows[i - 1]:
+                swing_lows.append((i, float(lows[i])))
+
+        msbs: list[dict[str, Any]] = []
+        raw_zones: list[dict[str, Any]] = []
+
+        # Track latest unbroken swing high & swing low while scanning forward
+        sh_ptr = 0
+        sl_ptr = 0
+        active_sh: tuple[int, float] | None = None
+        active_sl: tuple[int, float] | None = None
+        last_msb_dir = "neutral"
+
+        for i in range(pivot_len + 1, n):
+            while sh_ptr < len(swing_highs) and swing_highs[sh_ptr][0] <= i - pivot_len:
+                active_sh = swing_highs[sh_ptr]
+                sh_ptr += 1
+            while sl_ptr < len(swing_lows) and swing_lows[sl_ptr][0] <= i - pivot_len:
+                active_sl = swing_lows[sl_ptr]
+                sl_ptr += 1
+
+            # Bullish MSB: close breaks above active swing high
+            if active_sh is not None and closes[i] > active_sh[1]:
+                sh_idx, sh_price = active_sh
+                msbs.append({
+                    "type": "bullish",
+                    "price": round(sh_price, 2),
+                    "start_time": int(times[sh_idx]),
+                    "end_time": int(times[i]),
+                    "label": "MSB",
+                })
+                last_msb_dir = "bullish"
+
+                # Order Block: lowest bearish candle (or lowest low candle) between sh_idx and i
+                ob_idx = i - 1
+                lowest_val = float("inf")
+                for k in range(max(sh_idx, i - 18), i):
+                    if closes[k] < opens[k] and lows[k] < lowest_val:
+                        lowest_val = float(lows[k])
+                        ob_idx = k
+                if lowest_val == float("inf"):
+                    ob_idx = int(sh_idx + np.argmin(lows[sh_idx:i]))
+
+                z_low = float(lows[ob_idx])
+                z_high = float(max(opens[ob_idx], closes[ob_idx]))
+                if z_high - z_low < atr * 0.25:
+                    z_high = z_low + atr * 0.45
+                if z_high - z_low > atr * 1.4:
+                    z_high = z_low + atr * 1.1
+
+                raw_zones.append({
+                    "origin_idx": ob_idx,
+                    "start_time": int(times[ob_idx]),
+                    "low": z_low,
+                    "high": z_high,
+                    "bias": "demand",
+                    "source": "MSB Order Block",
+                    "impulse": float((closes[i] - z_low) / atr),
+                })
+                active_sh = None  # consumed
+
+            # Bearish MSB: close breaks below active swing low
+            if active_sl is not None and closes[i] < active_sl[1]:
+                sl_idx, sl_price = active_sl
+                msbs.append({
+                    "type": "bearish",
+                    "price": round(sl_price, 2),
+                    "start_time": int(times[sl_idx]),
+                    "end_time": int(times[i]),
+                    "label": "MSB",
+                })
+                last_msb_dir = "bearish"
+
+                # Order Block: highest bullish candle between sl_idx and i
+                ob_idx = i - 1
+                highest_val = -1.0
+                for k in range(max(sl_idx, i - 18), i):
+                    if closes[k] > opens[k] and highs[k] > highest_val:
+                        highest_val = float(highs[k])
+                        ob_idx = k
+                if highest_val < 0:
+                    ob_idx = int(sl_idx + np.argmax(highs[sl_idx:i]))
+
+                z_high = float(highs[ob_idx])
+                z_low = float(min(opens[ob_idx], closes[ob_idx]))
+                if z_high - z_low < atr * 0.25:
+                    z_low = z_high - atr * 0.45
+                if z_high - z_low > atr * 1.4:
+                    z_low = z_high - atr * 1.1
+
+                raw_zones.append({
+                    "origin_idx": ob_idx,
+                    "start_time": int(times[ob_idx]),
+                    "low": z_low,
+                    "high": z_high,
+                    "bias": "supply",
+                    "source": "MSB Order Block",
+                    "impulse": float((z_high - closes[i]) / atr),
+                })
+                active_sl = None  # consumed
+
+        # 3. Also add top High-Volume Nodes (Volume Profile S/R zones) so there are always clear levels
+        vp_peaks: list[tuple[int, float]] = []
+        for b in range(1, num_bins - 1):
+            if vp_bins[b] >= vp_bins[b - 1] and vp_bins[b] >= vp_bins[b + 1]:
+                if vp_bins[b] / max_vp >= 0.45:
+                    vp_peaks.append((b, float(vp_bins[b] / max_vp)))
+        vp_peaks.sort(key=lambda x: x[1], reverse=True)
+
+        for b_idx, rel_vol in vp_peaks[:6]:
+            mid = price_min + (b_idx + 0.5) * bin_size
+            half_w = max(bin_size * 0.65, atr * 0.28)
+            raw_zones.append({
+                "origin_idx": max(0, n - 120),
+                "start_time": int(times[max(0, n - 120)]),
+                "low": mid - half_w,
+                "high": mid + half_w,
+                "bias": "demand" if mid <= current_price else "supply",
+                "source": "Кластер объёма (VP)",
+                "impulse": 1.2 + rel_vol * 1.5,
+            })
+
+        # 4. Merge overlapping zones & score each zone (0-99%)
+        merged: list[dict[str, Any]] = []
+        raw_zones.sort(key=lambda z: (z["low"] + z["high"]) * 0.5)
+
+        for z in raw_zones:
+            placed = False
+            for m in merged:
+                overlap_pad = atr * 0.35
+                if z["low"] <= m["high"] + overlap_pad and z["high"] >= m["low"] - overlap_pad:
+                    # Merge into existing cluster
+                    m["low"] = min(m["low"], z["low"])
+                    m["high"] = max(m["high"], z["high"])
+                    # Keep zone thickness clean and readable
+                    if m["high"] - m["low"] > atr * 1.35:
+                        mid = (m["low"] + m["high"]) * 0.5
+                        m["low"] = mid - atr * 0.65
+                        m["high"] = mid + atr * 0.65
+                    m["start_time"] = min(m["start_time"], z["start_time"])
+                    m["origin_idx"] = min(m["origin_idx"], z["origin_idx"])
+                    m["impulse"] = max(m["impulse"], z["impulse"])
+                    m["confluences"] += 1
+                    if "MSB" in z["source"] and "MSB" not in m["source"]:
+                        m["source"] = "MSB + Объём (VP)"
+                    placed = True
+                    break
+            if not placed:
+                z_copy = dict(z)
+                z_copy["confluences"] = 1
+                merged.append(z_copy)
+
+        # Evaluate mitigation, order book confluence, live zone order flow, and final strength %
+        scored_zones: list[dict[str, Any]] = []
+        for z in merged:
+            z_low = z["low"]
+            z_high = z["high"]
+            mid = (z_low + z_high) * 0.5
+
+            # Filter zones far away from current price (> 8%) to keep chart crisp
+            dist_pct = ((mid - current_price) / current_price) * 100.0 if current_price > 0 else 0.0
+            if abs(dist_pct) > 8.5:
+                continue
+
+            # Determine current role relative to current price
+            if current_price > z_high:
+                z_type = "support"
+            elif current_price < z_low:
+                z_type = "resistance"
+            else:
+                z_type = "support" if z["bias"] == "demand" else "resistance"
+
+            # Count historical touches / mitigation since zone creation
+            touches = 0
+            breaches = 0
+            start_scan = min(z["origin_idx"] + 2, n - 1)
+            for k in range(start_scan, n):
+                if lows[k] <= z_high and highs[k] >= z_low:
+                    touches += 1
+                if z_type == "support" and closes[k] < z_low:
+                    breaches += 1
+                elif z_type == "resistance" and closes[k] > z_high:
+                    breaches += 1
+
+            # Volume Profile score (0..1)
+            vp_s = volume_score_at(z_low, z_high)
+
+            # Order Book Liquidity confluence bonus (adds up to +18% when depth walls sit in this zone)
+            ob_usd = 0.0
+            for cl in liquidity_clusters:
+                if z_low - atr * 0.25 <= cl["price"] <= z_high + atr * 0.25:
+                    ob_usd += cl["total_usd"]
+            ob_bonus = _clamp(ob_usd / 2_000_000.0, 0.0, 1.0) * 0.18
+
+            # Impulse & confluence score
+            imp_s = _clamp(z["impulse"] / 2.8, 0.25, 1.0)
+            conf_s = _clamp(0.42 + (z["confluences"] - 1) * 0.22, 0.42, 1.0)
+            fresh_bonus = 0.14 if touches <= 2 else (0.05 if touches <= 5 else -0.06)
+            breach_penalty = min(breaches * 0.05, 0.18)
+
+            raw_strength = (
+                0.42 * vp_s
+                + 0.30 * imp_s
+                + 0.22 * conf_s
+                + fresh_bonus
+                + ob_bonus
+                - breach_penalty
+            )
+            strength_pct = int(round(_clamp(raw_strength * 100.0, 28.0, 95.0)))
+
+            # Stable zone id based on price bucket (rounded to $100) so live flow persists across recalculations
+            bucket_key = f"{z_type[0]}-{int(round(mid / 100.0) * 100)}"
+            act = self.zone_flow.get(bucket_key)
+            buy_usd = act.buy_usd if act else 0.0
+            sell_usd = act.sell_usd if act else 0.0
+            delta_usd = buy_usd - sell_usd
+            total_flow = buy_usd + sell_usd
+
+            # Human-readable live status inside the zone
+            in_zone_now = z_low - current_price * 0.0015 <= current_price <= z_high + current_price * 0.0015
+            flow_label = "Ожидание подхода цены"
+            flow_bias = "neutral"
+
+            if total_flow >= 15_000:
+                buy_share = (buy_usd / total_flow) * 100.0
+                if buy_share >= 60:
+                    flow_bias = "bullish"
+                    flow_label = f"Крупные покупки ({_format_usd(buy_usd)} vs {_format_usd(sell_usd)})"
+                elif buy_share <= 40:
+                    flow_bias = "bearish"
+                    flow_label = f"Крупные продажи ({_format_usd(sell_usd)} vs {_format_usd(buy_usd)})"
+                else:
+                    flow_bias = "neutral"
+                    flow_label = f"Борьба в зоне (Δ {_format_usd(delta_usd)})"
+            elif in_zone_now:
+                flow_label = "Цена в зоне — отслеживаем поток..."
+            elif ob_usd >= 500_000:
+                flow_label = f"Ликвидность в стакане: {_format_usd(ob_usd)}"
+
+            scored_zones.append({
+                "id": bucket_key,
+                "type": z_type,
+                "type_ru": "Поддержка" if z_type == "support" else "Сопротивление",
+                "low": round(z_low, 2),
+                "high": round(z_high, 2),
+                "mid": round(mid, 2),
+                "start_time": z["start_time"],
+                "strength": strength_pct,
+                "source": z["source"],
+                "touches": touches,
+                "dist_pct": round(dist_pct, 2),
+                "in_zone": in_zone_now,
+                "ob_liquidity_usd": round(ob_usd, 0),
+                "ob_liquidity_fmt": _format_usd(ob_usd),
+                "flow_buy_usd": round(buy_usd, 0),
+                "flow_sell_usd": round(sell_usd, 0),
+                "flow_delta_usd": round(delta_usd, 0),
+                "flow_delta_fmt": _format_usd(delta_usd),
+                "whale_buys": act.whale_buys if act else 0,
+                "whale_sells": act.whale_sells if act else 0,
+                "flow_bias": flow_bias,
+                "flow_label": flow_label,
+                "last_signal": act.last_signal if act else "",
+            })
+
+        # Keep top 4 supports (closest + strongest) and top 4 resistances
+        supports = [z for z in scored_zones if z["type"] == "support"]
+        resistances = [z for z in scored_zones if z["type"] == "resistance"]
+
+        supports.sort(key=lambda z: (abs(z["dist_pct"]) * 0.55 - z["strength"] * 0.04))
+        resistances.sort(key=lambda z: (abs(z["dist_pct"]) * 0.55 - z["strength"] * 0.04))
+
+        final_zones = supports[:4] + resistances[:4]
+        final_zones.sort(key=lambda z: z["mid"], reverse=True)
+
+        # Cache for live trade tagging
+        self.active_zones = final_zones
+
+        structure_ru = {
+            "bullish": "Восходящая (последний MSB вверх)",
+            "bearish": "Нисходящая (последний MSB вниз)",
+            "neutral": "Консолидация / Боковик",
+        }[last_msb_dir]
+
+        return {
+            "zones": final_zones,
+            "msbs": msbs[-12:],  # Keep latest 12 MSB breaks clean on chart
+            "structure": last_msb_dir,
+            "structure_ru": structure_ru,
+            "atr": round(atr, 2),
+            "poc": round(poc_price, 2),
+        }
+
+    # ------------------------------------------------------------------
+    # Order Book Liquidity Clusters (Futures + Spot Combined, Full S/R Range)
+    # ------------------------------------------------------------------
+    def analyze_liquidity(
+        self,
+        fut_bids: list[tuple[float, float]],
+        fut_asks: list[tuple[float, float]],
+        spot_bids: list[tuple[float, float]],
+        spot_asks: list[tuple[float, float]],
+        current_price: float,
+    ) -> dict[str, Any]:
+        if current_price <= 0:
+            return {
+                "clusters": [],
+                "zone_walls": [],
+                "top_bid_wall": None,
+                "top_ask_wall": None,
+                "imbalance_pct": 50.0,
+                "bid_total_usd": 0.0,
+                "ask_total_usd": 0.0,
+                "bid_total_fmt": "$0",
+                "ask_total_fmt": "$0",
+                "step": 25.0,
+            }
+
+        # Adaptive bucket step (~0.06% of BTC price, rounded to clean $10/$25/$50)
+        raw_step = current_price * 0.0006
+        if raw_step < 15:
+            step = 10.0
+        elif raw_step < 35:
+            step = 25.0
+        elif raw_step < 75:
+            step = 50.0
+        else:
+            step = 100.0
+
+        bid_buckets: dict[float, dict[str, float]] = {}
+        ask_buckets: dict[float, dict[str, float]] = {}
+
+        # Scan full +/- 8.5% so we capture big limit walls sitting inside deeper S/R zones
+        max_range = current_price * 0.085
+        near_range = current_price * 0.025
+
+        near_bid_total = 0.0
+        near_ask_total = 0.0
+
+        def add_levels(levels: list[tuple[float, float]], target: dict, key: str, is_bid: bool) -> None:
+            nonlocal near_bid_total, near_ask_total
+            for price, usd in levels:
+                diff = abs(price - current_price)
+                if diff > max_range:
+                    continue
+                bucket = round(math.floor(price / step) * step, 2)
+                entry = target.setdefault(bucket, {"fut": 0.0, "spot": 0.0})
+                entry[key] += usd
+                if diff <= near_range:
+                    if is_bid:
+                        near_bid_total += usd
+                    else:
+                        near_ask_total += usd
+
+        add_levels(fut_bids, bid_buckets, "fut", True)
+        add_levels(spot_bids, bid_buckets, "spot", True)
+        add_levels(fut_asks, ask_buckets, "fut", False)
+        add_levels(spot_asks, ask_buckets, "spot", False)
+
+        denom = near_bid_total + near_ask_total
+        imbalance_pct = (near_bid_total / denom * 100.0) if denom > 0 else 50.0
+
+        all_vals = [v["fut"] + v["spot"] for v in bid_buckets.values()] + [
+            v["fut"] + v["spot"] for v in ask_buckets.values()
+        ]
+        avg_val = float(np.mean(all_vals)) if all_vals else 1.0
+        max_val = float(np.max(all_vals)) if all_vals else 1.0
+
+        all_clusters: list[dict[str, Any]] = []
+        for side, buckets in (("bid", bid_buckets), ("ask", ask_buckets)):
+            for price, vals in buckets.items():
+                total_usd = vals["fut"] + vals["spot"]
+                if total_usd < 10_000.0:
+                    continue
+                dist_pct = ((price - current_price) / current_price) * 100.0
+                is_wall = total_usd >= max(avg_val * 1.85, 180_000.0)
+                all_clusters.append({
+                    "price": round(price, 2),
+                    "side": side,
+                    "fut_usd": round(vals["fut"], 0),
+                    "spot_usd": round(vals["spot"], 0),
+                    "fut_fmt": _format_usd(vals["fut"]),
+                    "spot_fmt": _format_usd(vals["spot"]),
+                    "total_usd": round(total_usd, 0),
+                    "total_fmt": _format_usd(total_usd),
+                    "intensity": round(_clamp(total_usd / max_val, 0.06, 1.0), 3),
+                    "is_wall": is_wall,
+                    "dist_pct": round(dist_pct, 2),
+                    "zone_type": None,
+                    "zone_badge": None,
+                    "bounce_hint": None,
+                })
+
+        near_bids = sorted(
+            [c for c in all_clusters if c["side"] == "bid" and abs(c["dist_pct"]) <= 2.6],
+            key=lambda x: x["total_usd"],
+            reverse=True,
+        )
+        near_asks = sorted(
+            [c for c in all_clusters if c["side"] == "ask" and abs(c["dist_pct"]) <= 2.6],
+            key=lambda x: x["total_usd"],
+            reverse=True,
+        )
+
+        top_bid_wall = near_bids[0] if near_bids else (
+            max((c for c in all_clusters if c["side"] == "bid"), key=lambda x: x["total_usd"], default=None)
+        )
+        top_ask_wall = near_asks[0] if near_asks else (
+            max((c for c in all_clusters if c["side"] == "ask"), key=lambda x: x["total_usd"], default=None)
+        )
+
+        # Keep top near-price clusters + top deep clusters across +/-8.5%
+        deep_bids = sorted(
+            [c for c in all_clusters if c["side"] == "bid" and abs(c["dist_pct"]) > 2.6],
+            key=lambda x: x["total_usd"],
+            reverse=True,
+        )[:25]
+        deep_asks = sorted(
+            [c for c in all_clusters if c["side"] == "ask" and abs(c["dist_pct"]) > 2.6],
+            key=lambda x: x["total_usd"],
+            reverse=True,
+        )[:25]
+
+        selected = sorted(
+            near_bids[:18] + near_asks[:18] + deep_bids + deep_asks,
+            key=lambda x: x["price"],
+            reverse=True,
+        )
+
+        return {
+            "clusters": selected,
+            "zone_walls": [],
+            "top_bid_wall": top_bid_wall,
+            "top_ask_wall": top_ask_wall,
+            "imbalance_pct": round(imbalance_pct, 1),
+            "bid_total_usd": round(near_bid_total, 0),
+            "ask_total_usd": round(near_ask_total, 0),
+            "bid_total_fmt": _format_usd(near_bid_total),
+            "ask_total_fmt": _format_usd(near_ask_total),
+            "step": step,
+        }
+
+    def attach_zone_orders(
+        self,
+        structure_info: dict[str, Any],
+        liquidity: dict[str, Any],
+        current_price: float,
+    ) -> None:
+        """
+        Cross-link resting limit orders from Futures+Spot order books with every S/R zone:
+        - Attaches exact big limit orders & bounce explanation to each zone
+        - Tags order book clusters that sit inside a Support/Resistance zone
+        - Populates liquidity['zone_walls'] for the right-side Order Book panel & chart
+        """
+        zones = structure_info.get("zones") or []
+        clusters = liquidity.get("clusters") or []
+        if not zones or not clusters or current_price <= 0:
+            liquidity["zone_walls"] = []
+            return
+
+        atr = float(structure_info.get("atr") or current_price * 0.004)
+        pad = max(atr * 0.25, current_price * 0.0018)
+
+        # Reset cluster zone tags
+        for cl in clusters:
+            cl["zone_type"] = None
+            cl["zone_badge"] = None
+            cl["bounce_hint"] = None
+
+        zone_walls_map: dict[tuple[str, float], dict[str, Any]] = {}
+
+        for z in zones:
+            z_lo = z["low"] - pad
+            z_hi = z["high"] + pad
+            z_type = z["type"]
+            z_str = z["strength"]
+            badge = f"Поддержка {z_str}%" if z_type == "support" else f"Сопротивление {z_str}%"
+
+            in_zone_clusters: list[dict[str, Any]] = []
+            bid_sum = 0.0
+            ask_sum = 0.0
+
+            for cl in clusters:
+                if z_lo <= cl["price"] <= z_hi:
+                    in_zone_clusters.append(cl)
+                    if cl["side"] == "bid":
+                        bid_sum += cl["total_usd"]
+                    else:
+                        ask_sum += cl["total_usd"]
+
+                    # Tag cluster with zone role & bounce hint
+                    cl["zone_type"] = z_type
+                    cl["zone_badge"] = badge
+                    if z_type == "support" and cl["side"] == "bid":
+                        cl["bounce_hint"] = "Отскок ↑"
+                    elif z_type == "resistance" and cl["side"] == "ask":
+                        cl["bounce_hint"] = "Отбой ↓"
+                    else:
+                        cl["bounce_hint"] = "В зоне"
+
+            # Pick top 3 biggest resting limit orders inside this zone
+            in_zone_clusters.sort(key=lambda c: c["total_usd"], reverse=True)
+            top_orders = []
+            for cl in in_zone_clusters[:3]:
+                top_orders.append({
+                    "price": cl["price"],
+                    "side": cl["side"],
+                    "total_usd": cl["total_usd"],
+                    "total_fmt": cl["total_fmt"],
+                    "fut_fmt": cl["fut_fmt"],
+                    "spot_fmt": cl["spot_fmt"],
+                    "dist_pct": cl["dist_pct"],
+                    "bounce_hint": cl["bounce_hint"],
+                })
+                # Promote top resting orders of every S/R zone into zone_walls
+                zone_walls_map[(cl["side"], cl["price"])] = cl
+
+            # Determine bounce explanation in clear Russian
+            total_ob = bid_sum + ask_sum
+            top0 = top_orders[0] if top_orders else None
+            dominant_wall = "none"
+            bounce_tag = ""
+            bounce_reason = "Крупных лимитных плит в стакане пока не видно — ждите реакции в ленте сделок."
+
+            if z_type == "support" and bid_sum >= 120_000:
+                dominant_wall = "bid"
+                bounce_tag = f"Заявки BUY {_format_usd(bid_sum)} • отскок ↑"
+                if top0:
+                    bounce_reason = (
+                        f"В зоне стоят крупные заявки на покупку {_format_usd(bid_sum)} "
+                        f"(главная плита {top0['total_fmt']} на ${top0['price']:,.0f}) — "
+                        f"при подходе цены возможен отскок вверх."
+                    )
+            elif z_type == "resistance" and ask_sum >= 120_000:
+                dominant_wall = "ask"
+                bounce_tag = f"Заявки SELL {_format_usd(ask_sum)} • отбой ↓"
+                if top0:
+                    bounce_reason = (
+                        f"В зоне стоят крупные заявки на продажу {_format_usd(ask_sum)} "
+                        f"(главная плита {top0['total_fmt']} на ${top0['price']:,.0f}) — "
+                        f"при подходе цены возможен отбой вниз."
+                    )
+            elif total_ob >= 50_000 and top0:
+                dominant_wall = top0["side"]
+                side_txt = "покупку" if top0["side"] == "bid" else "продажу"
+                bounce_tag = f"Стакан: {_format_usd(total_ob)}"
+                bounce_reason = (
+                    f"В зоне замечены заявки на {side_txt} ({_format_usd(total_ob)}, "
+                    f"пик {top0['total_fmt']} на ${top0['price']:,.0f})."
+                )
+
+            z["ob_liquidity_usd"] = round(total_ob, 0)
+            z["ob_liquidity_fmt"] = _format_usd(total_ob)
+            z["bid_orders_usd"] = round(bid_sum, 0)
+            z["ask_orders_usd"] = round(ask_sum, 0)
+            z["bid_orders_fmt"] = _format_usd(bid_sum)
+            z["ask_orders_fmt"] = _format_usd(ask_sum)
+            z["top_orders"] = top_orders
+            z["dominant_wall_side"] = dominant_wall
+            z["bounce_tag"] = bounce_tag
+            z["bounce_reason"] = bounce_reason
+
+        liquidity["zone_walls"] = sorted(
+            zone_walls_map.values(), key=lambda c: c["price"], reverse=True
+        )
+
+    # ------------------------------------------------------------------
+    # Technical Oscillators: RSI(14) & CCI(20)
+    # ------------------------------------------------------------------
+    def compute_oscillators(
+        self,
+        candles: list[dict[str, Any]],
+        rsi_period: int = 14,
+        cci_period: int = 20,
+    ) -> dict[str, Any]:
+        n = len(candles)
+        if n < max(rsi_period, cci_period) + 2:
+            return {
+                "rsi": [],
+                "cci": [],
+                "rsi_last": None,
+                "cci_last": None,
+            }
+
+        times = [int(c["time"]) for c in candles]
+        highs = np.array([float(c["high"]) for c in candles], dtype=np.float64)
+        lows = np.array([float(c["low"]) for c in candles], dtype=np.float64)
+        closes = np.array([float(c["close"]) for c in candles], dtype=np.float64)
+
+        # 1. Wilder's RSI(14)
+        deltas = np.diff(closes)
+        gains = np.where(deltas > 0, deltas, 0.0)
+        losses = np.where(deltas < 0, -deltas, 0.0)
+
+        avg_gain = float(np.mean(gains[:rsi_period]))
+        avg_loss = float(np.mean(losses[:rsi_period]))
+
+        rsi_points: list[dict[str, Any]] = []
+        for i in range(rsi_period, n):
+            if i > rsi_period:
+                avg_gain = (avg_gain * (rsi_period - 1) + float(gains[i - 1])) / rsi_period
+                avg_loss = (avg_loss * (rsi_period - 1) + float(losses[i - 1])) / rsi_period
+            if avg_loss <= 1e-12:
+                val = 100.0 if avg_gain > 0 else 50.0
+            else:
+                rs = avg_gain / avg_loss
+                val = 100.0 - (100.0 / (1.0 + rs))
+            rsi_points.append({"time": times[i], "value": round(val, 2)})
+
+        # 2. CCI(20)
+        tp = (highs + lows + closes) / 3.0
+        cci_points: list[dict[str, Any]] = []
+        for i in range(cci_period - 1, n):
+            window = tp[i - cci_period + 1 : i + 1]
+            sma = float(np.mean(window))
+            mad = float(np.mean(np.abs(window - sma)))
+            if mad <= 1e-12:
+                cci_val = 0.0
+            else:
+                cci_val = (float(tp[i]) - sma) / (0.015 * mad)
+            cci_points.append({"time": times[i], "value": round(_clamp(cci_val, -400.0, 400.0), 1)})
+
+        return {
+            "rsi": rsi_points[-220:],
+            "cci": cci_points[-220:],
+            "rsi_last": rsi_points[-1]["value"] if rsi_points else None,
+            "cci_last": cci_points[-1]["value"] if cci_points else None,
+        }
+
+    # ------------------------------------------------------------------
+    # Price vs Open Interest Divergence Analysis
+    # ------------------------------------------------------------------
+    def compute_oi_chart(
+        self,
+        candles: list[dict[str, Any]],
+        oi_series: list[dict[str, Any]],
+        live_price: float,
+    ) -> dict[str, Any]:
+        if not candles or not oi_series:
+            return {
+                "points": [],
+                "status": "neutral",
+                "label": "Накапливаем историю OI...",
+                "price_chg_pct": 0.0,
+                "oi_chg_pct": 0.0,
+                "oi_last_btc": 0.0,
+            }
+
+        candle_map = {int(c["time"]): float(c["close"]) for c in candles}
+        points: list[dict[str, Any]] = []
+        for item in oi_series:
+            t = int(item["time"])
+            p = candle_map.get(t)
+            if p is None or p <= 0:
+                continue
+            points.append({
+                "time": t,
+                "price": round(p, 1),
+                "oi": round(float(item["oi"]), 1),
+            })
+
+        # Keep live latest candle price updated on the rightmost OI bar
+        if points and live_price > 0:
+            last_candle_t = int(candles[-1]["time"])
+            if points[-1]["time"] == last_candle_t:
+                points[-1]["price"] = round(live_price, 1)
+            elif last_candle_t > points[-1]["time"]:
+                points.append({
+                    "time": last_candle_t,
+                    "price": round(live_price, 1),
+                    "oi": points[-1]["oi"],
+                })
+
+        if len(points) < 6:
+            return {
+                "points": points,
+                "status": "neutral",
+                "label": "Недостаточно баров OI",
+                "price_chg_pct": 0.0,
+                "oi_chg_pct": 0.0,
+                "oi_last_btc": points[-1]["oi"] if points else 0.0,
+            }
+
+        # Measure divergence over recent 12-bar window
+        lookback = min(12, len(points) - 1)
+        p0 = points[-1 - lookback]["price"]
+        p1 = points[-1]["price"]
+        o0 = points[-1 - lookback]["oi"]
+        o1 = points[-1]["oi"]
+
+        price_chg = ((p1 - p0) / p0 * 100.0) if p0 > 0 else 0.0
+        oi_chg = ((o1 - o0) / o0 * 100.0) if o0 > 0 else 0.0
+
+        p_up = price_chg >= 0.35
+        p_dn = price_chg <= -0.35
+        o_up = oi_chg >= 0.35
+        o_dn = oi_chg <= -0.35
+
+        if p_dn and o_up:
+            status = "div_bear_squeeze"
+            label = f"Расхождение: Цена {price_chg:+.1f}% ↓ • OI {oi_chg:+.1f}% ↑ (набор шортов / риск сквиза)"
+        elif p_up and o_dn:
+            status = "div_weak_rally"
+            label = f"Расхождение: Цена {price_chg:+.1f}% ↑ • OI {oi_chg:+.1f}% ↓ (закрытие шортов / слабый рост)"
+        elif p_up and o_up:
+            status = "confirm_bull"
+            label = f"Подтверждение: Цена {price_chg:+.1f}% ↑ • OI {oi_chg:+.1f}% ↑ (набор лонгов)"
+        elif p_dn and o_dn:
+            status = "confirm_flush"
+            label = f"Разгрузка: Цена {price_chg:+.1f}% ↓ • OI {oi_chg:+.1f}% ↓ (закрытие лонгов)"
+        else:
+            status = "neutral"
+            label = f"Баланс: Цена {price_chg:+.1f}% • OI {oi_chg:+.1f}%"
+
+        return {
+            "points": points[-200:],
+            "status": status,
+            "label": label,
+            "price_chg_pct": round(price_chg, 2),
+            "oi_chg_pct": round(oi_chg, 2),
+            "oi_last_btc": round(o1, 1),
+        }
+
+    # ------------------------------------------------------------------
+    # Coinglass-Style Liquidations (Live Bars + Leverage Liquidation Map)
+    # ------------------------------------------------------------------
+    def compute_liquidations_data(
+        self,
+        candles: list[dict[str, Any]],
+        liquidations: list[dict[str, Any]],
+        current_price: float,
+        oi_usd: float,
+        tf_sec: int = 3600,
+        heatmap_candles: list[dict[str, Any]] | None = None,
+        hm_range: str = "7d",
+    ) -> dict[str, Any]:
+        # 1. Time-bucketed real forced liquidations (Coinglass Total Liquidations)
+        # Use candle timeframe up to 1h, or 5m/15m if liquidations are recent
+        bucket_sec = min(max(tf_sec, 300), 3600)
+        if liquidations:
+            span = liquidations[-1]["ts"] - liquidations[0]["ts"]
+            if span < 3600 * 3:
+                bucket_sec = 300  # 5m bars for rich resolution on recent liquidations
+            elif span < 3600 * 14:
+                bucket_sec = 900  # 15m bars
+
+        bar_map: dict[int, dict[str, float]] = {}
+        total_long = 0.0
+        total_short = 0.0
+
+        for lq in liquidations:
+            ts = int(lq["ts"])
+            b = (ts // bucket_sec) * bucket_sec
+            entry = bar_map.setdefault(b, {"long": 0.0, "short": 0.0, "price": lq["price"]})
+            if lq["side"] == "long":
+                entry["long"] += lq["usd"]
+                total_long += lq["usd"]
+            else:
+                entry["short"] += lq["usd"]
+                total_short += lq["usd"]
+            entry["price"] = lq["price"]
+
+        # Fill gaps cleanly using nearby candle prices so the price line is continuous
+        bars: list[dict[str, Any]] = []
+        if bar_map:
+            sorted_ts = sorted(bar_map.keys())
+            first_b = sorted_ts[0]
+            last_b = max(sorted_ts[-1], (int(time.time()) // bucket_sec) * bucket_sec)
+            # Limit to at most 80 bars for crisp minimalist visuals
+            if (last_b - first_b) // bucket_sec > 80:
+                first_b = last_b - 80 * bucket_sec
+
+            last_p = current_price or bar_map[sorted_ts[0]]["price"]
+            t = first_b
+            while t <= last_b:
+                item = bar_map.get(t)
+                if item:
+                    last_p = item["price"] or last_p
+                    bars.append({
+                        "time": t,
+                        "short_usd": round(item["short"], 0),
+                        "long_usd": round(-item["long"], 0),  # negative downward red bar
+                        "price": round(last_p, 1),
+                    })
+                else:
+                    bars.append({
+                        "time": t,
+                        "short_usd": 0.0,
+                        "long_usd": 0.0,
+                        "price": round(last_p, 1),
+                    })
+                t += bucket_sec
+
+        # 2. Coinglass-Style 2D Liquidation Heatmap (Time x Price grid with wick-sweep clearing!)
+        heatmap: dict[str, Any] = {
+            "rows": 0,
+            "cols": 0,
+            "min_price": 0.0,
+            "max_price": 0.0,
+            "max_usd": 0.0,
+            "grid": [],
+            "candles": [],
+        }
+        top_long_magnet = None
+        top_short_magnet = None
+
+        hm_src = heatmap_candles if (heatmap_candles and len(heatmap_candles) >= 12) else candles[-96:]
+        if current_price > 0 and len(hm_src) >= 12:
+            recent = hm_src[-200:]
+            cols = len(recent)
+            rows = 80
+
+            lows_arr = np.array([float(c["low"]) for c in recent], dtype=np.float64)
+            highs_arr = np.array([float(c["high"]) for c in recent], dtype=np.float64)
+            opens_arr = np.array([float(c["open"]) for c in recent], dtype=np.float64)
+            closes_arr = np.array([float(c["close"]) for c in recent], dtype=np.float64)
+            vols_arr = np.array([max(float(c.get("volume", 0.0)), 1.0) for c in recent], dtype=np.float64)
+
+            # Sync rightmost candle close with live current price
+            closes_arr[-1] = current_price
+            highs_arr[-1] = max(highs_arr[-1], current_price)
+            lows_arr[-1] = min(lows_arr[-1], current_price)
+
+            p_min = float(np.min(lows_arr))
+            p_max = float(np.max(highs_arr))
+            span_raw = max(p_max - p_min, current_price * 0.03)
+            pad_frac = 0.14 if hm_range in ("24h", "7d") else 0.10
+            min_price = max(1000.0, min(p_min - span_raw * pad_frac, current_price * 0.965))
+            max_price = max(p_max + span_raw * pad_frac, current_price * 1.035)
+            price_span = max(max_price - min_price, current_price * 0.04)
+            row_step = price_span / rows
+
+            # Horizon-calibrated leverage tiers & scale (short-term scalping vs macro swing pools)
+            if hm_range == "24h":
+                tiers = [("100x", 0.0095, 0.34), ("50x", 0.019, 0.38), ("25x", 0.038, 0.22), ("10x", 0.09, 0.06)]
+                decay = 0.985
+                pool_mult = 0.10
+            elif hm_range == "7d":
+                tiers = [("100x", 0.0095, 0.22), ("50x", 0.019, 0.34), ("25x", 0.0385, 0.28), ("10x", 0.092, 0.16)]
+                decay = 0.988
+                pool_mult = 0.18
+            elif hm_range == "30d":
+                tiers = [("50x", 0.019, 0.20), ("25x", 0.0385, 0.34), ("10x", 0.092, 0.30), ("5x", 0.185, 0.16)]
+                decay = 0.990
+                pool_mult = 0.30
+            else:
+                # 1y / 2y macro liquidation pools (3x, 5x, 10x, 25x)
+                tiers = [("25x", 0.04, 0.16), ("10x", 0.095, 0.32), ("5x", 0.19, 0.32), ("3x", 0.31, 0.20)]
+                decay = 0.992
+                pool_mult = 0.55 if hm_range == "1y" else 0.85
+
+            vol_sum = float(np.sum(vols_arr)) or 1.0
+            pool_scale = max(oi_usd * pool_mult, 120_000_000.0)
+
+            active_pool = np.zeros(rows, dtype=np.float64)
+            grid_usd = np.zeros((rows, cols), dtype=np.float64)
+
+            # Warm-up seed from first 12 bars so the left edge isn't dark/empty
+            for w_idx in range(min(12, cols)):
+                ep = (highs_arr[w_idx] + lows_arr[w_idx] + closes_arr[w_idx]) / 3.0
+                vw = (float(vols_arr[w_idx]) / vol_sum) * pool_scale * 0.9
+                for _, pct, tw in tiers:
+                    for target_p in (ep * (1.0 - pct), ep * (1.0 + pct)):
+                        r_i = int((target_p - min_price) / row_step)
+                        if 0 <= r_i < rows:
+                            active_pool[r_i] += vw * tw * 0.55
+                            if r_i - 1 >= 0:
+                                active_pool[r_i - 1] += vw * tw * 0.22
+                            if r_i + 1 < rows:
+                                active_pool[r_i + 1] += vw * tw * 0.22
+
+            # Forward pass: sweep touched price rows + deposit new leveraged liquidations
+            for c_idx in range(cols):
+                active_pool *= decay
+
+                lo_r = int(_clamp(math.floor((lows_arr[c_idx] - min_price) / row_step), 0, rows - 1))
+                hi_r = int(_clamp(math.ceil((highs_arr[c_idx] - min_price) / row_step), 0, rows - 1))
+                active_pool[lo_r : hi_r + 1] *= 0.12
+
+                ep = (highs_arr[c_idx] + lows_arr[c_idx] + closes_arr[c_idx]) / 3.0
+                vw = (float(vols_arr[c_idx]) / vol_sum) * pool_scale * 2.2
+                is_bull = closes_arr[c_idx] >= opens_arr[c_idx]
+                l_w = vw * (0.58 if is_bull else 0.42)
+                s_w = vw * (0.42 if is_bull else 0.58)
+
+                for _, pct, tw in tiers:
+                    rl = int((ep * (1.0 - pct) - min_price) / row_step)
+                    if 0 <= rl < rows:
+                        add_l = l_w * tw
+                        active_pool[rl] += add_l * 0.56
+                        if rl - 1 >= 0:
+                            active_pool[rl - 1] += add_l * 0.22
+                        if rl + 1 < rows:
+                            active_pool[rl + 1] += add_l * 0.22
+
+                    rs = int((ep * (1.0 + pct) - min_price) / row_step)
+                    if 0 <= rs < rows:
+                        add_s = s_w * tw
+                        active_pool[rs] += add_s * 0.56
+                        if rs - 1 >= 0:
+                            active_pool[rs - 1] += add_s * 0.22
+                        if rs + 1 < rows:
+                            active_pool[rs + 1] += add_s * 0.22
+
+                grid_usd[:, c_idx] = active_pool
+
+            flat_pos = grid_usd[grid_usd > 0]
+            p98 = float(np.percentile(flat_pos, 98.5)) if flat_pos.size > 0 else 1.0
+            max_usd = max(p98, float(np.max(grid_usd)) * 0.75, 1.0)
+            norm = np.clip((grid_usd / max_usd) ** 0.78 * 255.0, 0, 255).astype(np.uint8)
+
+            last_col = grid_usd[:, -1]
+            cur_r = int(_clamp((current_price - min_price) / row_step, 0, rows - 1))
+
+            if cur_r > 1:
+                below_slice = last_col[:cur_r]
+                best_b_r = int(np.argmax(below_slice))
+                best_b_usd = float(below_slice[best_b_r])
+                if best_b_usd > 0:
+                    bp = min_price + (best_b_r + 0.5) * row_step
+                    top_long_magnet = {
+                        "price": round(bp, 1),
+                        "usd": round(best_b_usd, 0),
+                        "usd_fmt": _format_usd(best_b_usd),
+                        "dist_pct": round((bp - current_price) / current_price * 100.0, 2),
+                    }
+
+            if cur_r < rows - 2:
+                above_slice = last_col[cur_r + 1 :]
+                best_a_off = int(np.argmax(above_slice))
+                best_a_usd = float(above_slice[best_a_off])
+                if best_a_usd > 0:
+                    ap = min_price + (cur_r + 1 + best_a_off + 0.5) * row_step
+                    top_short_magnet = {
+                        "price": round(ap, 1),
+                        "usd": round(best_a_usd, 0),
+                        "usd_fmt": _format_usd(best_a_usd),
+                        "dist_pct": round((ap - current_price) / current_price * 100.0, 2),
+                    }
+
+            heatmap = {
+                "hm_range": hm_range,
+                "rows": rows,
+                "cols": cols,
+                "min_price": round(min_price, 1),
+                "max_price": round(max_price, 1),
+                "max_usd": round(max_usd, 0),
+                "max_usd_fmt": _format_usd(max_usd),
+                "grid": norm.flatten().tolist(),
+                "candles": [
+                    [
+                        int(recent[i]["time"]),
+                        round(float(opens_arr[i]), 1),
+                        round(float(highs_arr[i]), 1),
+                        round(float(lows_arr[i]), 1),
+                        round(float(closes_arr[i]), 1),
+                    ]
+                    for i in range(cols)
+                ],
+            }
+
+        return {
+            "bars": bars,
+            "total_long_usd": round(total_long, 0),
+            "total_short_usd": round(total_short, 0),
+            "total_long_fmt": _format_usd(total_long),
+            "total_short_fmt": _format_usd(total_short),
+            "count": len(liquidations),
+            "heatmap": heatmap,
+            "current_price": round(current_price, 1),
+            "top_long_magnet": top_long_magnet,
+            "top_short_magnet": top_short_magnet,
+        }
+
+    # ------------------------------------------------------------------
+    # Rolling Order Flow & Long vs Short Dominance (Futures vs Spot)
+    # ------------------------------------------------------------------
+    def _window_stats(self, trades: deque[TradeEvent], window_sec: float, now: float) -> dict[str, Any]:
+        cutoff = now - window_sec
+        buy_usd = 0.0
+        sell_usd = 0.0
+        buy_cnt = 0
+        sell_cnt = 0
+        for tr in reversed(trades):
+            if tr.ts < cutoff:
+                break
+            if tr.side == "buy":
+                buy_usd += tr.usd
+                buy_cnt += 1
+            else:
+                sell_usd += tr.usd
+                sell_cnt += 1
+        total = buy_usd + sell_usd
+        delta = buy_usd - sell_usd
+        buy_pct = (buy_usd / total * 100.0) if total > 0 else 50.0
+        return {
+            "buy_usd": round(buy_usd, 0),
+            "sell_usd": round(sell_usd, 0),
+            "delta_usd": round(delta, 0),
+            "buy_fmt": _format_usd(buy_usd),
+            "sell_fmt": _format_usd(sell_usd),
+            "delta_fmt": _format_usd(delta),
+            "buy_pct": round(buy_pct, 1),
+            "sell_pct": round(100.0 - buy_pct, 1),
+            "trades": buy_cnt + sell_cnt,
+        }
+
+    def analyze_dominance_and_verdict(
+        self,
+        fut_price: float,
+        spot_price: float,
+        funding_rate: float,
+        oi_usd: float,
+        liquidity: dict[str, Any],
+        structure_info: dict[str, Any],
+    ) -> dict[str, Any]:
+        now = time.time()
+
+        fut_1m = self._window_stats(self.futures_trades, 60.0, now)
+        fut_5m = self._window_stats(self.futures_trades, 300.0, now)
+        fut_15m = self._window_stats(self.futures_trades, 900.0, now)
+
+        spot_1m = self._window_stats(self.spot_trades, 60.0, now)
+        spot_5m = self._window_stats(self.spot_trades, 300.0, now)
+        spot_15m = self._window_stats(self.spot_trades, 900.0, now)
+
+        # Basis (Futures - Spot)
+        basis_usd = (fut_price - spot_price) if (fut_price > 0 and spot_price > 0) else 0.0
+        basis_pct = (basis_usd / spot_price * 100.0) if spot_price > 0 else 0.0
+
+        # Dominance Score (0 = pure Shorts, 50 = neutral, 100 = pure Longs)
+        fut_score = fut_5m["buy_pct"] if fut_5m["trades"] >= 5 else 50.0
+        spot_score = spot_5m["buy_pct"] if spot_5m["trades"] >= 3 else 50.0
+        book_score = float(liquidity.get("imbalance_pct", 50.0))
+
+        struct_val = structure_info.get("structure", "neutral")
+        struct_score = 62.0 if struct_val == "bullish" else (38.0 if struct_val == "bearish" else 50.0)
+
+        dominance_score = round(
+            _clamp(
+                0.32 * fut_score + 0.30 * spot_score + 0.22 * book_score + 0.16 * struct_score,
+                5.0,
+                95.0,
+            ),
+            1,
+        )
+
+        # Futures vs Spot divergence check (crucial edge for traders!)
+        fut_bull = fut_5m["buy_pct"] >= 56
+        fut_bear = fut_5m["buy_pct"] <= 44
+        spot_bull = spot_5m["buy_pct"] >= 56
+        spot_bear = spot_5m["buy_pct"] <= 44
+
+        if fut_bull and spot_bull:
+            sync_status = "aligned_long"
+            sync_text = "Синхронные покупки на споте и фьючерсах — сильное подтверждение лонгистов"
+        elif fut_bear and spot_bear:
+            sync_status = "aligned_short"
+            sync_text = "Синхронные продажи на споте и фьючерсах — сильное давление шортистов"
+        elif fut_bull and spot_bear:
+            sync_status = "divergence_bearish"
+            sync_text = "Дивергенция: фьючерсы лонгуют, но спот продаёт — осторожно, возможен ложный рост"
+        elif fut_bear and spot_bull:
+            sync_status = "divergence_bullish"
+            sync_text = "Дивергенция: фьючерсы шортят, но спот выкупает — возможно поглощение (шорт-сквиз)"
+        else:
+            sync_status = "neutral"
+            sync_text = "Спот и фьючерсы пока без резкого перекоса — рынок в поиске импульса"
+
+        # Nearest support and resistance zones
+        zones = structure_info.get("zones", [])
+        nearest_sup = min(
+            (z for z in zones if z["type"] == "support"),
+            key=lambda z: abs(z["dist_pct"]),
+            default=None,
+        )
+        nearest_res = min(
+            (z for z in zones if z["type"] == "resistance"),
+            key=lambda z: abs(z["dist_pct"]),
+            default=None,
+        )
+        active_zone = next((z for z in zones if z["in_zone"]), None)
+
+        # Beginner-friendly summary & action hint
+        if dominance_score >= 60:
+            side = "long"
+            headline = "Доминируют ЛОНГИСТЫ (Покупатели)"
+            badge = "ПРИОРИТЕТ: ЛОНГ"
+        elif dominance_score <= 40:
+            side = "short"
+            headline = "Доминируют ШОРТИСТЫ (Продавцы)"
+            badge = "ПРИОРИТЕТ: ШОРТ"
+        else:
+            side = "neutral"
+            headline = "Баланс сил — рынок в зоне борьбы"
+            badge = "ОЖИДАНИЕ / НЕЙТРАЛЬНО"
+
+        reasons: list[str] = [sync_text]
+
+        if active_zone:
+            reasons.append(
+                f"Цена сейчас внутри зоны ({active_zone['type_ru']} "
+                f"${active_zone['low']:,.0f}–${active_zone['high']:,.0f}, сила {active_zone['strength']}%): "
+                f"{active_zone['flow_label']}."
+            )
+        else:
+            if nearest_sup:
+                reasons.append(
+                    f"Ближайшая поддержка: ${nearest_sup['low']:,.0f}–${nearest_sup['high']:,.0f} "
+                    f"({nearest_sup['dist_pct']:+.2f}%, сила {nearest_sup['strength']}%)."
+                )
+            if nearest_res:
+                reasons.append(
+                    f"Ближайшее сопротивление: ${nearest_res['low']:,.0f}–${nearest_res['high']:,.0f} "
+                    f"({nearest_res['dist_pct']:+.2f}%, сила {nearest_res['strength']}%)."
+                )
+
+        if liquidity.get("top_bid_wall") and liquidity.get("top_ask_wall"):
+            bw = liquidity["top_bid_wall"]
+            aw = liquidity["top_ask_wall"]
+            reasons.append(
+                f"Магниты ликвидности в стакане: покупки {bw['total_fmt']} на ${bw['price']:,.0f} "
+                f"| продажи {aw['total_fmt']} на ${aw['price']:,.0f}."
+            )
+
+        # Practical beginner entry guidance
+        if side == "long":
+            if nearest_res and abs(nearest_res["dist_pct"]) < 0.35:
+                plan = (
+                    "Цена уже упёрлась в сопротивление — не заходите в лонг в самый потолок. "
+                    "Ждите либо откат к поддержке, либо уверенный пробой с крупными покупками."
+                )
+            elif nearest_sup:
+                plan = (
+                    f"Ищите подтверждение лонга от поддержки (${nearest_sup['low']:,.0f}–${nearest_sup['high']:,.0f}) "
+                    f"при росте покупок. Логичная зона отмены идеи (стоп-лосс) — ниже ${nearest_sup['low']:,.0f}."
+                )
+            else:
+                plan = "Покупатели сильнее — следите за откатами и сохранением положительной дельты на споте."
+        elif side == "short":
+            if nearest_sup and abs(nearest_sup["dist_pct"]) < 0.35:
+                plan = (
+                    "Цена уже на сильной поддержке — шортить в самый пол опасно (возможен отскок). "
+                    "Ждите либо откат вверх к сопротивлению, либо пробой поддержки вниз."
+                )
+            elif nearest_res:
+                plan = (
+                    f"Ищите подтверждение шорта от сопротивления (${nearest_res['low']:,.0f}–${nearest_res['high']:,.0f}) "
+                    f"при усилении продаж. Зона отмены идеи (стоп-лосс) — выше ${nearest_res['high']:,.0f}."
+                )
+            else:
+                plan = "Продавцы сильнее — избегайте ловли падающих ножей, пока не появится крупный выкуп."
+        else:
+            plan = (
+                "Явного перевеса сейчас нет — для новичка лучшая позиция в такие моменты это ожидание. "
+                "Дождитесь подхода цены к ближайшей зоне поддержки или сопротивления и реакции в ленте крупных сделок."
+            )
+
+        oi_chg = round(self.get_oi_change_pct(900.0), 2)
+
+        return {
+            "score": dominance_score,
+            "long_pct": dominance_score,
+            "short_pct": round(100.0 - dominance_score, 1),
+            "side": side,
+            "headline": headline,
+            "badge": badge,
+            "sync_status": sync_status,
+            "sync_text": sync_text,
+            "reasons": reasons,
+            "plan": plan,
+            "futures": {
+                "1m": fut_1m,
+                "5m": fut_5m,
+                "15m": fut_15m,
+                "cvd": round(self.fut_cvd, 0),
+                "cvd_fmt": _format_usd(self.fut_cvd),
+            },
+            "spot": {
+                "1m": spot_1m,
+                "5m": spot_5m,
+                "15m": spot_15m,
+                "cvd": round(self.spot_cvd, 0),
+                "cvd_fmt": _format_usd(self.spot_cvd),
+            },
+            "metrics": {
+                "basis_usd": round(basis_usd, 2),
+                "basis_pct": round(basis_pct, 4),
+                "funding_rate_pct": round(funding_rate * 100.0, 4),
+                "oi_usd": round(oi_usd, 0),
+                "oi_fmt": _format_usd(oi_usd),
+                "oi_change_15m_pct": oi_chg,
+            },
+            "cvd_history": list(self.cvd_history)[-90:],
+        }

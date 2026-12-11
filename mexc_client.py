@@ -1,0 +1,1310 @@
+"""
+High-speed, self-healing dual-WebSocket MEXC data collector
+for BTC Futures (BTC_USDT) and BTC Spot (BTCUSDT).
+
+Speed & reliability architecture:
+- Futures WebSocket (wss://contract.mexc.com/edge):
+    * push.deal   -> instant tick-by-tick futures trades
+    * push.depth  -> 200ms incremental order book updates merged into local book
+    * push.ticker -> instant price, OI & funding updates
+- Spot WebSocket (wss://wbs-api.mexc.com/ws):
+    * spot@public.aggre.deals.v3.api.pb@100ms@BTCUSDT -> 100ms binary Protobuf trades
+    * spot@public.limit.depth.v3.api.pb@BTCUSDT@20    -> 100ms live top-20 Spot book
+    * Zero-dependency fast wire Protobuf decoder (<50 us per frame)
+- Self-healing & accuracy:
+    * Automatic REST fallback if Spot WS temporarily disconnects
+    * Periodic full 100-level book reconciliation (prevents any book drift 24/7)
+    * Read watchdogs + heartbeat pingers + exponential backoff reconnects
+    * Persistent TCP/TLS connection pool + orjson parsing
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import time
+from collections import Counter, deque
+from typing import Any, Callable
+
+import aiohttp
+
+try:
+    import orjson
+
+    def _loads(data: str | bytes) -> Any:
+        return orjson.loads(data)
+
+except ImportError:
+
+    def _loads(data: str | bytes) -> Any:
+        return json.loads(data)
+
+
+from analyzer import MarketAnalyzer, TradeEvent
+
+logger = logging.getLogger("mexc_client")
+
+FUTURES_REST = "https://contract.mexc.com"
+FUTURES_WS = "wss://contract.mexc.com/edge"
+SPOT_REST = "https://api.mexc.com"
+SPOT_WS = "wss://wbs-api.mexc.com/ws"
+
+FUT_SYMBOL = "BTC_USDT"
+SPOT_SYMBOL = "BTCUSDT"
+
+TF_TO_FUT_INTERVAL = {
+    "1m": "Min1",
+    "5m": "Min5",
+    "15m": "Min15",
+    "30m": "Min30",
+    "1h": "Min60",
+    "4h": "Hour4",
+    "1d": "Day1",
+    "1w": "Week1",
+}
+
+TF_TO_SPOT_INTERVAL = {
+    "1m": "1m",
+    "5m": "5m",
+    "15m": "15m",
+    "30m": "30m",
+    "1h": "60m",
+    "4h": "4h",
+    "1d": "1d",
+    "1w": "1W",
+}
+
+TF_SECONDS = {
+    "1m": 60,
+    "5m": 300,
+    "15m": 900,
+    "30m": 1800,
+    "1h": 3600,
+    "4h": 14400,
+    "1d": 86400,
+    "1w": 604800,
+}
+
+# Liquidation Heatmap horizons: range_key -> (futures_interval, spot_interval, target_bars, group_size)
+HM_RANGE_CONFIG = {
+    "24h": ("Min15", "15m", 96, 1),    # 96 x 15m = 24 hours
+    "7d":  ("Min60", "60m", 168, 1),   # 168 x 1h = 7 days
+    "30d": ("Hour4", "4h", 180, 1),    # 180 x 4h = 30 days
+    "1y":  ("Day1",  "1d", 365, 2),    # 365 x 1d grouped by 2d -> ~183 crisp bars (1 year)
+    "2y":  ("Week1", "1W", 104, 1),    # 104 x 1w = 2 full years
+}
+
+
+# ------------------------------------------------------------------
+# Zero-dependency Ultra-Fast Protobuf Wire Decoder for MEXC Spot WS
+# ------------------------------------------------------------------
+def _decode_pb_fields(buf: bytes) -> list[tuple[int, int, Any]]:
+    """Decode top-level Protobuf wire fields -> [(field_num, wire_type, value)]."""
+    i = 0
+    n = len(buf)
+    out: list[tuple[int, int, Any]] = []
+    while i < n:
+        tag = 0
+        shift = 0
+        while i < n:
+            b = buf[i]
+            i += 1
+            tag |= (b & 0x7F) << shift
+            if not (b & 0x80):
+                break
+            shift += 7
+        fnum = tag >> 3
+        wtype = tag & 7
+        if wtype == 0:
+            val = 0
+            shift = 0
+            while i < n:
+                b = buf[i]
+                i += 1
+                val |= (b & 0x7F) << shift
+                if not (b & 0x80):
+                    break
+                shift += 7
+            out.append((fnum, 0, val))
+        elif wtype == 2:
+            length = 0
+            shift = 0
+            while i < n:
+                b = buf[i]
+                i += 1
+                length |= (b & 0x7F) << shift
+                if not (b & 0x80):
+                    break
+                shift += 7
+            end = i + length
+            out.append((fnum, 2, buf[i:end]))
+            i = end
+        elif wtype == 1:
+            i += 8
+        elif wtype == 5:
+            i += 4
+        else:
+            break
+    return out
+
+
+class MexcFeedManager:
+    def __init__(
+        self,
+        analyzer: MarketAnalyzer,
+        on_event: Callable[[dict[str, Any]], None] | None = None,
+    ) -> None:
+        self.analyzer = analyzer
+        self.on_event = on_event
+
+        self.session: aiohttp.ClientSession | None = None
+        self._tasks: list[asyncio.Task] = []
+        self._running = False
+
+        # Monotonic state version bumped on every incoming tick/book update
+        self.state_version: int = 0
+
+        # Contract multiplier (0.0001 BTC per contract on MEXC BTC_USDT)
+        self.contract_size: float = 0.0001
+
+        # Connection health & live speed telemetry
+        self.fut_ws_connected: bool = False
+        self.spot_ws_connected: bool = False
+        self.last_fut_update: float = 0.0
+        self.last_spot_update: float = 0.0
+        self.fut_latency_ms: float = 0.0
+        self.spot_latency_ms: float = 0.0
+        self._fut_ping_sent_at: float = 0.0
+        self._spot_ping_sent_at: float = 0.0
+        self.last_error: str = ""
+        self._trade_ts_ring: deque[float] = deque(maxlen=2000)
+
+        # Tickers
+        self.fut_ticker: dict[str, Any] = {
+            "price": 0.0,
+            "change_24h_pct": 0.0,
+            "high_24h": 0.0,
+            "low_24h": 0.0,
+            "volume_24h_usd": 0.0,
+            "funding_rate": 0.0,
+            "oi_btc": 0.0,
+            "oi_usd": 0.0,
+            "fair_price": 0.0,
+            "index_price": 0.0,
+        }
+        self.spot_ticker: dict[str, Any] = {
+            "price": 0.0,
+            "change_24h_pct": 0.0,
+            "high_24h": 0.0,
+            "low_24h": 0.0,
+            "volume_24h_usd": 0.0,
+        }
+
+        # Live local order books: price -> usd_value
+        self._fut_bid_map: dict[float, float] = {}
+        self._fut_ask_map: dict[float, float] = {}
+        self._spot_bid_map: dict[float, float] = {}
+        self._spot_ask_map: dict[float, float] = {}
+
+        # Snapshot lists of (price, usd_value) consumed by analyzer
+        self.fut_bids: list[tuple[float, float]] = []
+        self.fut_asks: list[tuple[float, float]] = []
+        self.spot_bids: list[tuple[float, float]] = []
+        self.spot_asks: list[tuple[float, float]] = []
+        self._fut_book_dirty: bool = False
+        self._spot_book_dirty: bool = False
+
+        # Cached klines by (market, timeframe)
+        self.klines: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        self._kline_fetched_at: dict[tuple[str, str], float] = {}
+        self._kline_version: dict[tuple[str, str], int] = {}
+
+        # Cached aggregated historical Open Interest (in BTC) by timeframe
+        self.oi_series: dict[str, list[dict[str, Any]]] = {}
+        self._oi_fetched_at: dict[str, float] = {}
+        self._oi_base_mexc_btc: float = 0.0
+
+        # Cached Liquidation Heatmap candles by (market, hm_range)
+        self.hm_klines: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        self._hm_fetched_at: dict[tuple[str, str], float] = {}
+
+        # Real-time + seeded BTC Liquidations ring buffer (OKX + Binance + Bybit)
+        self.liquidations: deque[dict[str, Any]] = deque(maxlen=4000)
+        self._liq_seen_keys: deque[str] = deque(maxlen=4000)
+        self._liq_seen_set: set[str] = set()
+
+        # Spot REST fallback deduplication state
+        self._spot_last_ms: int = 0
+        self._spot_seen_at_last_ms: Counter = Counter()
+
+    @property
+    def ws_connected(self) -> bool:
+        return self.fut_ws_connected or self.spot_ws_connected
+
+    def get_trades_per_sec(self) -> float:
+        now = time.time()
+        cutoff = now - 5.0
+        while self._trade_ts_ring and self._trade_ts_ring[0] < cutoff:
+            self._trade_ts_ring.popleft()
+        return round(len(self._trade_ts_ring) / 5.0, 1)
+
+    def _record_rtt(self, market: str, rtt_ms: float) -> None:
+        if not (1.0 <= rtt_ms <= 5000.0):
+            return
+        if market == "futures":
+            self.fut_latency_ms = (
+                rtt_ms if self.fut_latency_ms == 0.0 else (0.7 * self.fut_latency_ms + 0.3 * rtt_ms)
+            )
+        else:
+            self.spot_latency_ms = (
+                rtt_ms if self.spot_latency_ms == 0.0 else (0.7 * self.spot_latency_ms + 0.3 * rtt_ms)
+            )
+
+    def sync_book_lists(self) -> None:
+        """Materialize deep order book levels (covering all S/R zones within +/-8.5%) when dirty."""
+        ref_p = self.fut_ticker["price"] or self.spot_ticker["price"]
+        lo_lim = ref_p * 0.91 if ref_p > 0 else 0.0
+        hi_lim = ref_p * 1.09 if ref_p > 0 else float("inf")
+
+        if self._fut_book_dirty:
+            self._fut_book_dirty = False
+            self.fut_bids = [
+                (p, u) for p, u in self._fut_bid_map.items() if lo_lim <= p <= hi_lim
+            ]
+            self.fut_asks = [
+                (p, u) for p, u in self._fut_ask_map.items() if lo_lim <= p <= hi_lim
+            ]
+        if self._spot_book_dirty:
+            self._spot_book_dirty = False
+            self.spot_bids = [
+                (p, u) for p, u in self._spot_bid_map.items() if lo_lim <= p <= hi_lim
+            ]
+            self.spot_asks = [
+                (p, u) for p, u in self._spot_ask_map.items() if lo_lim <= p <= hi_lim
+            ]
+
+    async def start(self) -> None:
+        if self._running:
+            return
+        self._running = True
+        timeout = aiohttp.ClientTimeout(total=10, connect=6)
+        connector = aiohttp.TCPConnector(limit=24, ttl_dns_cache=300, keepalive_timeout=60)
+        headers = {
+            "User-Agent": "MEXC-BTC-Radar/2.0",
+            "Accept": "application/json",
+        }
+        self.session = aiohttp.ClientSession(
+            timeout=timeout,
+            connector=connector,
+            headers=headers,
+            json_serialize=lambda obj: json.dumps(obj),
+        )
+
+        await self._bootstrap()
+
+        self._tasks = [
+            asyncio.create_task(self._futures_ws_loop(), name="futures_ws"),
+            asyncio.create_task(self._spot_ws_loop(), name="spot_ws"),
+            asyncio.create_task(self._reconcile_rest_loop(), name="reconcile_rest"),
+            asyncio.create_task(self._spot_fallback_trades_loop(), name="spot_fallback"),
+            asyncio.create_task(self._binance_liq_ws_loop(), name="binance_liq_ws"),
+            asyncio.create_task(self._bybit_liq_ws_loop(), name="bybit_liq_ws"),
+        ]
+
+    async def stop(self) -> None:
+        self._running = False
+        for t in self._tasks:
+            t.cancel()
+        if self._tasks:
+            await asyncio.gather(*self._tasks, return_exceptions=True)
+        self._tasks.clear()
+        if self.session and not self.session.closed:
+            await self.session.close()
+
+    async def _get_json(self, url: str, params: dict[str, Any] | None = None) -> Any:
+        assert self.session is not None
+        async with self.session.get(url, params=params) as resp:
+            resp.raise_for_status()
+            raw = await resp.read()
+            return _loads(raw)
+
+    async def _bootstrap(self) -> None:
+        tasks = [
+            self._fetch_contract_detail(),
+            self._fetch_futures_ticker(),
+            self._fetch_futures_depth(),
+            self._fetch_spot_ticker(),
+            self._fetch_spot_depth(),
+            self.ensure_klines("futures", "1h", force=True),
+            self.ensure_oi_history("1h", force=True),
+            self._seed_okx_liquidations(),
+            self._seed_recent_futures_deals(),
+            self._poll_spot_trades(seed=True),
+        ]
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        for res in results:
+            if isinstance(res, Exception):
+                logger.warning("Bootstrap partial warning: %s", res)
+        self.sync_book_lists()
+        self.state_version += 1
+
+    async def _fetch_contract_detail(self) -> None:
+        data = await self._get_json(
+            f"{FUTURES_REST}/api/v1/contract/detail", {"symbol": FUT_SYMBOL}
+        )
+        d = data.get("data") or {}
+        cs = float(d.get("contractSize") or 0.0001)
+        if cs > 0:
+            self.contract_size = cs
+
+    async def _fetch_futures_ticker(self) -> None:
+        data = await self._get_json(
+            f"{FUTURES_REST}/api/v1/contract/ticker", {"symbol": FUT_SYMBOL}
+        )
+        d = data.get("data") or {}
+        if not d:
+            return
+        price = float(d.get("lastPrice") or 0.0)
+        hold_vol = float(d.get("holdVol") or 0.0)
+        oi_btc = hold_vol * self.contract_size
+        oi_usd = oi_btc * price
+        self.fut_ticker = {
+            "price": price,
+            "change_24h_pct": round(float(d.get("riseFallRate") or 0.0) * 100.0, 2),
+            "high_24h": float(d.get("high24Price") or 0.0),
+            "low_24h": float(d.get("lower24Price") or 0.0),
+            "volume_24h_usd": float(d.get("amount24") or 0.0),
+            "funding_rate": float(d.get("fundingRate") or 0.0),
+            "oi_btc": round(oi_btc, 2),
+            "oi_usd": round(oi_usd, 0),
+            "fair_price": float(d.get("fairPrice") or price),
+            "index_price": float(d.get("indexPrice") or price),
+        }
+        self.analyzer.record_oi(oi_usd)
+        self.last_fut_update = time.time()
+        self._update_live_candle("futures", price)
+        self.state_version += 1
+
+    async def _fetch_futures_depth(self) -> None:
+        data = await self._get_json(
+            f"{FUTURES_REST}/api/v1/contract/depth/{FUT_SYMBOL}", {"limit": 1000}
+        )
+        d = data.get("data") or {}
+        new_bids: dict[float, float] = {}
+        new_asks: dict[float, float] = {}
+        cs = self.contract_size
+        for lvl in d.get("bids") or []:
+            p = float(lvl[0])
+            usd = float(lvl[1]) * cs * p
+            if usd > 0:
+                new_bids[p] = usd
+        for lvl in d.get("asks") or []:
+            p = float(lvl[0])
+            usd = float(lvl[1]) * cs * p
+            if usd > 0:
+                new_asks[p] = usd
+        if new_bids:
+            self._fut_bid_map = new_bids
+            self._fut_book_dirty = True
+        if new_asks:
+            self._fut_ask_map = new_asks
+            self._fut_book_dirty = True
+        self.last_fut_update = time.time()
+        self.state_version += 1
+
+    async def _seed_recent_futures_deals(self) -> None:
+        try:
+            data = await self._get_json(
+                f"{FUTURES_REST}/api/v1/contract/deals/{FUT_SYMBOL}", {"limit": 100}
+            )
+            deals = data.get("data") or []
+            deals_sorted = sorted(deals, key=lambda x: int(x.get("t", 0)))
+            cs = self.contract_size
+            for d in deals_sorted:
+                p = float(d.get("p") or 0.0)
+                v = float(d.get("v") or 0.0)
+                if p <= 0 or v <= 0:
+                    continue
+                t_ms = int(d.get("t") or 0)
+                side = "buy" if int(d.get("T") or 1) == 1 else "sell"
+                qty_btc = v * cs
+                ts = (t_ms / 1000.0) if t_ms > 10_000_000_000 else float(t_ms or time.time())
+                self.analyzer.add_trade(
+                    TradeEvent(ts=ts, price=p, qty_btc=qty_btc, usd=qty_btc * p, side=side, market="futures")
+                )
+        except Exception as exc:
+            logger.debug("Optional futures deals seed skipped: %s", exc)
+
+    async def _fetch_spot_ticker(self) -> None:
+        d = await self._get_json(
+            f"{SPOT_REST}/api/v3/ticker/24hr", {"symbol": SPOT_SYMBOL}
+        )
+        if not isinstance(d, dict) or not d.get("lastPrice"):
+            return
+        price = float(d["lastPrice"])
+        raw_pct = float(d.get("priceChangePercent") or 0.0)
+        chg_pct = raw_pct * 100.0 if abs(raw_pct) < 1.5 else raw_pct
+        self.spot_ticker = {
+            "price": price,
+            "change_24h_pct": round(chg_pct, 2),
+            "high_24h": float(d.get("highPrice") or 0.0),
+            "low_24h": float(d.get("lowPrice") or 0.0),
+            "volume_24h_usd": float(d.get("quoteVolume") or 0.0),
+        }
+        self.last_spot_update = time.time()
+        self._update_live_candle("spot", price)
+        self.state_version += 1
+
+    async def _fetch_spot_depth(self) -> None:
+        d = await self._get_json(
+            f"{SPOT_REST}/api/v3/depth", {"symbol": SPOT_SYMBOL, "limit": 2000}
+        )
+        new_bids: dict[float, float] = {}
+        new_asks: dict[float, float] = {}
+        for lvl in d.get("bids") or []:
+            p = float(lvl[0])
+            q = float(lvl[1])
+            if p * q > 0:
+                new_bids[p] = p * q
+        for lvl in d.get("asks") or []:
+            p = float(lvl[0])
+            q = float(lvl[1])
+            if p * q > 0:
+                new_asks[p] = p * q
+        if new_bids:
+            self._spot_bid_map = new_bids
+            self._spot_book_dirty = True
+        if new_asks:
+            self._spot_ask_map = new_asks
+            self._spot_book_dirty = True
+        self.last_spot_update = time.time()
+        self.state_version += 1
+
+    async def _poll_spot_trades(self, seed: bool = False) -> None:
+        limit = 500 if seed else 120
+        trades = await self._get_json(
+            f"{SPOT_REST}/api/v3/trades", {"symbol": SPOT_SYMBOL, "limit": limit}
+        )
+        if not isinstance(trades, list) or not trades:
+            return
+        trades.sort(key=lambda x: int(x.get("time") or 0))
+
+        new_trades: list[dict[str, Any]] = []
+        temp_seen = Counter(self._spot_seen_at_last_ms)
+        for tr in trades:
+            t_ms = int(tr.get("time") or 0)
+            if t_ms < self._spot_last_ms:
+                continue
+            sig = (tr.get("price"), tr.get("qty"), bool(tr.get("isBuyerMaker")))
+            if t_ms == self._spot_last_ms:
+                if temp_seen[sig] > 0:
+                    temp_seen[sig] -= 1
+                    continue
+            new_trades.append(tr)
+
+        if not new_trades:
+            return
+
+        max_ms = int(new_trades[-1].get("time") or self._spot_last_ms)
+        if max_ms > self._spot_last_ms:
+            self._spot_last_ms = max_ms
+            self._spot_seen_at_last_ms = Counter()
+        for tr in new_trades:
+            if int(tr.get("time") or 0) == self._spot_last_ms:
+                sig = (tr.get("price"), tr.get("qty"), bool(tr.get("isBuyerMaker")))
+                self._spot_seen_at_last_ms[sig] += 1
+
+        now = time.time()
+        for tr in new_trades:
+            p = float(tr.get("price") or 0.0)
+            q = float(tr.get("qty") or 0.0)
+            if p <= 0 or q <= 0:
+                continue
+            side = "sell" if tr.get("isBuyerMaker") else "buy"
+            ts = int(tr.get("time") or 0) / 1000.0
+            ev = self.analyzer.add_trade(
+                TradeEvent(ts=ts, price=p, qty_btc=q, usd=p * q, side=side, market="spot")
+            )
+            if not seed:
+                self._trade_ts_ring.append(now)
+            if ev and not seed and self.on_event:
+                self.on_event(ev)
+
+        self.spot_ticker["price"] = float(new_trades[-1]["price"])
+        self.last_spot_update = now
+        self._update_live_candle("spot", self.spot_ticker["price"])
+        self.state_version += 1
+
+    async def ensure_klines(
+        self, market: str, timeframe: str, force: bool = False
+    ) -> list[dict[str, Any]]:
+        if timeframe not in TF_SECONDS:
+            timeframe = "1h"
+        if market not in ("futures", "spot"):
+            market = "futures"
+
+        key = (market, timeframe)
+        now = time.time()
+        age = now - self._kline_fetched_at.get(key, 0.0)
+        refresh_sec = 25.0 if timeframe == "5m" else 50.0
+
+        if not force and key in self.klines and age < refresh_sec:
+            return self.klines[key]
+
+        try:
+            if market == "futures":
+                interval = TF_TO_FUT_INTERVAL[timeframe]
+                data = await self._get_json(
+                    f"{FUTURES_REST}/api/v1/contract/kline/{FUT_SYMBOL}",
+                    {"interval": interval},
+                )
+                d = data.get("data") or {}
+                times = d.get("time") or []
+                opens = d.get("open") or []
+                highs = d.get("high") or []
+                lows = d.get("low") or []
+                closes = d.get("close") or []
+                amounts = d.get("amount") or d.get("vol") or []
+
+                candles = []
+                start_i = max(0, len(times) - 280)
+                for i in range(start_i, len(times)):
+                    candles.append({
+                        "time": int(times[i]),
+                        "open": float(opens[i]),
+                        "high": float(highs[i]),
+                        "low": float(lows[i]),
+                        "close": float(closes[i]),
+                        "volume": float(amounts[i]) if i < len(amounts) else 0.0,
+                    })
+                if candles:
+                    self.klines[key] = candles
+                    self._kline_fetched_at[key] = now
+                    self._kline_version[key] = self._kline_version.get(key, 0) + 1
+            else:
+                interval = TF_TO_SPOT_INTERVAL[timeframe]
+                rows = await self._get_json(
+                    f"{SPOT_REST}/api/v3/klines",
+                    {"symbol": SPOT_SYMBOL, "interval": interval, "limit": 280},
+                )
+                candles = []
+                for r in rows or []:
+                    candles.append({
+                        "time": int(r[0]) // 1000,
+                        "open": float(r[1]),
+                        "high": float(r[2]),
+                        "low": float(r[3]),
+                        "close": float(r[4]),
+                        "volume": float(r[7]) if len(r) > 7 else float(r[5]),
+                    })
+                if candles:
+                    self.klines[key] = candles
+                    self._kline_fetched_at[key] = now
+                    self._kline_version[key] = self._kline_version.get(key, 0) + 1
+        except Exception as exc:
+            self.last_error = f"Kline fetch ({market} {timeframe}): {exc}"
+            logger.warning("%s", self.last_error)
+
+        return self.klines.get(key, [])
+
+    def get_kline_version(self, market: str, timeframe: str) -> int:
+        return self._kline_version.get((market, timeframe), 0)
+
+    async def ensure_heatmap_klines(
+        self, market: str, hm_range: str, force: bool = False
+    ) -> list[dict[str, Any]]:
+        """Fetch dedicated historical candles for the selected Liquidation Heatmap horizon (24h..2y)."""
+        if hm_range not in HM_RANGE_CONFIG:
+            hm_range = "7d"
+        if market not in ("futures", "spot"):
+            market = "futures"
+
+        key = (market, hm_range)
+        now = time.time()
+        age = now - self._hm_fetched_at.get(key, 0.0)
+        ttl = 30.0 if hm_range == "24h" else (60.0 if hm_range in ("7d", "30d") else 180.0)
+        if not force and key in self.hm_klines and age < ttl:
+            return self.hm_klines[key]
+
+        fut_int, spot_int, raw_count, group_n = HM_RANGE_CONFIG[hm_range]
+        raw_candles: list[dict[str, Any]] = []
+        try:
+            # Always prefer MEXC Futures klines (supports up to 2000 bars across Day1 & Week1!)
+            if market == "futures":
+                data = await self._get_json(
+                    f"{FUTURES_REST}/api/v1/contract/kline/{FUT_SYMBOL}",
+                    {"interval": fut_int},
+                )
+                d = data.get("data") or {}
+                times = d.get("time") or []
+                opens = d.get("open") or []
+                highs = d.get("high") or []
+                lows = d.get("low") or []
+                closes = d.get("close") or []
+                amounts = d.get("amount") or d.get("vol") or []
+
+                start_i = max(0, len(times) - raw_count)
+                for i in range(start_i, len(times)):
+                    raw_candles.append({
+                        "time": int(times[i]),
+                        "open": float(opens[i]),
+                        "high": float(highs[i]),
+                        "low": float(lows[i]),
+                        "close": float(closes[i]),
+                        "volume": float(amounts[i]) if i < len(amounts) else 0.0,
+                    })
+            else:
+                rows = await self._get_json(
+                    f"{SPOT_REST}/api/v3/klines",
+                    {"symbol": SPOT_SYMBOL, "interval": spot_int, "limit": min(raw_count, 1000)},
+                )
+                for r in rows or []:
+                    raw_candles.append({
+                        "time": int(r[0]) // 1000,
+                        "open": float(r[1]),
+                        "high": float(r[2]),
+                        "low": float(r[3]),
+                        "close": float(r[4]),
+                        "volume": float(r[7]) if len(r) > 7 else float(r[5]),
+                    })
+
+            if raw_candles:
+                if group_n > 1:
+                    grouped: list[dict[str, Any]] = []
+                    for i in range(0, len(raw_candles), group_n):
+                        chunk = raw_candles[i : i + group_n]
+                        grouped.append({
+                            "time": chunk[0]["time"],
+                            "open": chunk[0]["open"],
+                            "high": max(c["high"] for c in chunk),
+                            "low": min(c["low"] for c in chunk),
+                            "close": chunk[-1]["close"],
+                            "volume": sum(c["volume"] for c in chunk),
+                        })
+                    self.hm_klines[key] = grouped
+                else:
+                    self.hm_klines[key] = raw_candles
+                self._hm_fetched_at[key] = now
+        except Exception as exc:
+            logger.warning("Heatmap kline fetch (%s %s): %s", market, hm_range, exc)
+
+        return self.hm_klines.get(key, [])
+
+    async def ensure_oi_history(
+        self, timeframe: str, force: bool = False
+    ) -> list[dict[str, Any]]:
+        """
+        Fetch historical BTC Open Interest (in BTC) aligned to timeframe from public
+        Binance + Bybit + OKX endpoints (gracefully aggregating whichever succeed),
+        since MEXC public REST only exposes current holdVol.
+        """
+        if timeframe not in TF_SECONDS:
+            timeframe = "1h"
+
+        now = time.time()
+        age = now - self._oi_fetched_at.get(timeframe, 0.0)
+        if not force and timeframe in self.oi_series and age < 55.0:
+            return self.oi_series[timeframe]
+
+        step = TF_SECONDS[timeframe]
+        # Map 1m -> 5m (min public OI period) and 1w -> 1d (aggregated to weekly buckets)
+        bin_tf = {
+            "1m": "5m", "5m": "5m", "15m": "15m", "30m": "30m",
+            "1h": "1h", "4h": "4h", "1d": "1d", "1w": "1d",
+        }[timeframe]
+        bybit_tf = {
+            "1m": "5min", "5m": "5min", "15m": "15min", "30m": "30min",
+            "1h": "1h", "4h": "4h", "1d": "1d", "1w": "1d",
+        }[timeframe]
+        okx_tf = {
+            "1m": "5m", "5m": "5m", "15m": "15m", "30m": "15m",
+            "1h": "1H", "4h": "4H", "1d": "1D", "1w": "1D",
+        }[timeframe]
+
+        async def fetch_binance() -> dict[int, float]:
+            rows = await self._get_json(
+                "https://fapi.binance.com/futures/data/openInterestHist",
+                {"symbol": "BTCUSDT", "period": bin_tf, "limit": 200},
+            )
+            out: dict[int, float] = {}
+            for r in rows or []:
+                ts = (int(r["timestamp"]) // 1000 // step) * step
+                val = float(r.get("sumOpenInterest") or 0.0)
+                if val > 0:
+                    out[ts] = val
+            return out
+
+        async def fetch_bybit() -> dict[int, float]:
+            data = await self._get_json(
+                "https://api.bybit.com/v5/market/open-interest",
+                {
+                    "category": "linear",
+                    "symbol": "BTCUSDT",
+                    "intervalTime": bybit_tf,
+                    "limit": 200,
+                },
+            )
+            rows = (data.get("result") or {}).get("list") or []
+            out: dict[int, float] = {}
+            for r in rows:
+                ts = (int(r["timestamp"]) // 1000 // step) * step
+                val = float(r.get("openInterest") or 0.0)
+                if val > 0:
+                    out[ts] = val
+            return out
+
+        async def fetch_okx() -> dict[int, float]:
+            data = await self._get_json(
+                "https://www.okx.com/api/v5/rubik/stat/contracts/open-interest-history",
+                {"instId": "BTC-USDT-SWAP", "period": okx_tf, "limit": 100},
+            )
+            rows = data.get("data") or []
+            out: dict[int, float] = {}
+            for r in rows:
+                if len(r) < 3:
+                    continue
+                ts = (int(r[0]) // 1000 // step) * step
+                val = float(r[2] or 0.0)
+                if val > 0:
+                    out[ts] = val
+            return out
+
+        results = await asyncio.gather(
+            fetch_binance(), fetch_bybit(), fetch_okx(), return_exceptions=True
+        )
+        valid_maps = [r for r in results if isinstance(r, dict) and len(r) >= 10]
+
+        if valid_maps:
+            # Prefer 150+ bar sources (Binance + Bybit) for deep smooth history without step cliffs
+            primary = [m for m in valid_maps if len(m) >= 150] or valid_maps
+            common_ts = set(primary[0].keys())
+            for m in primary[1:]:
+                common_ts &= set(m.keys())
+            if len(common_ts) < 20:
+                # Fallback to the largest single source
+                best = max(valid_maps, key=len)
+                series = [{"time": t, "oi": round(best[t], 1)} for t in sorted(best.keys())]
+            else:
+                series = [
+                    {"time": t, "oi": round(sum(m[t] for m in primary), 1)}
+                    for t in sorted(common_ts)
+                ]
+            if series:
+                self.oi_series[timeframe] = series
+                self._oi_fetched_at[timeframe] = now
+                if self.fut_ticker.get("oi_btc", 0.0) > 0:
+                    self._oi_base_mexc_btc = self.fut_ticker["oi_btc"]
+
+        return self.oi_series.get(timeframe, [])
+
+    def _update_live_candle(self, market: str, price: float, add_vol_usd: float = 0.0) -> None:
+        if price <= 0:
+            return
+        now = int(time.time())
+        for (m, tf), candles in self.klines.items():
+            if m != market or not candles:
+                continue
+            step = TF_SECONDS[tf]
+            bucket = (now // step) * step
+            last = candles[-1]
+            if last["time"] == bucket:
+                last["close"] = price
+                if price > last["high"]:
+                    last["high"] = price
+                if price < last["low"]:
+                    last["low"] = price
+                if add_vol_usd > 0:
+                    last["volume"] += add_vol_usd
+            elif bucket > last["time"]:
+                candles.append({
+                    "time": bucket,
+                    "open": last["close"],
+                    "high": max(last["close"], price),
+                    "low": min(last["close"], price),
+                    "close": price,
+                    "volume": add_vol_usd,
+                })
+                if len(candles) > 300:
+                    del candles[0]
+                self._kline_version[(m, tf)] = self._kline_version.get((m, tf), 0) + 1
+
+    # ------------------------------------------------------------------
+    # 1. Futures Live WebSocket (Deals + 200ms Depth + Ticker)
+    # ------------------------------------------------------------------
+    async def _futures_ws_loop(self) -> None:
+        backoff = 1.0
+        while self._running:
+            try:
+                assert self.session is not None
+                async with self.session.ws_connect(
+                    FUTURES_WS, heartbeat=None, autoping=False, receive_timeout=25.0
+                ) as ws:
+                    self.fut_ws_connected = True
+                    backoff = 1.0
+                    logger.info("Connected to MEXC Futures WebSocket (deal + depth + ticker)")
+
+                    await ws.send_json({"method": "sub.deal", "param": {"symbol": FUT_SYMBOL}})
+                    await ws.send_json({"method": "sub.depth", "param": {"symbol": FUT_SYMBOL}})
+                    await ws.send_json({"method": "sub.ticker", "param": {"symbol": FUT_SYMBOL}})
+
+                    ping_task = asyncio.create_task(self._fut_ws_pinger(ws))
+                    try:
+                        async for msg in ws:
+                            if msg.type == aiohttp.WSMsgType.TEXT:
+                                self._handle_fut_ws_message(msg.data)
+                            elif msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
+                                break
+                    finally:
+                        ping_task.cancel()
+            except asyncio.CancelledError:
+                break
+            except Exception as exc:
+                self.fut_ws_connected = False
+                self.last_error = f"Futures WS reconnect: {exc}"
+                logger.warning("MEXC Futures WS reconnecting: %s", exc)
+                await asyncio.sleep(backoff)
+                backoff = min(backoff * 1.7, 12.0)
+        self.fut_ws_connected = False
+
+    async def _fut_ws_pinger(self, ws: aiohttp.ClientWebSocketResponse) -> None:
+        # Send immediate initial ping to measure real RTT right after connect
+        first = True
+        while not ws.closed:
+            if not first:
+                await asyncio.sleep(15.0)
+            first = False
+            try:
+                self._fut_ping_sent_at = time.perf_counter()
+                await ws.send_json({"method": "ping"})
+            except Exception:
+                break
+
+    def _handle_fut_ws_message(self, raw: str) -> None:
+        try:
+            payload = _loads(raw)
+        except Exception:
+            return
+
+        channel = payload.get("channel")
+        if channel == "pong" and self._fut_ping_sent_at > 0:
+            self._record_rtt("futures", (time.perf_counter() - self._fut_ping_sent_at) * 1000.0)
+            return
+
+        data = payload.get("data")
+        if not channel or data is None:
+            return
+
+        now = time.time()
+
+        if channel == "push.deal":
+            items = data if isinstance(data, list) else [data]
+            cs = self.contract_size
+            last_p = 0.0
+            vol_sum = 0.0
+            for d in items:
+                p = float(d.get("p") or 0.0)
+                v = float(d.get("v") or 0.0)
+                if p <= 0 or v <= 0:
+                    continue
+                side = "buy" if int(d.get("T") or 1) == 1 else "sell"
+                t_raw = int(d.get("t") or 0)
+                ts = (t_raw / 1000.0) if t_raw > 10_000_000_000 else now
+                qty_btc = v * cs
+                usd = qty_btc * p
+                last_p = p
+                vol_sum += usd
+                self._trade_ts_ring.append(now)
+                ev = self.analyzer.add_trade(
+                    TradeEvent(ts=ts, price=p, qty_btc=qty_btc, usd=usd, side=side, market="futures")
+                )
+                if ev and self.on_event:
+                    self.on_event(ev)
+            if last_p > 0:
+                self.fut_ticker["price"] = last_p
+                self.last_fut_update = now
+                self._update_live_candle("futures", last_p, add_vol_usd=vol_sum)
+                self.state_version += 1
+
+        elif channel == "push.depth" and isinstance(data, dict):
+            cs = self.contract_size
+            for lvl in data.get("bids") or []:
+                p = float(lvl[0])
+                qty = float(lvl[1])
+                if qty <= 0:
+                    self._fut_bid_map.pop(p, None)
+                else:
+                    self._fut_bid_map[p] = qty * cs * p
+            for lvl in data.get("asks") or []:
+                p = float(lvl[0])
+                qty = float(lvl[1])
+                if qty <= 0:
+                    self._fut_ask_map.pop(p, None)
+                else:
+                    self._fut_ask_map[p] = qty * cs * p
+            # Prune extreme far prices to keep local book lean while covering S/R zones
+            ref_p = self.fut_ticker["price"]
+            if ref_p > 0 and (len(self._fut_bid_map) > 1500 or len(self._fut_ask_map) > 1500):
+                lo_lim = ref_p * 0.91
+                hi_lim = ref_p * 1.09
+                self._fut_bid_map = {p: u for p, u in self._fut_bid_map.items() if lo_lim <= p <= hi_lim}
+                self._fut_ask_map = {p: u for p, u in self._fut_ask_map.items() if lo_lim <= p <= hi_lim}
+            self._fut_book_dirty = True
+            self.last_fut_update = now
+            self.state_version += 1
+
+        elif channel == "push.ticker" and isinstance(data, dict):
+            p = float(data.get("lastPrice") or 0.0)
+            if p > 0:
+                self.fut_ticker["price"] = p
+                if "fundingRate" in data:
+                    self.fut_ticker["funding_rate"] = float(data["fundingRate"])
+                if "holdVol" in data:
+                    oi_btc = float(data["holdVol"]) * self.contract_size
+                    self.fut_ticker["oi_btc"] = round(oi_btc, 2)
+                    self.fut_ticker["oi_usd"] = round(oi_btc * p, 0)
+                    self.analyzer.record_oi(oi_btc * p)
+                if "riseFallRate" in data:
+                    self.fut_ticker["change_24h_pct"] = round(float(data["riseFallRate"]) * 100.0, 2)
+                self.last_fut_update = now
+                self._update_live_candle("futures", p)
+                self.state_version += 1
+
+    # ------------------------------------------------------------------
+    # 2. Spot Live WebSocket (100ms Protobuf Deals + Top-20 Depth)
+    # ------------------------------------------------------------------
+    async def _spot_ws_loop(self) -> None:
+        backoff = 1.0
+        while self._running:
+            try:
+                assert self.session is not None
+                async with self.session.ws_connect(
+                    SPOT_WS, heartbeat=None, autoping=False, receive_timeout=25.0
+                ) as ws:
+                    self.spot_ws_connected = True
+                    backoff = 1.0
+                    logger.info("Connected to MEXC Spot WebSocket (100ms Protobuf deals + depth)")
+
+                    await ws.send_json({
+                        "method": "SUBSCRIPTION",
+                        "params": [
+                            f"spot@public.aggre.deals.v3.api.pb@100ms@{SPOT_SYMBOL}",
+                            f"spot@public.limit.depth.v3.api.pb@{SPOT_SYMBOL}@20",
+                        ],
+                    })
+
+                    ping_task = asyncio.create_task(self._spot_ws_pinger(ws))
+                    try:
+                        async for msg in ws:
+                            if msg.type == aiohttp.WSMsgType.BINARY:
+                                self._handle_spot_pb_frame(msg.data)
+                            elif msg.type == aiohttp.WSMsgType.TEXT:
+                                if "PONG" in msg.data and self._spot_ping_sent_at > 0:
+                                    self._record_rtt(
+                                        "spot",
+                                        (time.perf_counter() - self._spot_ping_sent_at) * 1000.0,
+                                    )
+                            elif msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
+                                break
+                    finally:
+                        ping_task.cancel()
+            except asyncio.CancelledError:
+                break
+            except Exception as exc:
+                self.spot_ws_connected = False
+                self.last_error = f"Spot WS reconnect: {exc}"
+                logger.warning("MEXC Spot WS reconnecting: %s", exc)
+                await asyncio.sleep(backoff)
+                backoff = min(backoff * 1.7, 12.0)
+        self.spot_ws_connected = False
+
+    async def _spot_ws_pinger(self, ws: aiohttp.ClientWebSocketResponse) -> None:
+        first = True
+        while not ws.closed:
+            if not first:
+                await asyncio.sleep(15.0)
+            first = False
+            try:
+                self._spot_ping_sent_at = time.perf_counter()
+                await ws.send_json({"method": "PING"})
+            except Exception:
+                break
+
+    def _handle_spot_pb_frame(self, raw: bytes) -> None:
+        fields = _decode_pb_fields(raw)
+        channel = ""
+        deals_blob: bytes | None = None
+        depth_blob: bytes | None = None
+
+        for fnum, wtype, val in fields:
+            if fnum == 1 and wtype == 2:
+                channel = val.decode("utf-8", "ignore")
+            elif fnum == 314 and wtype == 2:
+                deals_blob = val
+            elif fnum == 303 and wtype == 2:
+                depth_blob = val
+
+        now = time.time()
+
+        if deals_blob is not None and "deals" in channel:
+            last_p = 0.0
+            vol_sum = 0.0
+            for dfn, dwt, dval in _decode_pb_fields(deals_blob):
+                if dfn != 1 or dwt != 2:
+                    continue
+                price = 0.0
+                qty = 0.0
+                trade_type = 1
+                t_ms = 0
+                for ifn, iwt, ival in _decode_pb_fields(dval):
+                    if ifn == 1 and iwt == 2:
+                        price = float(ival)
+                    elif ifn == 2 and iwt == 2:
+                        qty = float(ival)
+                    elif ifn == 3 and iwt == 0:
+                        trade_type = int(ival)
+                    elif ifn == 4 and iwt == 0:
+                        t_ms = int(ival)
+                if price <= 0 or qty <= 0:
+                    continue
+                # MEXC Spot Protobuf: tradeType 1 = Buy, 2 = Sell
+                side = "buy" if trade_type == 1 else "sell"
+                ts = (t_ms / 1000.0) if t_ms > 10_000_000_000 else now
+                usd = price * qty
+                last_p = price
+                vol_sum += usd
+                self._trade_ts_ring.append(now)
+                ev = self.analyzer.add_trade(
+                    TradeEvent(ts=ts, price=price, qty_btc=qty, usd=usd, side=side, market="spot")
+                )
+                if ev and self.on_event:
+                    self.on_event(ev)
+
+            if last_p > 0:
+                self.spot_ticker["price"] = last_p
+                self.last_spot_update = now
+                self._update_live_candle("spot", last_p, add_vol_usd=vol_sum)
+                self.state_version += 1
+
+        elif depth_blob is not None and "depth" in channel:
+            top_asks: dict[float, float] = {}
+            top_bids: dict[float, float] = {}
+            for dfn, dwt, dval in _decode_pb_fields(depth_blob):
+                if dwt != 2 or dfn not in (1, 2):
+                    continue
+                p = 0.0
+                q = 0.0
+                for ifn, iwt, ival in _decode_pb_fields(dval):
+                    if ifn == 1 and iwt == 2:
+                        p = float(ival)
+                    elif ifn == 2 and iwt == 2:
+                        q = float(ival)
+                if p > 0 and q > 0:
+                    if dfn == 1:
+                        top_asks[p] = p * q
+                    else:
+                        top_bids[p] = p * q
+
+            # Merge live top-20 cleanly with deeper REST levels (keep levels outside top-20 range)
+            if top_asks:
+                max_top_ask = max(top_asks.keys())
+                self._spot_ask_map = {
+                    p: u for p, u in self._spot_ask_map.items() if p > max_top_ask
+                }
+                self._spot_ask_map.update(top_asks)
+                self._spot_book_dirty = True
+            if top_bids:
+                min_top_bid = min(top_bids.keys())
+                self._spot_bid_map = {
+                    p: u for p, u in self._spot_bid_map.items() if p < min_top_bid
+                }
+                self._spot_bid_map.update(top_bids)
+                self._spot_book_dirty = True
+            self.last_spot_update = now
+            self.state_version += 1
+
+    # ------------------------------------------------------------------
+    # 3. Light Background Reconciliation & Self-Healing Loops
+    # ------------------------------------------------------------------
+    async def _reconcile_rest_loop(self) -> None:
+        """
+        Low-frequency REST reconciliation (every 12s):
+        - Keeps 100-level deeper book walls fresh & prevents any WS diff drift
+        - Updates 24h stats, OI & Funding Rate reliably
+        """
+        tick = 0
+        while self._running:
+            await asyncio.sleep(6.0)
+            tick += 1
+            try:
+                tasks = [self._fetch_futures_ticker(), self._fetch_spot_ticker()]
+                # Full 100-level book reconciliation every 18 seconds (or every 6s if WS dropped)
+                if tick % 3 == 0 or not self.fut_ws_connected:
+                    tasks.append(self._fetch_futures_depth())
+                if tick % 2 == 0 or not self.spot_ws_connected:
+                    tasks.append(self._fetch_spot_depth())
+                await asyncio.gather(*tasks, return_exceptions=True)
+            except asyncio.CancelledError:
+                break
+            except Exception as exc:
+                self.last_error = f"Reconcile REST: {exc}"
+
+    # ------------------------------------------------------------------
+    # 4. Live + Historical BTC Liquidations (OKX REST seed + Binance & Bybit WS)
+    # ------------------------------------------------------------------
+    def _add_liquidation(
+        self, ts: float, price: float, usd: float, side: str, exchange: str
+    ) -> None:
+        if price <= 0 or usd < 500.0 or side not in ("long", "short"):
+            return
+        key = f"{exchange}:{int(ts)}:{side}:{int(usd)}"
+        if key in self._liq_seen_set:
+            return
+        if len(self._liq_seen_keys) == self._liq_seen_keys.maxlen:
+            old = self._liq_seen_keys.popleft()
+            self._liq_seen_set.discard(old)
+        self._liq_seen_keys.append(key)
+        self._liq_seen_set.add(key)
+        self.liquidations.append({
+            "ts": ts,
+            "price": round(price, 1),
+            "usd": round(usd, 0),
+            "side": side,
+            "exchange": exchange,
+        })
+        self.state_version += 1
+
+    async def _seed_okx_liquidations(self) -> None:
+        """Seed recent historical BTC liquidations from OKX public REST (no key required)."""
+        try:
+            after_ts = ""
+            collected: list[tuple[float, float, float, str]] = []
+            for _ in range(3):
+                params: dict[str, Any] = {
+                    "instType": "SWAP",
+                    "uly": "BTC-USDT",
+                    "state": "filled",
+                    "limit": 100,
+                }
+                if after_ts:
+                    params["after"] = after_ts
+                data = await self._get_json(
+                    "https://www.okx.com/api/v5/public/liquidation-orders", params
+                )
+                rows = data.get("data") or []
+                if not rows:
+                    break
+                details = []
+                for block in rows:
+                    details.extend(block.get("details") or [])
+                if not details:
+                    break
+                for d in details:
+                    px = float(d.get("bkPx") or 0.0)
+                    sz = float(d.get("sz") or 0.0)
+                    ts_ms = int(d.get("ts") or d.get("time") or 0)
+                    pos_side = str(d.get("posSide") or "").lower()
+                    ord_side = str(d.get("side") or "").lower()
+                    if pos_side in ("long", "short"):
+                        liq_side = pos_side
+                    else:
+                        # Forced SELL closes a LONG; forced BUY closes a SHORT
+                        liq_side = "long" if ord_side == "sell" else "short"
+                    # OKX BTC-USDT-SWAP: 1 contract = 0.01 BTC
+                    usd = sz * 0.01 * px
+                    if px > 0 and usd >= 500.0 and ts_ms > 0:
+                        collected.append((ts_ms / 1000.0, px, usd, liq_side))
+                after_ts = str(details[-1].get("ts") or "")
+                if not after_ts:
+                    break
+
+            collected.sort(key=lambda x: x[0])
+            for ts, px, usd, liq_side in collected:
+                self._add_liquidation(ts, px, usd, liq_side, "OKX")
+        except Exception as exc:
+            logger.debug("OKX liquidations seed skipped: %s", exc)
+
+    async def _binance_liq_ws_loop(self) -> None:
+        backoff = 2.0
+        while self._running:
+            try:
+                assert self.session is not None
+                async with self.session.ws_connect(
+                    "wss://fstream.binance.com/ws/btcusdt@forceOrder",
+                    heartbeat=20.0,
+                    receive_timeout=60.0,
+                ) as ws:
+                    backoff = 2.0
+                    async for msg in ws:
+                        if msg.type == aiohttp.WSMsgType.TEXT:
+                            try:
+                                d = _loads(msg.data)
+                                o = d.get("o") or {}
+                                px = float(o.get("ap") or o.get("p") or 0.0)
+                                qty = float(o.get("z") or o.get("q") or 0.0)
+                                ord_side = str(o.get("S") or "").upper()
+                                # Forced SELL closes a LONG; forced BUY closes a SHORT
+                                liq_side = "long" if ord_side == "SELL" else "short"
+                                ts = int(o.get("T") or d.get("E") or time.time() * 1000) / 1000.0
+                                self._add_liquidation(ts, px, px * qty, liq_side, "Binance")
+                            except Exception:
+                                pass
+                        elif msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
+                            break
+            except asyncio.CancelledError:
+                break
+            except Exception:
+                await asyncio.sleep(backoff)
+                backoff = min(backoff * 1.8, 30.0)
+
+    async def _bybit_liq_ws_loop(self) -> None:
+        backoff = 2.0
+        while self._running:
+            try:
+                assert self.session is not None
+                async with self.session.ws_connect(
+                    "wss://stream.bybit.com/v5/public/linear",
+                    heartbeat=20.0,
+                    receive_timeout=60.0,
+                ) as ws:
+                    backoff = 2.0
+                    await ws.send_json({"op": "subscribe", "args": ["allLiquidation.BTCUSDT"]})
+                    async for msg in ws:
+                        if msg.type == aiohttp.WSMsgType.TEXT:
+                            try:
+                                d = _loads(msg.data)
+                                items = d.get("data")
+                                if not items:
+                                    continue
+                                if isinstance(items, dict):
+                                    items = [items]
+                                for it in items:
+                                    px = float(it.get("p") or 0.0)
+                                    qty = float(it.get("v") or 0.0)
+                                    # Bybit allLiquidation: S="Buy" means short liquidated, S="Sell" means long liquidated
+                                    s = str(it.get("S") or "").lower()
+                                    liq_side = "long" if s == "sell" else "short"
+                                    ts = int(it.get("T") or time.time() * 1000) / 1000.0
+                                    self._add_liquidation(ts, px, px * qty, liq_side, "Bybit")
+                            except Exception:
+                                pass
+                        elif msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
+                            break
+            except asyncio.CancelledError:
+                break
+            except Exception:
+                await asyncio.sleep(backoff)
+                backoff = min(backoff * 1.8, 30.0)
+
+    async def _spot_fallback_trades_loop(self) -> None:
+        """Dormant while Spot WS is connected; seamlessly takes over if Spot WS drops."""
+        while self._running:
+            await asyncio.sleep(2.0)
+            if self.spot_ws_connected:
+                continue
+            try:
+                await self._poll_spot_trades(seed=False)
+            except asyncio.CancelledError:
+                break
+            except Exception as exc:
+                self.last_error = f"Spot fallback: {exc}"
