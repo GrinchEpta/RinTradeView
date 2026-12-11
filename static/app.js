@@ -1909,18 +1909,18 @@
     const basis = Number(metrics.basis_usd || 0);
     const basisEl = $("basis-pill");
     basisEl.textContent = `Базис: ${basis >= 0 ? "+" : ""}${basis.toFixed(1)}$`;
-    basisEl.style.color = basis >= 0 ? "#34d399" : "#f87171";
+    basisEl.style.color = basis >= 0 ? "var(--bull-ink)" : "var(--bear-ink)";
 
     const fr = Number(metrics.funding_rate_pct || 0);
     const frEl = $("funding-val");
     frEl.textContent = `${fr >= 0 ? "+" : ""}${fr.toFixed(4)}%`;
-    frEl.style.color = fr > 0.01 ? "#f59e0b" : (fr < 0 ? "#34d399" : "#e5edf8");
+    frEl.style.color = fr > 0.01 ? "var(--warn-ink)" : (fr < 0 ? "var(--bull-ink)" : "var(--text)");
 
     $("oi-val").textContent = metrics.oi_fmt || "—";
     const oiChg = Number(metrics.oi_change_15m_pct || 0);
     const oiChgEl = $("oi-chg");
     oiChgEl.textContent = `15м: ${oiChg >= 0 ? "+" : ""}${oiChg.toFixed(2)}%`;
-    oiChgEl.style.color = oiChg >= 0 ? "#34d399" : "#f87171";
+    oiChgEl.style.color = oiChg >= 0 ? "var(--bull-ink)" : "var(--bear-ink)";
 
     const struct = snap.structure || {};
     const stVal = $("structure-val");
@@ -2843,7 +2843,12 @@
   function closeAllDropdowns(exceptWrap = null) {
     document.querySelectorAll(".dd-wrap").forEach((wrap) => {
       if (wrap === exceptWrap) return;
-      wrap.querySelector(".dd-menu")?.classList.add("hidden");
+      const menu = wrap.querySelector(".dd-menu");
+      if (menu) {
+        menu.classList.add("hidden");
+        menu.style.top = "";
+        menu.style.bottom = "";
+      }
       wrap.querySelector(".dd-trigger")?.classList.remove("open");
     });
   }
@@ -2857,6 +2862,23 @@
       closeAllDropdowns(wrap);
       menu.classList.toggle("hidden", !willOpen);
       trig.classList.toggle("open", willOpen);
+
+      // Smart viewport clamping on smartphones so bottom-card dropdowns (e.g. Funding TF) open cleanly UPWARD!
+      if (willOpen && window.innerWidth <= 768) {
+        const r = trig.getBoundingClientRect();
+        const mh = menu.offsetHeight || 120;
+        const safeBottom = window.innerHeight - 74; // stay clear of #mobile-nav bar
+        if (r.bottom + 8 + mh <= safeBottom) {
+          menu.style.top = `${Math.max(10, Math.round(r.bottom + 6))}px`;
+          menu.style.bottom = "auto";
+        } else {
+          menu.style.top = `${Math.max(10, Math.round(r.top - mh - 6))}px`;
+          menu.style.bottom = "auto";
+        }
+      } else {
+        menu.style.top = "";
+        menu.style.bottom = "";
+      }
     });
   });
 
@@ -3112,6 +3134,7 @@
     theme = { ...THEME_PRESETS.dark, ...t };
     const root = document.documentElement;
     const panelIsLight = isLightHex(theme.panelBg);
+    root.classList.toggle("theme-light", panelIsLight);
     const panel2 = shiftHex(theme.panelBg, panelIsLight ? -10 : 9);
     const muted = panelIsLight ? "#475569" : "#8a9bb5";
 
