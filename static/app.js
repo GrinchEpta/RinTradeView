@@ -24,6 +24,8 @@
     },
     snapshot: null,
     candles: [],
+    oscTimes: [],
+    loadedTf: "1h",
     events: [],
     ws: null,
     reconnectTimer: null,
@@ -655,7 +657,10 @@
 
       // Recompute RSI/CCI across full extended history so subchart scrolls back seamlessly too!
       const oscFull = computeOscillatorsClient(state.candles);
-      if (oscFull.rsi.length) rsiSeries.setData(oscFull.rsi);
+      if (oscFull.rsi.length) {
+        rsiSeries.setData(oscFull.rsi);
+        state.oscTimes = oscFull.rsi.map((p) => p.time);
+      }
       if (oscFull.cci.length) cciSeries.setData(oscFull.cci);
 
       // Keep viewport anchored on the exact same candles (zero jump!)
@@ -1413,53 +1418,88 @@
     };
   }
 
+  function getChartTimeAccessor(meta) {
+    if (meta.key === "osc" && state.oscTimes.length) {
+      return {
+        len: state.oscTimes.length,
+        at: (i) => state.oscTimes[i],
+      };
+    }
+    return {
+      len: state.candles.length,
+      at: (i) => state.candles[i].time,
+    };
+  }
+
   function xToDataTime(meta, x) {
-    const candles = state.candles;
-    if (!candles.length) return null;
+    const acc = getChartTimeAccessor(meta);
+    if (!acc.len) return null;
+    const ts = meta.chartObj.timeScale();
     const localX = x - meta.leftX;
-    const logical = meta.chartObj.timeScale().coordinateToLogical(localX);
-    if (logical === null || !Number.isFinite(logical)) return null;
-    const stepSec = TF_SEC_MAP[state.tf] || 3600;
-    const lastIdx = candles.length - 1;
+    const rawLogical = ts.coordinateToLogical(localX);
+    if (rawLogical === null || !Number.isFinite(rawLogical)) return null;
+
+    // Refine integer logical index to exact sub-bar float so drawings stay pinpoint-accurate across 1m..1w!
+    let logical = Math.round(rawLogical);
+    const xCur = ts.logicalToCoordinate(logical);
+    const xNext = ts.logicalToCoordinate(logical + 1);
+    if (
+      xCur !== null && xNext !== null &&
+      Number.isFinite(xCur) && Number.isFinite(xNext) &&
+      Math.abs(xNext - xCur) > 0.01
+    ) {
+      logical = logical + (localX - xCur) / (xNext - xCur);
+    }
+
+    const stepSec = TF_SEC_MAP[state.loadedTf || state.tf] || 3600;
+    const lastIdx = acc.len - 1;
     if (logical <= 0) {
-      return candles[0].time + logical * stepSec;
+      return acc.at(0) + logical * stepSec;
     }
     if (logical >= lastIdx) {
-      return candles[lastIdx].time + (logical - lastIdx) * stepSec;
+      return acc.at(lastIdx) + (logical - lastIdx) * stepSec;
     }
     const i0 = Math.floor(logical);
     const frac = logical - i0;
-    return candles[i0].time + frac * (candles[i0 + 1].time - candles[i0].time);
+    return acc.at(i0) + frac * (acc.at(i0 + 1) - acc.at(i0));
   }
 
   function dataTimeToX(meta, tSec) {
-    const candles = state.candles;
-    if (!candles.length || !Number.isFinite(tSec)) return null;
-    const stepSec = TF_SEC_MAP[state.tf] || 3600;
-    const first = candles[0].time;
-    const last = candles[candles.length - 1].time;
+    const acc = getChartTimeAccessor(meta);
+    if (!acc.len || !Number.isFinite(tSec)) return null;
+    const stepSec = TF_SEC_MAP[state.loadedTf || state.tf] || 3600;
+    const first = acc.at(0);
+    const last = acc.at(acc.len - 1);
     let logical = null;
 
     if (tSec <= first) {
       logical = (tSec - first) / stepSec;
     } else if (tSec >= last) {
-      logical = (candles.length - 1) + (tSec - last) / stepSec;
+      logical = (acc.len - 1) + (tSec - last) / stepSec;
     } else {
-      // Binary search candle interval
+      // Binary search exact candle interval
       let lo = 0;
-      let hi = candles.length - 1;
+      let hi = acc.len - 1;
       while (lo + 1 < hi) {
         const mid = (lo + hi) >> 1;
-        if (candles[mid].time <= tSec) lo = mid;
+        if (acc.at(mid) <= tSec) lo = mid;
         else hi = mid;
       }
-      const span = candles[hi].time - candles[lo].time || stepSec;
-      logical = lo + (tSec - candles[lo].time) / span;
+      const span = acc.at(hi) - acc.at(lo) || stepSec;
+      logical = lo + (tSec - acc.at(lo)) / span;
     }
 
-    const coord = meta.chartObj.timeScale().logicalToCoordinate(logical);
-    if (coord === null || !Number.isFinite(coord)) return null;
-    return meta.leftX + coord;
+    // CRITICAL: Lightweight Charts logicalToCoordinate() returns 0 for non-integer floats!
+    // Always pass guaranteed INTEGER indices (loIdx & loIdx + 1) and linearly interpolate pixels.
+    const ts = meta.chartObj.timeScale();
+    const loIdx = Math.floor(logical);
+    const frac = logical - loIdx;
+    const x0 = ts.logicalToCoordinate(loIdx);
+    if (x0 === null || !Number.isFinite(x0)) return null;
+    if (frac === 0) return meta.leftX + x0;
+    const x1 = ts.logicalToCoordinate(loIdx + 1);
+    if (x1 === null || !Number.isFinite(x1)) return meta.leftX + x0;
+    return meta.leftX + x0 + frac * (x1 - x0);
   }
 
   function getDrawingScreenGeom(meta, d) {
@@ -2258,6 +2298,7 @@
   // Full snapshot (called on initial load or timeframe/market switch)
   function renderSnapshot(snap) {
     state.snapshot = snap;
+    if (snap.timeframe) state.loadedTf = snap.timeframe;
     if (Array.isArray(snap.events)) {
       state.events = snap.events;
       renderTape();
@@ -2288,6 +2329,9 @@
       const osc = snap.oscillators || {};
       if (Array.isArray(osc.rsi) && osc.rsi.length) {
         rsiSeries.setData(osc.rsi);
+        state.oscTimes = osc.rsi.map((p) => p.time);
+      } else {
+        state.oscTimes = [];
       }
       if (Array.isArray(osc.cci) && osc.cci.length) {
         cciSeries.setData(osc.cci);
@@ -2374,6 +2418,11 @@
     if (tick.osc_tick) {
       if (tick.osc_tick.rsi) {
         try { rsiSeries.update(tick.osc_tick.rsi); } catch (_) {}
+        const rt = tick.osc_tick.rsi.time;
+        if (rt && state.oscTimes.length) {
+          const lastRt = state.oscTimes[state.oscTimes.length - 1];
+          if (rt > lastRt) state.oscTimes.push(rt);
+        }
       }
       if (tick.osc_tick.cci) {
         try { cciSeries.update(tick.osc_tick.cci); } catch (_) {}
