@@ -40,7 +40,7 @@
     candles: [],
     oscTimes: [],
     rsiDivergences: [],
-    rinSigData: { series: [], signals: [], winrate: null, wins: 0, total: 0 },
+    rinSigData: { series: [], signals: [], softSignals: [], winrate: null, wins: 0, total: 0 },
     ribbonData: null,
     rinSigShowBtcArrows: true,
     loadedTf: "1h",
@@ -2422,7 +2422,50 @@
     rinsigOverlayCtx.fill();
     rinsigOverlayCtx.restore();
 
-    // 3. Draw filtered high-probability LONG (green dot) & SHORT (red dot) signals + divergence lines
+    // 3a. Draw soft / partial divergence & zone reversal dots (smaller, subtler circles underneath strong signals)
+    const softList = data.softSignals || [];
+    for (const s of softList) {
+      const sx = timeToX(s.sIdx);
+      if (sx === null || sx < -15 || sx > plotW + 15) continue;
+      const sy = rinsigSeries.priceToCoordinate(s.oscVal);
+      if (sy === null || !Number.isFinite(sy)) continue;
+      const isLong = s.side === "long";
+      const col = isLong ? "#22c55e" : "#ef4444";
+
+      // Subtle thin dotted line for soft/partial divergences
+      if (s.isDiv && s.divPrevIdx !== null) {
+        const px = timeToX(s.divPrevIdx);
+        const py = rinsigSeries.priceToCoordinate(s.divPrevVal);
+        if (px !== null && py !== null) {
+          rinsigOverlayCtx.save();
+          rinsigOverlayCtx.strokeStyle = hexToRgba(col, 0.36);
+          rinsigOverlayCtx.lineWidth = 1.0;
+          rinsigOverlayCtx.setLineDash([2, 3]);
+          rinsigOverlayCtx.beginPath();
+          rinsigOverlayCtx.moveTo(px, py);
+          rinsigOverlayCtx.lineTo(sx, sy);
+          rinsigOverlayCtx.stroke();
+          rinsigOverlayCtx.restore();
+        }
+      }
+
+      // Subtle small halo
+      rinsigOverlayCtx.beginPath();
+      rinsigOverlayCtx.arc(sx, sy, 4.6, 0, Math.PI * 2);
+      rinsigOverlayCtx.fillStyle = hexToRgba(col, 0.16);
+      rinsigOverlayCtx.fill();
+
+      // Smaller, less expressive core dot (soft divergence / zone turn)
+      rinsigOverlayCtx.beginPath();
+      rinsigOverlayCtx.arc(sx, sy, 2.5, 0, Math.PI * 2);
+      rinsigOverlayCtx.fillStyle = hexToRgba(col, 0.78);
+      rinsigOverlayCtx.fill();
+      rinsigOverlayCtx.lineWidth = 0.85;
+      rinsigOverlayCtx.strokeStyle = "rgba(255, 255, 255, 0.72)";
+      rinsigOverlayCtx.stroke();
+    }
+
+    // 3b. Draw filtered high-probability LONG (large bright green dot) & SHORT (large bright red dot) signals + divergence lines
     for (const sig of data.signals) {
       const sx = timeToX(sig.sIdx);
       if (sx === null || sx < -15 || sx > plotW + 15) continue;
@@ -2437,7 +2480,7 @@
         const py = rinsigSeries.priceToCoordinate(sig.divPrevVal);
         if (px !== null && py !== null) {
           rinsigOverlayCtx.save();
-          rinsigOverlayCtx.strokeStyle = hexToRgba(col, 0.8);
+          rinsigOverlayCtx.strokeStyle = hexToRgba(col, 0.82);
           rinsigOverlayCtx.lineWidth = 1.6;
           rinsigOverlayCtx.setLineDash([4, 2]);
           rinsigOverlayCtx.beginPath();
@@ -2448,18 +2491,18 @@
         }
       }
 
-      // Outer glow halo
+      // Outer glow halo (strong signal)
       rinsigOverlayCtx.beginPath();
-      rinsigOverlayCtx.arc(sx, sy, 7.5, 0, Math.PI * 2);
-      rinsigOverlayCtx.fillStyle = hexToRgba(col, 0.28);
+      rinsigOverlayCtx.arc(sx, sy, 8.2, 0, Math.PI * 2);
+      rinsigOverlayCtx.fillStyle = hexToRgba(col, 0.30);
       rinsigOverlayCtx.fill();
 
-      // Solid glowing signal dot right on the purple curve (exact Screenshot-5 style!)
+      // Solid glowing signal dot right on the purple curve (strong confirmed signal)
       rinsigOverlayCtx.beginPath();
-      rinsigOverlayCtx.arc(sx, sy, 4, 0, Math.PI * 2);
+      rinsigOverlayCtx.arc(sx, sy, 4.5, 0, Math.PI * 2);
       rinsigOverlayCtx.fillStyle = col;
       rinsigOverlayCtx.fill();
-      rinsigOverlayCtx.lineWidth = 1.2;
+      rinsigOverlayCtx.lineWidth = 1.4;
       rinsigOverlayCtx.strokeStyle = "#ffffff";
       rinsigOverlayCtx.stroke();
 
@@ -6120,7 +6163,7 @@
   // High-Probability Regime-Filtered RSI + MACD + EMA Reclaim Confluence Engine (RinSignal Pro)
   function calcRinSignalPro(candles) {
     const n = candles.length;
-    if (n < 60) return { series: [], signals: [], winrate: null, wins: 0, total: 0 };
+    if (n < 60) return { series: [], signals: [], softSignals: [], winrate: null, wins: 0, total: 0 };
 
     const closes = candles.map((c) => c.close);
     const emaArr = (vals, p) => {
@@ -6318,6 +6361,122 @@
       }
     }
 
+    // 6b. Soft / Partial Divergences & Overbought/Oversold Zone Turns (smaller, subtler dots on oscillator)
+    const softSignals = [];
+    const softLows = [];
+    const softHighs = [];
+    for (let i = startOffset + 3; i < n - 1; i++) {
+      const rightBound = Math.min(n - 1, i + 2);
+      let isL = true, isH = true;
+      for (let j = i - 3; j <= rightBound; j++) {
+        if (j === i) continue;
+        if (osc[j] <= osc[i]) isL = false;
+        if (osc[j] >= osc[i]) isH = false;
+      }
+      if (isL) {
+        let pLow = candles[i].low;
+        for (let k = Math.max(0, i - 2); k <= Math.min(n - 1, i + 2); k++) {
+          if (candles[k].low < pLow) pLow = candles[k].low;
+        }
+        softLows.push({ i, v: osc[i], price: pLow });
+      }
+      if (isH) {
+        let pHigh = candles[i].high;
+        for (let k = Math.max(0, i - 2); k <= Math.min(n - 1, i + 2); k++) {
+          if (candles[k].high > pHigh) pHigh = candles[k].high;
+        }
+        softHighs.push({ i, v: osc[i], price: pHigh });
+      }
+    }
+
+    const hasNearbyStrong = (side, idx) =>
+      signals.some((sg) => sg.side === side && Math.abs(sg.barIdx - idx) <= 5);
+
+    const pushSoft = (cand) => {
+      if (hasNearbyStrong(cand.side, cand.barIdx)) return;
+      for (let k = softSignals.length - 1; k >= 0; k--) {
+        const prev = softSignals[k];
+        if (prev.side !== cand.side) continue;
+        if (cand.barIdx - prev.barIdx < 7) {
+          // Prefer a real soft divergence over a plain zone reversal within the cooldown window
+          if (cand.isDiv && !prev.isDiv) softSignals[k] = cand;
+          return;
+        }
+        break;
+      }
+      softSignals.push(cand);
+    };
+
+    for (let p = 0; p < softLows.length; p++) {
+      const cur = softLows[p];
+      if (cur.i < 42) continue;
+      let divPrev = null;
+      if (cur.v <= 36) {
+        for (let q = p - 1; q >= 0; q--) {
+          const pv = softLows[q];
+          const gap = cur.i - pv.i;
+          if (gap < 6) continue;
+          if (gap > 95) break;
+          if (pv.v > 38) continue;
+          const regDiv = cur.price <= pv.price * 1.006 && cur.v > pv.v + 0.6;
+          const nearDiv = cur.price < pv.price * 0.992 && cur.v >= pv.v - 1.2 && cur.v <= 33;
+          if (regDiv || nearDiv) {
+            divPrev = pv;
+            break;
+          }
+        }
+      }
+      if (divPrev || cur.v <= 30) {
+        const c = candles[cur.i];
+        pushSoft({
+          side: "long",
+          barIdx: cur.i,
+          sIdx: cur.i,
+          time: c.time,
+          oscVal: cur.v,
+          price: c.close,
+          isDiv: Boolean(divPrev),
+          divPrevIdx: divPrev ? divPrev.i : null,
+          divPrevVal: divPrev ? divPrev.v : null,
+        });
+      }
+    }
+
+    for (let p = 0; p < softHighs.length; p++) {
+      const cur = softHighs[p];
+      if (cur.i < 42) continue;
+      let divPrev = null;
+      if (cur.v >= 64) {
+        for (let q = p - 1; q >= 0; q--) {
+          const pv = softHighs[q];
+          const gap = cur.i - pv.i;
+          if (gap < 6) continue;
+          if (gap > 95) break;
+          if (pv.v < 62) continue;
+          const regDiv = cur.price >= pv.price * 0.994 && cur.v < pv.v - 0.6;
+          const nearDiv = cur.price > pv.price * 1.008 && cur.v <= pv.v + 1.2 && cur.v >= 67;
+          if (regDiv || nearDiv) {
+            divPrev = pv;
+            break;
+          }
+        }
+      }
+      if (divPrev || cur.v >= 70) {
+        const c = candles[cur.i];
+        pushSoft({
+          side: "short",
+          barIdx: cur.i,
+          sIdx: cur.i,
+          time: c.time,
+          oscVal: cur.v,
+          price: c.close,
+          isDiv: Boolean(divPrev),
+          divPrevIdx: divPrev ? divPrev.i : null,
+          divPrevVal: divPrev ? divPrev.v : null,
+        });
+      }
+    }
+
     // 7. Honest live statistical hit-rate evaluation on historical candles (+1.4 ATR TP vs -1.6 ATR SL over next 30 bars)
     let wins = 0;
     let evalTotal = 0;
@@ -6347,6 +6506,7 @@
     return {
       series,
       signals,
+      softSignals,
       wins,
       total: evalTotal,
       winrate: evalTotal >= 2 ? Math.round((wins / evalTotal) * 100) : null,
@@ -6482,17 +6642,28 @@
           const lastPt = rs.series[rs.series.length - 1];
           const lastSig = rs.signals.length ? rs.signals[rs.signals.length - 1] : null;
           const barsAgo = lastSig ? (candles.length - 1 - lastSig.barIdx) : 999;
+          const lastSoft = (rs.softSignals && rs.softSignals.length)
+            ? rs.softSignals.reduce((a, b) => (b.barIdx > a.barIdx ? b : a))
+            : null;
+          const softBarsAgo = lastSoft ? (candles.length - 1 - lastSoft.barIdx) : 999;
           const stPill = $("rinsig-state-pill");
           if (stPill) {
+            const isMob = window.innerWidth <= 768;
             if (lastSig && barsAgo <= 5) {
               const isL = lastSig.side === "long";
               stPill.textContent = isL
                 ? (lastSig.isDiv ? "🟢 ЛОНГ ★" : "🟢 ЛОНГ")
                 : (lastSig.isDiv ? "🔴 ШОРТ ★" : "🔴 ШОРТ");
               stPill.className = `osc-pill ${isL ? "oversold" : "overbought"}`;
+            } else if (lastSoft && lastSoft.isDiv && softBarsAgo <= 3) {
+              const isL = lastSoft.side === "long";
+              const v = lastPt.value;
+              stPill.textContent = isMob
+                ? `${isL ? "Див.↗" : "Див.↘"} ${v.toFixed(0)}`
+                : `${isL ? "Слаб. див. ↗" : "Слаб. див. ↘"} (${v.toFixed(0)})`;
+              stPill.className = `osc-pill ${isL ? "oversold" : "overbought"}`;
             } else {
               const v = lastPt.value;
-              const isMob = window.innerWidth <= 768;
               stPill.textContent = isMob
                 ? (v >= 70 ? `Перекуп. ${v.toFixed(0)}` : v <= 30 ? `Перепрод. ${v.toFixed(0)}` : `${v.toFixed(0)}`)
                 : (v >= 70 ? `Перекуп. (${v.toFixed(0)})` : v <= 30 ? `Перепрод. (${v.toFixed(0)})` : `Ожидание (${v.toFixed(0)})`);
@@ -6510,7 +6681,7 @@
           rinsigSeries.setData([]);
         }
       } else {
-        state.rinSigData = { series: [], signals: [], winrate: null, wins: 0, total: 0 };
+        state.rinSigData = { series: [], signals: [], softSignals: [], winrate: null, wins: 0, total: 0 };
         rinsigSeries.setData([]);
       }
 
