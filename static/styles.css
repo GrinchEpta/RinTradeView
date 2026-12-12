@@ -456,6 +456,107 @@ body {
   padding: 1px;
 }
 
+.ind-color-acc {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  overflow: hidden;
+  transition: border-color 0.14s ease;
+}
+
+.ind-color-acc[open] {
+  border-color: rgba(59, 130, 246, 0.5);
+}
+
+.ind-color-acc > summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  cursor: pointer;
+  user-select: none;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.ind-color-acc > summary::-webkit-details-marker {
+  display: none;
+}
+
+.ind-acc-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ind-acc-title::before {
+  content: "▸";
+  font-size: 10px;
+  color: var(--muted);
+  transition: transform 0.16s ease;
+  display: inline-block;
+}
+
+.ind-color-acc[open] .ind-acc-title::before {
+  transform: rotate(90deg);
+  color: var(--accent);
+}
+
+.ind-acc-reset {
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 700;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  cursor: pointer;
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+  transition: all 0.12s ease;
+}
+
+.ind-acc-reset:hover {
+  border-color: var(--accent);
+  color: var(--text);
+  background: var(--panel);
+}
+
+.ind-acc-body {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px 8px 8px;
+  border-top: 1px solid var(--subtle-border);
+  background: var(--panel-2);
+}
+
+.btn-pane-color {
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+  color: var(--text);
+  font-size: 11px;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  cursor: pointer;
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  flex-shrink: 0;
+  transition: all 0.12s ease;
+}
+
+.btn-pane-color:hover {
+  border-color: var(--accent);
+  background: var(--panel);
+}
+
 .theme-drawer-foot {
   padding: 12px 16px calc(12px + env(safe-area-inset-bottom, 0px));
   border-top: 1px solid var(--border);
@@ -3044,6 +3145,12 @@ body.resizing-chart {
 
   #rinsig-card .btn-chart-alert {
     padding: 2px 5px;
+    font-size: 10px;
+  }
+
+  .btn-pane-color {
+    width: 21px;
+    height: 21px;
     font-size: 10px;
   }
 

@@ -11,7 +11,7 @@
   <link rel="manifest" href="/manifest.json?v=16" />
   <link rel="icon" type="image/png" href="/static/favicon.png?v=16" />
   <link rel="apple-touch-icon" href="/static/icon-192.png?v=16" />
-  <link rel="stylesheet" href="/static/styles.css?v=37" />
+  <link rel="stylesheet" href="/static/styles.css?v=38" />
   <script src="https://unpkg.com/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js"></script>
 </head>
 <body data-mtab="chart">
@@ -219,10 +219,115 @@
         </div>
 
         <div class="theme-section">
-          <div class="theme-section-title">График RSI (14) & CCI (20)</div>
-          <label class="color-row"><span>Фон графика RSI / CCI</span><input type="color" data-ckey="oscBg" /></label>
-          <label class="color-row"><span>Линия RSI (14)</span><input type="color" data-ckey="rsiColor" /></label>
-          <label class="color-row"><span>Линия CCI (20)</span><input type="color" data-ckey="cciColor" /></label>
+          <div class="theme-section-title">Цвета индикаторов (все атрибуты)</div>
+
+          <details class="ind-color-acc" data-ind-acc="rinsignal">
+            <summary>
+              <span class="ind-acc-title">★ RinSignal Pro</span>
+              <button type="button" class="ind-acc-reset" data-reset-acc="rinsignal" title="Сбросить цвета RinSignal Pro">↺</button>
+            </summary>
+            <div class="ind-acc-body">
+              <label class="color-row"><span>Фон панели RinSignal Pro</span><input type="color" data-ckey="rinsigBg" /></label>
+              <label class="color-row"><span>Линия осциллятора</span><input type="color" data-ckey="rinsigLine" /></label>
+              <label class="color-row"><span>Линия уровня 70</span><input type="color" data-ckey="rinsigLine70" /></label>
+              <label class="color-row"><span>Линия уровня 30</span><input type="color" data-ckey="rinsigLine30" /></label>
+              <label class="color-row"><span>Заливка перекупленности (&gt;70)</span><input type="color" data-ckey="rinsigFillHigh" /></label>
+              <label class="color-row"><span>Заливка перепроданности (&lt;30)</span><input type="color" data-ckey="rinsigFillLow" /></label>
+              <label class="color-row"><span>Сигналы / кружки LONG</span><input type="color" data-ckey="rinsigLong" /></label>
+              <label class="color-row"><span>Сигналы / кружки SHORT</span><input type="color" data-ckey="rinsigShort" /></label>
+            </div>
+          </details>
+
+          <details class="ind-color-acc" data-ind-acc="osc">
+            <summary>
+              <span class="ind-acc-title">RSI (14) &amp; CCI (20)</span>
+              <button type="button" class="ind-acc-reset" data-reset-acc="osc" title="Сбросить цвета RSI / CCI">↺</button>
+            </summary>
+            <div class="ind-acc-body">
+              <label class="color-row"><span>Фон панели RSI / CCI</span><input type="color" data-ckey="oscBg" /></label>
+              <label class="color-row"><span>Линия RSI (14)</span><input type="color" data-ckey="rsiColor" /></label>
+              <label class="color-row"><span>Пунктир RSI 70</span><input type="color" data-ckey="rsiLine70" /></label>
+              <label class="color-row"><span>Пунктир RSI 30</span><input type="color" data-ckey="rsiLine30" /></label>
+              <label class="color-row"><span>Бычья дивергенция RSI</span><input type="color" data-ckey="rsiDivBull" /></label>
+              <label class="color-row"><span>Медвежья дивергенция RSI</span><input type="color" data-ckey="rsiDivBear" /></label>
+              <label class="color-row"><span>Линия CCI (20)</span><input type="color" data-ckey="cciColor" /></label>
+              <label class="color-row"><span>Пунктир CCI +100</span><input type="color" data-ckey="cciLine100" /></label>
+              <label class="color-row"><span>Пунктир CCI -100</span><input type="color" data-ckey="cciLineM100" /></label>
+            </div>
+          </details>
+
+          <details class="ind-color-acc" data-ind-acc="overlays">
+            <summary>
+              <span class="ind-acc-title">Трендовые (Ribbon, EMA, BB, VWAP, ST)</span>
+              <button type="button" class="ind-acc-reset" data-reset-acc="overlays" title="Сбросить цвета трендовых">↺</button>
+            </summary>
+            <div class="ind-acc-body">
+              <label class="color-row"><span>Trend Ribbon — бычье облако</span><input type="color" data-ckey="ribbonBull" /></label>
+              <label class="color-row"><span>Trend Ribbon — медвежье облако</span><input type="color" data-ckey="ribbonBear" /></label>
+              <label class="color-row"><span>Линия EMA 20</span><input type="color" data-ckey="ema20Color" /></label>
+              <label class="color-row"><span>Линия EMA 50</span><input type="color" data-ckey="ema50Color" /></label>
+              <label class="color-row"><span>Линия EMA 200</span><input type="color" data-ckey="ema200Color" /></label>
+              <label class="color-row"><span>Bollinger Bands (верх / низ)</span><input type="color" data-ckey="bbOuterColor" /></label>
+              <label class="color-row"><span>Bollinger средняя (пунктир)</span><input type="color" data-ckey="bbMidColor" /></label>
+              <label class="color-row"><span>Линия VWAP (24ч)</span><input type="color" data-ckey="vwapColor" /></label>
+              <label class="color-row"><span>SuperTrend — рост</span><input type="color" data-ckey="stUpColor" /></label>
+              <label class="color-row"><span>SuperTrend — падение</span><input type="color" data-ckey="stDownColor" /></label>
+            </div>
+          </details>
+
+          <details class="ind-color-acc" data-ind-acc="macd">
+            <summary>
+              <span class="ind-acc-title">MACD (12, 26, 9)</span>
+              <button type="button" class="ind-acc-reset" data-reset-acc="macd" title="Сбросить цвета MACD">↺</button>
+            </summary>
+            <div class="ind-acc-body">
+              <label class="color-row"><span>Фон панели MACD</span><input type="color" data-ckey="macdBg" /></label>
+              <label class="color-row"><span>Линия MACD</span><input type="color" data-ckey="macdLineColor" /></label>
+              <label class="color-row"><span>Сигнальная линия</span><input type="color" data-ckey="macdSigColor" /></label>
+              <label class="color-row"><span>Гистограмма плюс</span><input type="color" data-ckey="macdHistUp" /></label>
+              <label class="color-row"><span>Гистограмма минус</span><input type="color" data-ckey="macdHistDown" /></label>
+            </div>
+          </details>
+
+          <details class="ind-color-acc" data-ind-acc="stoch">
+            <summary>
+              <span class="ind-acc-title">Stochastic RSI (14)</span>
+              <button type="button" class="ind-acc-reset" data-reset-acc="stoch" title="Сбросить цвета Stochastic RSI">↺</button>
+            </summary>
+            <div class="ind-acc-body">
+              <label class="color-row"><span>Фон панели Stoch RSI</span><input type="color" data-ckey="stochBg" /></label>
+              <label class="color-row"><span>Линия %K</span><input type="color" data-ckey="stochKColor" /></label>
+              <label class="color-row"><span>Линия %D</span><input type="color" data-ckey="stochDColor" /></label>
+              <label class="color-row"><span>Пунктир уровня 80</span><input type="color" data-ckey="stochLine80" /></label>
+              <label class="color-row"><span>Пунктир уровня 20</span><input type="color" data-ckey="stochLine20" /></label>
+            </div>
+          </details>
+
+          <details class="ind-color-acc" data-ind-acc="squeeze">
+            <summary>
+              <span class="ind-acc-title">Squeeze Momentum</span>
+              <button type="button" class="ind-acc-reset" data-reset-acc="squeeze" title="Сбросить цвета Squeeze">↺</button>
+            </summary>
+            <div class="ind-acc-body">
+              <label class="color-row"><span>Фон панели Squeeze</span><input type="color" data-ckey="squeezeBg" /></label>
+              <label class="color-row"><span>Импульс вверх</span><input type="color" data-ckey="sqzUpColor" /></label>
+              <label class="color-row"><span>Импульс вниз</span><input type="color" data-ckey="sqzDownColor" /></label>
+              <label class="color-row"><span>Точки сжатия (ON)</span><input type="color" data-ckey="sqzOnColor" /></label>
+              <label class="color-row"><span>Точки выхода (OFF)</span><input type="color" data-ckey="sqzOffColor" /></label>
+            </div>
+          </details>
+
+          <details class="ind-color-acc" data-ind-acc="layers">
+            <summary>
+              <span class="ind-acc-title">Слои графика (POC, S/R, MSB, Стакан)</span>
+              <button type="button" class="ind-acc-reset" data-reset-acc="layers" title="Сбросить цвета слоёв">↺</button>
+            </summary>
+            <div class="ind-acc-body">
+              <label class="color-row"><span>Уровень POC (пунктир и плашка)</span><input type="color" data-ckey="pocColor" /></label>
+              <label class="color-row"><span>Поддержка / Bids / MSB ↑</span><input type="color" data-ckey="bull" /></label>
+              <label class="color-row"><span>Сопротивление / Asks / MSB ↓</span><input type="color" data-ckey="bear" /></label>
+            </div>
+          </details>
         </div>
 
         <div class="theme-section">
@@ -786,6 +891,7 @@
               <span class="osc-pill cci" id="cci-val">CCI: —</span>
             </div>
             <div class="subchart-right-tools">
+              <button type="button" class="btn-pane-color" data-open-ind-color="osc" title="Настроить цвета RSI / CCI">🎨</button>
               <button type="button" class="btn-chart-alert" data-quick-alert="rsi" title="Добавить уведомление на RSI / CCI">+ 🔔</button>
               <div class="btn-group tiny" id="osc-mode-group">
                 <button class="btn-seg active" data-omode="both">Оба</button>
@@ -811,6 +917,7 @@
               <span class="osc-pill rinsig-winrate" id="rinsig-wr-pill" title="Процент сигналов, прошедших ≥ 1.2 ATR в сторону сигнала">Отработка: —</span>
             </div>
             <div class="subchart-right-tools">
+              <button type="button" class="btn-pane-color" data-open-ind-color="rinsignal" title="Настроить цвета RinSignal Pro">🎨</button>
               <button type="button" class="btn-chart-alert" data-quick-alert="rinsignal" title="Добавить пуш-уведомление на сигналы RinSignal Pro">🔔</button>
               <label class="rinsig-btc-toggle" title="Показать точки LONG / SHORT прямо на графике">
                 <input type="checkbox" id="rinsig-btc-arrows" checked />
@@ -835,6 +942,7 @@
               <span class="osc-pill rsi" id="macd-sig-val">Sig: —</span>
             </div>
             <div class="subchart-right-tools">
+              <button type="button" class="btn-pane-color" data-open-ind-color="macd" title="Настроить цвета MACD">🎨</button>
               <button type="button" class="btn-pane-close" data-close-pane="macd" title="Убрать MACD">✕</button>
             </div>
           </div>
@@ -853,6 +961,7 @@
               <span class="osc-pill rsi" id="stoch-d-val">%D: —</span>
             </div>
             <div class="subchart-right-tools">
+              <button type="button" class="btn-pane-color" data-open-ind-color="stoch" title="Настроить цвета Stochastic RSI">🎨</button>
               <button type="button" class="btn-pane-close" data-close-pane="stoch" title="Убрать Stochastic RSI">✕</button>
             </div>
           </div>
@@ -871,6 +980,7 @@
               <span class="osc-pill" id="squeeze-state-val">—</span>
             </div>
             <div class="subchart-right-tools">
+              <button type="button" class="btn-pane-color" data-open-ind-color="squeeze" title="Настроить цвета Squeeze Momentum">🎨</button>
               <button type="button" class="btn-pane-close" data-close-pane="squeeze" title="Убрать Squeeze Momentum">✕</button>
             </div>
           </div>
@@ -1191,6 +1301,6 @@
     <div id="pwa-toast" class="pwa-toast hidden"></div>
   </div>
 
-  <script src="/static/app.js?v=37"></script>
+  <script src="/static/app.js?v=38"></script>
 </body>
 </html>

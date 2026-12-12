@@ -268,12 +268,80 @@
     },
   };
 
+  const IND_COLOR_DEFAULTS = {
+    rinsigBg: "#0c111b",
+    rinsigLine: "#9333ea",
+    rinsigLine70: "#e11d48",
+    rinsigLine30: "#22c55e",
+    rinsigFillHigh: "#dc2626",
+    rinsigFillLow: "#22c55e",
+    rinsigLong: "#22c55e",
+    rinsigShort: "#ef4444",
+    rsiLine70: "#ef4444",
+    rsiLine30: "#10b981",
+    rsiDivBull: "#22c55e",
+    rsiDivBear: "#ef4444",
+    cciLine100: "#ef4444",
+    cciLineM100: "#10b981",
+    ribbonBull: "#22d3ee",
+    ribbonBear: "#ec4899",
+    ema20Color: "#38bdf8",
+    ema50Color: "#f59e0b",
+    ema200Color: "#a855f7",
+    bbOuterColor: "#0ea5e9",
+    bbMidColor: "#38bdf8",
+    vwapColor: "#ec4899",
+    stUpColor: "#10b981",
+    stDownColor: "#ef4444",
+    macdBg: "#0c111b",
+    macdLineColor: "#38bdf8",
+    macdSigColor: "#f97316",
+    macdHistUp: "#10b981",
+    macdHistDown: "#ef4444",
+    stochBg: "#0c111b",
+    stochKColor: "#38bdf8",
+    stochDColor: "#f97316",
+    stochLine80: "#ef4444",
+    stochLine20: "#10b981",
+    squeezeBg: "#0c111b",
+    sqzUpColor: "#22c55e",
+    sqzDownColor: "#ef4444",
+    sqzOnColor: "#ef4444",
+    sqzOffColor: "#22c55e",
+    pocColor: "#f59e0b",
+  };
+
+  const IND_ACC_KEYS = {
+    rinsignal: ["rinsigBg", "rinsigLine", "rinsigLine70", "rinsigLine30", "rinsigFillHigh", "rinsigFillLow", "rinsigLong", "rinsigShort"],
+    osc: ["oscBg", "rsiColor", "rsiLine70", "rsiLine30", "rsiDivBull", "rsiDivBear", "cciColor", "cciLine100", "cciLineM100"],
+    overlays: ["ribbonBull", "ribbonBear", "ema20Color", "ema50Color", "ema200Color", "bbOuterColor", "bbMidColor", "vwapColor", "stUpColor", "stDownColor"],
+    macd: ["macdBg", "macdLineColor", "macdSigColor", "macdHistUp", "macdHistDown"],
+    stoch: ["stochBg", "stochKColor", "stochDColor", "stochLine80", "stochLine20"],
+    squeeze: ["squeezeBg", "sqzUpColor", "sqzDownColor", "sqzOnColor", "sqzOffColor"],
+    layers: ["pocColor", "bull", "bear"],
+  };
+
+  const IND_RECOMPUTE_KEYS = new Set([
+    "ribbonBull", "ribbonBear", "stUpColor", "stDownColor",
+    "macdHistUp", "macdHistDown", "sqzUpColor", "sqzDownColor", "sqzOnColor", "sqzOffColor",
+  ]);
+
   function loadTheme() {
     try {
       const saved = JSON.parse(localStorage.getItem(THEME_STORAGE_KEY) || "{}");
-      return { ...THEME_PRESETS.dark, ...(saved && typeof saved === "object" ? saved : {}) };
+      const s = saved && typeof saved === "object" ? saved : {};
+      const baseOscBg = s.oscBg || THEME_PRESETS.dark.oscBg;
+      return {
+        ...IND_COLOR_DEFAULTS,
+        ...THEME_PRESETS.dark,
+        rinsigBg: baseOscBg,
+        macdBg: baseOscBg,
+        stochBg: baseOscBg,
+        squeezeBg: baseOscBg,
+        ...s,
+      };
     } catch (_) {
-      return { ...THEME_PRESETS.dark };
+      return { ...IND_COLOR_DEFAULTS, ...THEME_PRESETS.dark };
     }
   }
 
@@ -428,7 +496,7 @@
     priceLineVisible: false,
     lastValueVisible: true,
   });
-  rsiSeries.createPriceLine({
+  const rsiPriceLine70 = rsiSeries.createPriceLine({
     price: 70,
     color: "rgba(239, 68, 68, 0.45)",
     lineWidth: 1,
@@ -436,7 +504,7 @@
     axisLabelVisible: true,
     title: "70",
   });
-  rsiSeries.createPriceLine({
+  const rsiPriceLine30 = rsiSeries.createPriceLine({
     price: 30,
     color: "rgba(16, 185, 129, 0.45)",
     lineWidth: 1,
@@ -452,7 +520,7 @@
     priceLineVisible: false,
     lastValueVisible: true,
   });
-  cciSeries.createPriceLine({
+  const cciPriceLine100 = cciSeries.createPriceLine({
     price: 100,
     color: "rgba(239, 68, 68, 0.35)",
     lineWidth: 1,
@@ -460,7 +528,7 @@
     axisLabelVisible: false,
     title: "",
   });
-  cciSeries.createPriceLine({
+  const cciPriceLineM100 = cciSeries.createPriceLine({
     price: -100,
     color: "rgba(16, 185, 129, 0.35)",
     lineWidth: 1,
@@ -501,7 +569,7 @@
       priceRange: { minValue: 5, maxValue: 95 },
     }),
   });
-  rinsigSeries.createPriceLine({
+  const rinsigPriceLine70 = rinsigSeries.createPriceLine({
     price: 70,
     color: "#e11d48",
     lineWidth: 1.2,
@@ -509,7 +577,7 @@
     axisLabelVisible: false,
     title: "",
   });
-  rinsigSeries.createPriceLine({
+  const rinsigPriceLine30 = rinsigSeries.createPriceLine({
     price: 30,
     color: "#22c55e",
     lineWidth: 1.2,
@@ -528,8 +596,8 @@
   const stochChart = createIndicatorSubChart($("stoch-chart"));
   const stochKSeries = stochChart.addLineSeries({ color: "#38bdf8", lineWidth: 1.7, priceLineVisible: false, lastValueVisible: true });
   const stochDSeries = stochChart.addLineSeries({ color: "#f97316", lineWidth: 1.4, priceLineVisible: false, lastValueVisible: false });
-  stochKSeries.createPriceLine({ price: 80, color: "rgba(239, 68, 68, 0.45)", lineWidth: 1, lineStyle: 2, axisLabelVisible: false, title: "" });
-  stochKSeries.createPriceLine({ price: 20, color: "rgba(16, 185, 129, 0.45)", lineWidth: 1, lineStyle: 2, axisLabelVisible: false, title: "" });
+  const stochPriceLine80 = stochKSeries.createPriceLine({ price: 80, color: "rgba(239, 68, 68, 0.45)", lineWidth: 1, lineStyle: 2, axisLabelVisible: false, title: "" });
+  const stochPriceLine20 = stochKSeries.createPriceLine({ price: 20, color: "rgba(16, 185, 129, 0.45)", lineWidth: 1, lineStyle: 2, axisLabelVisible: false, title: "" });
 
   const squeezeWrap = $("squeeze-wrap");
   const squeezeChart = createIndicatorSubChart($("squeeze-chart"));
@@ -1365,7 +1433,9 @@
         overlayCtx.lineTo(x2, y2S);
         overlayCtx.lineTo(x1, y1S);
         overlayCtx.closePath();
-        overlayCtx.fillStyle = b.bull ? "rgba(34, 211, 238, 0.22)" : "rgba(236, 72, 153, 0.24)";
+        overlayCtx.fillStyle = b.bull
+          ? hexToRgba(theme.ribbonBull || "#22d3ee", 0.22)
+          : hexToRgba(theme.ribbonBear || "#ec4899", 0.24);
         overlayCtx.fill();
       }
     }
@@ -1424,7 +1494,7 @@
       if (yPoc !== null && yPoc >= 8 && yPoc <= plotH - 8) {
         pocLineY = yPoc;
         overlayCtx.save();
-        overlayCtx.strokeStyle = "rgba(245, 158, 11, 0.72)";
+        overlayCtx.strokeStyle = hexToRgba(theme.pocColor || "#f59e0b", 0.78);
         overlayCtx.lineWidth = 1.3;
         overlayCtx.setLineDash([6, 4]);
         overlayCtx.beginPath();
@@ -1609,9 +1679,10 @@
       const px = 6;
       const collidesZone = zoneMidYs.some((zy) => Math.abs(zy - pocLineY) < 16);
       const pillY = collidesZone ? Math.max(10, pocLineY - (phPoc + 2)) : pocLineY;
-      overlayCtx.fillStyle = "rgba(245, 158, 11, 0.94)";
+      const pocCol = theme.pocColor || "#f59e0b";
+      overlayCtx.fillStyle = hexToRgba(pocCol, 0.94);
       overlayCtx.fillRect(px, pillY - phPoc / 2, tw + 10, phPoc);
-      overlayCtx.fillStyle = "#0b0f17";
+      overlayCtx.fillStyle = isLightHex(pocCol) ? "#0b0f17" : "#ffffff";
       overlayCtx.textAlign = "left";
       overlayCtx.textBaseline = "middle";
       overlayCtx.fillText(pocTxt, px + 5, pillY);
@@ -1663,7 +1734,7 @@
         const sy = candleSeries.priceToCoordinate(isLong ? sig.low : sig.high);
         if (sy === null || sy < -20 || sy > plotH + 20) continue;
 
-        const col = isLong ? "#22c55e" : "#ef4444";
+        const col = isLong ? (theme.rinsigLong || "#22c55e") : (theme.rinsigShort || "#ef4444");
         const lbl = isLong
           ? (sig.isDiv ? "▲ LONG★" : "▲ LONG")
           : (sig.isDiv ? "▼ SHORT★" : "▼ SHORT");
@@ -1673,7 +1744,7 @@
         const by = isLong ? Math.min(plotH - bh - 2, sy + 6) : Math.max(2, sy - bh - 6);
         const bx = Math.max(2, Math.min(plotW - bw - 2, sx - bw / 2));
 
-        overlayCtx.fillStyle = isLong ? "rgba(6, 78, 59, 0.92)" : "rgba(127, 29, 29, 0.92)";
+        overlayCtx.fillStyle = hexToRgba(shiftHex(col, -75), 0.92);
         overlayCtx.fillRect(bx, by, bw, bh);
         overlayCtx.strokeStyle = col;
         overlayCtx.lineWidth = 1;
@@ -2314,7 +2385,7 @@
         if (x2 < meta.leftX - 30 || x1 > meta.rightX + 30) continue;
 
         const isBull = dv.kind === "bull" || dv.kind === "hbull";
-        const col = isBull ? "#22c55e" : "#ef4444";
+        const col = isBull ? (theme.rsiDivBull || "#22c55e") : (theme.rsiDivBear || "#ef4444");
         oscOverlayCtx.save();
         oscOverlayCtx.strokeStyle = hexToRgba(col, dv.hidden ? 0.55 : 0.85);
         oscOverlayCtx.lineWidth = dv.hidden ? 1.2 : 1.7;
@@ -2394,7 +2465,7 @@
     rinsigOverlayCtx.rect(0, 0, plotW, plotH);
     rinsigOverlayCtx.clip();
 
-    // 1. Crimson/Red shaded fill strictly ABOVE 70 (overbought)
+    // 1. Overbought shaded fill strictly ABOVE 70
     rinsigOverlayCtx.save();
     rinsigOverlayCtx.beginPath();
     rinsigOverlayCtx.rect(0, 0, plotW, Math.max(0, y70));
@@ -2404,11 +2475,11 @@
     for (const p of visPts) rinsigOverlayCtx.lineTo(p.x, p.y);
     rinsigOverlayCtx.lineTo(visPts[visPts.length - 1].x, y70);
     rinsigOverlayCtx.closePath();
-    rinsigOverlayCtx.fillStyle = "rgba(220, 38, 38, 0.36)";
+    rinsigOverlayCtx.fillStyle = hexToRgba(theme.rinsigFillHigh || "#dc2626", 0.36);
     rinsigOverlayCtx.fill();
     rinsigOverlayCtx.restore();
 
-    // 2. Emerald/Green shaded fill strictly BELOW 30 (oversold)
+    // 2. Oversold shaded fill strictly BELOW 30
     rinsigOverlayCtx.save();
     rinsigOverlayCtx.beginPath();
     rinsigOverlayCtx.rect(0, Math.max(0, y30), plotW, Math.max(0, plotH - y30));
@@ -2418,11 +2489,14 @@
     for (const p of visPts) rinsigOverlayCtx.lineTo(p.x, p.y);
     rinsigOverlayCtx.lineTo(visPts[visPts.length - 1].x, y30);
     rinsigOverlayCtx.closePath();
-    rinsigOverlayCtx.fillStyle = "rgba(34, 197, 94, 0.34)";
+    rinsigOverlayCtx.fillStyle = hexToRgba(theme.rinsigFillLow || "#22c55e", 0.34);
     rinsigOverlayCtx.fill();
     rinsigOverlayCtx.restore();
 
-    // 3a. Draw soft / partial divergence & zone reversal dots (smaller, subtler circles underneath strong signals)
+    const rsLongCol = theme.rinsigLong || "#22c55e";
+    const rsShortCol = theme.rinsigShort || "#ef4444";
+
+    // 3a. Draw soft / partial divergence dots (smaller, subtler circles underneath strong signals)
     const softList = data.softSignals || [];
     for (const s of softList) {
       const sx = timeToX(s.sIdx);
@@ -2430,7 +2504,7 @@
       const sy = rinsigSeries.priceToCoordinate(s.oscVal);
       if (sy === null || !Number.isFinite(sy)) continue;
       const isLong = s.side === "long";
-      const col = isLong ? "#22c55e" : "#ef4444";
+      const col = isLong ? rsLongCol : rsShortCol;
 
       // Subtle thin dotted line for soft/partial divergences
       if (s.isDiv && s.divPrevIdx !== null) {
@@ -2438,8 +2512,8 @@
         const py = rinsigSeries.priceToCoordinate(s.divPrevVal);
         if (px !== null && py !== null) {
           rinsigOverlayCtx.save();
-          rinsigOverlayCtx.strokeStyle = hexToRgba(col, 0.36);
-          rinsigOverlayCtx.lineWidth = 1.0;
+          rinsigOverlayCtx.strokeStyle = hexToRgba(col, 0.42);
+          rinsigOverlayCtx.lineWidth = 1.05;
           rinsigOverlayCtx.setLineDash([2, 3]);
           rinsigOverlayCtx.beginPath();
           rinsigOverlayCtx.moveTo(px, py);
@@ -2451,28 +2525,28 @@
 
       // Subtle small halo
       rinsigOverlayCtx.beginPath();
-      rinsigOverlayCtx.arc(sx, sy, 4.6, 0, Math.PI * 2);
-      rinsigOverlayCtx.fillStyle = hexToRgba(col, 0.16);
+      rinsigOverlayCtx.arc(sx, sy, 4.8, 0, Math.PI * 2);
+      rinsigOverlayCtx.fillStyle = hexToRgba(col, 0.17);
       rinsigOverlayCtx.fill();
 
-      // Smaller, less expressive core dot (soft divergence / zone turn)
+      // Smaller, less expressive core dot (soft divergence)
       rinsigOverlayCtx.beginPath();
-      rinsigOverlayCtx.arc(sx, sy, 2.5, 0, Math.PI * 2);
-      rinsigOverlayCtx.fillStyle = hexToRgba(col, 0.78);
+      rinsigOverlayCtx.arc(sx, sy, 2.6, 0, Math.PI * 2);
+      rinsigOverlayCtx.fillStyle = hexToRgba(col, 0.82);
       rinsigOverlayCtx.fill();
       rinsigOverlayCtx.lineWidth = 0.85;
       rinsigOverlayCtx.strokeStyle = "rgba(255, 255, 255, 0.72)";
       rinsigOverlayCtx.stroke();
     }
 
-    // 3b. Draw filtered high-probability LONG (large bright green dot) & SHORT (large bright red dot) signals + divergence lines
+    // 3b. Draw filtered high-probability LONG (large bright dot) & SHORT (large bright dot) signals + divergence lines
     for (const sig of data.signals) {
       const sx = timeToX(sig.sIdx);
       if (sx === null || sx < -15 || sx > plotW + 15) continue;
       const sy = rinsigSeries.priceToCoordinate(sig.oscVal);
       if (sy === null || !Number.isFinite(sy)) continue;
       const isLong = sig.side === "long";
-      const col = isLong ? "#22c55e" : "#ef4444";
+      const col = isLong ? rsLongCol : rsShortCol;
 
       // Connecting divergence line if confirmed dual RSI+MACD divergence
       if (sig.isDiv && sig.divPrevIdx !== null) {
@@ -4818,10 +4892,10 @@
   });
 
   // ------------------------------------------------------------------
-  // Live Theme & Color Application Engine (applies to ALL charts & UI)
+  // Live Theme & Color Application Engine (applies to ALL charts, indicators & UI)
   // ------------------------------------------------------------------
-  function applyTheme(t, persist = true) {
-    theme = { ...THEME_PRESETS.dark, ...t };
+  function applyTheme(t, persist = true, changedKey = null) {
+    theme = { ...IND_COLOR_DEFAULTS, ...THEME_PRESETS.dark, ...t };
     const root = document.documentElement;
     const panelIsLight = isLightHex(theme.panelBg);
     root.classList.toggle("theme-light", panelIsLight);
@@ -4845,7 +4919,7 @@
     root.style.setProperty("--liq-bg", theme.liqBg || theme.oiBg);
     root.style.setProperty("--fr-bg", theme.frBg || theme.oiBg);
 
-    // 1. Main BTC chart
+    // 1. Main BTC chart & overlay indicator lines
     chart.applyOptions({
       layout: {
         background: { type: "solid", color: theme.btcBg },
@@ -4866,6 +4940,15 @@
       wickUpColor: theme.candleUp,
       wickDownColor: theme.candleDown,
     });
+    ema20Series.applyOptions({ color: theme.ema20Color });
+    ema50Series.applyOptions({ color: theme.ema50Color });
+    ema200Series.applyOptions({ color: theme.ema200Color });
+    bbUpperSeries.applyOptions({ color: hexToRgba(theme.bbOuterColor, 0.78) });
+    bbLowerSeries.applyOptions({ color: hexToRgba(theme.bbOuterColor, 0.78) });
+    bbMidSeries.applyOptions({ color: hexToRgba(theme.bbMidColor, 0.65) });
+    vwapSeries.applyOptions({ color: theme.vwapColor });
+    supertrendSeries.applyOptions({ color: theme.stUpColor });
+
     if (state.candles.length) {
       withRangeSyncPaused(() => {
         volumeSeries.setData(
@@ -4878,10 +4961,10 @@
       });
     }
 
-    // 2. RSI / CCI chart + Dynamic Indicator Sub-Panes (MACD, Stoch RSI, Squeeze)
-    const subChartThemeOpts = {
+    // 2. Individual Sub-Pane Backgrounds + All Indicator Lines & Dashed Price Lines
+    const mkSubOpts = (bgColor) => ({
       layout: {
-        background: { type: "solid", color: theme.oscBg },
+        background: { type: "solid", color: bgColor },
         textColor: theme.axisText,
       },
       grid: {
@@ -4891,14 +4974,46 @@
       leftPriceScale: { borderColor: theme.border },
       rightPriceScale: { borderColor: theme.border },
       timeScale: { borderColor: theme.border },
-    };
-    oscChart.applyOptions(subChartThemeOpts);
-    rinsigChart.applyOptions(subChartThemeOpts);
-    macdChart.applyOptions(subChartThemeOpts);
-    stochChart.applyOptions(subChartThemeOpts);
-    squeezeChart.applyOptions(subChartThemeOpts);
+    });
+
+    const oscBgCol = theme.oscBg;
+    const rinsigBgCol = theme.rinsigBg || oscBgCol;
+    const macdBgCol = theme.macdBg || oscBgCol;
+    const stochBgCol = theme.stochBg || oscBgCol;
+    const squeezeBgCol = theme.squeezeBg || oscBgCol;
+
+    oscChart.applyOptions(mkSubOpts(oscBgCol));
+    rinsigChart.applyOptions(mkSubOpts(rinsigBgCol));
+    macdChart.applyOptions(mkSubOpts(macdBgCol));
+    stochChart.applyOptions(mkSubOpts(stochBgCol));
+    squeezeChart.applyOptions(mkSubOpts(squeezeBgCol));
+
+    if (oscWrap) oscWrap.style.background = oscBgCol;
+    if (rinsigWrap) rinsigWrap.style.background = rinsigBgCol;
+    if (macdWrap) macdWrap.style.background = macdBgCol;
+    if (stochWrap) stochWrap.style.background = stochBgCol;
+    if (squeezeWrap) squeezeWrap.style.background = squeezeBgCol;
+
     rsiSeries.applyOptions({ color: theme.rsiColor });
+    rsiPriceLine70.applyOptions({ color: hexToRgba(theme.rsiLine70, 0.65) });
+    rsiPriceLine30.applyOptions({ color: hexToRgba(theme.rsiLine30, 0.65) });
     cciSeries.applyOptions({ color: theme.cciColor });
+    cciPriceLine100.applyOptions({ color: hexToRgba(theme.cciLine100, 0.55) });
+    cciPriceLineM100.applyOptions({ color: hexToRgba(theme.cciLineM100, 0.55) });
+
+    rinsigSeries.applyOptions({ color: theme.rinsigLine });
+    rinsigPriceLine70.applyOptions({ color: theme.rinsigLine70 });
+    rinsigPriceLine30.applyOptions({ color: theme.rinsigLine30 });
+
+    macdLineSeries.applyOptions({ color: theme.macdLineColor });
+    macdSigSeries.applyOptions({ color: theme.macdSigColor });
+
+    stochKSeries.applyOptions({ color: theme.stochKColor });
+    stochDSeries.applyOptions({ color: theme.stochDColor });
+    stochPriceLine80.applyOptions({ color: hexToRgba(theme.stochLine80, 0.6) });
+    stochPriceLine20.applyOptions({ color: hexToRgba(theme.stochLine20, 0.6) });
+
+    squeezeZeroSeries.applyOptions({ color: theme.sqzOffColor });
 
     // 3. Open Interest (OI) chart
     oiChart.applyOptions({
@@ -4958,10 +5073,14 @@
       } catch (_) {}
     }
 
+    if ((changedKey === "__all__" || (changedKey && IND_RECOMPUTE_KEYS.has(changedKey))) && state.candles.length >= 15) {
+      recomputeAllIndicators(false);
+    }
+
     scheduleOverlayDraw();
   }
 
-  function openThemeDrawer(open) {
+  function openThemeDrawer(open, focusAcc = null) {
     if (open) {
       openAlertsDrawer(false);
       openIndicatorsDrawer(false);
@@ -4970,6 +5089,17 @@
     }
     $("theme-backdrop")?.classList.toggle("is-open", open);
     $("theme-drawer")?.classList.toggle("is-open", open);
+    if (open && focusAcc) {
+      document.querySelectorAll("#theme-drawer .ind-color-acc").forEach((det) => {
+        det.open = det.dataset.indAcc === focusAcc;
+      });
+      const targetDet = document.querySelector(`#theme-drawer .ind-color-acc[data-ind-acc="${focusAcc}"]`);
+      if (targetDet) {
+        requestAnimationFrame(() => {
+          targetDet.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        });
+      }
+    }
   }
 
   $("btn-theme-open").addEventListener("click", () => openThemeDrawer(true));
@@ -4977,22 +5107,64 @@
   $("btn-theme-done").addEventListener("click", () => openThemeDrawer(false));
   $("theme-backdrop").addEventListener("click", () => openThemeDrawer(false));
 
+  document.querySelectorAll("[data-open-ind-color]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      openThemeDrawer(true, btn.dataset.openIndColor);
+    });
+  });
+
   $("theme-presets").addEventListener("click", (e) => {
     const btn = e.target.closest("button[data-preset]");
     if (!btn) return;
     const p = THEME_PRESETS[btn.dataset.preset];
-    if (p) applyTheme(p, true);
+    if (p) {
+      applyTheme({
+        ...theme,
+        ...p,
+        rinsigBg: p.oscBg,
+        macdBg: p.oscBg,
+        stochBg: p.oscBg,
+        squeezeBg: p.oscBg,
+      }, true, "__all__");
+    }
+  });
+
+  $("theme-drawer").addEventListener("click", (e) => {
+    const rst = e.target.closest("button[data-reset-acc]");
+    if (!rst) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const accId = rst.dataset.resetAcc;
+    const keys = IND_ACC_KEYS[accId];
+    if (!keys) return;
+    const isLight = isLightHex(theme.panelBg);
+    const basePreset = isLight ? THEME_PRESETS.light : THEME_PRESETS.dark;
+    const patch = {};
+    for (const k of keys) {
+      if (k === "oscBg") {
+        patch[k] = theme.btcBg || basePreset.oscBg;
+      } else if (k === "rinsigBg" || k === "macdBg" || k === "stochBg" || k === "squeezeBg") {
+        patch[k] = theme.oscBg || theme.btcBg || basePreset.oscBg;
+      } else if (k in basePreset) {
+        patch[k] = basePreset[k];
+      } else if (k in IND_COLOR_DEFAULTS) {
+        patch[k] = IND_COLOR_DEFAULTS[k];
+      }
+    }
+    applyTheme({ ...theme, ...patch }, true, "__all__");
   });
 
   $("theme-drawer").addEventListener("input", (e) => {
     const inp = e.target.closest('input[type="color"][data-ckey]');
     if (!inp) return;
-    theme[inp.dataset.ckey] = inp.value;
-    applyTheme(theme, true);
+    const ckey = inp.dataset.ckey;
+    theme[ckey] = inp.value;
+    applyTheme(theme, true, ckey);
   });
 
   $("btn-theme-reset").addEventListener("click", () => {
-    applyTheme(THEME_PRESETS.dark, true);
+    applyTheme({ ...IND_COLOR_DEFAULTS, ...THEME_PRESETS.dark }, true, "__all__");
   });
 
   // ------------------------------------------------------------------
@@ -5979,7 +6151,7 @@
       out.push({
         time: candles[i].time,
         value: Number(val.toFixed(2)),
-        color: dir === 1 ? "#10b981" : "#ef4444",
+        color: dir === 1 ? (theme.stUpColor || "#10b981") : (theme.stDownColor || "#ef4444"),
       });
     }
     return out;
@@ -6002,8 +6174,8 @@
         const h = m - sig;
         const t = candles[i].time;
         const hCol = h >= 0
-          ? (h >= prevH ? "rgba(16, 185, 129, 0.85)" : "rgba(16, 185, 129, 0.42)")
-          : (h <= prevH ? "rgba(239, 68, 68, 0.85)" : "rgba(239, 68, 68, 0.42)");
+          ? hexToRgba(theme.macdHistUp || "#10b981", h >= prevH ? 0.85 : 0.42)
+          : hexToRgba(theme.macdHistDown || "#ef4444", h <= prevH ? 0.85 : 0.42);
         prevH = h;
         macd.push({ time: t, value: Number(m.toFixed(2)) });
         signal.push({ time: t, value: Number(sig.toFixed(2)) });
@@ -6072,13 +6244,15 @@
       // Momentum delta from Donchian/SMA midline (LazyBear-style smooth oscillation)
       const midLine = ((hiMax + loMin) * 0.5 + sma) * 0.5;
       const mom = candles[i].close - midLine;
+      const sqUp = theme.sqzUpColor || "#22c55e";
+      const sqDn = theme.sqzDownColor || "#ef4444";
       const col = mom >= 0
-        ? (mom >= prevMom ? "#22c55e" : "#15803d")
-        : (mom <= prevMom ? "#ef4444" : "#991b1b");
+        ? (mom >= prevMom ? sqUp : shiftHex(sqUp, -38))
+        : (mom <= prevMom ? sqDn : shiftHex(sqDn, -38));
       prevMom = mom;
       const t = candles[i].time;
       hist.push({ time: t, value: Number(mom.toFixed(1)), color: col });
-      dots.push({ time: t, value: 0, color: sqzOn ? "#ef4444" : "#22c55e" });
+      dots.push({ time: t, value: 0, color: sqzOn ? (theme.sqzOnColor || "#ef4444") : (theme.sqzOffColor || "#22c55e") });
     }
     return { hist, dots, lastSqueeze };
   }
@@ -6152,7 +6326,9 @@
           bands[b].push({
             time: t,
             value: v,
-            color: bull ? `rgba(34, 211, 238, ${alpha})` : `rgba(236, 72, 153, ${alpha})`,
+            color: bull
+              ? hexToRgba(theme.ribbonBull || "#22d3ee", alpha)
+              : hexToRgba(theme.ribbonBear || "#ec4899", alpha),
           });
         }
       }
@@ -6361,47 +6537,46 @@
       }
     }
 
-    // 6b. Soft / Partial Divergences & Overbought/Oversold Zone Turns (smaller, subtler dots on oscillator)
+    // 6b. Precision Soft / Partial Divergences (ONLY genuine zone divergences, NO plain 30/70 touch spam!)
     const softSignals = [];
     const softLows = [];
     const softHighs = [];
-    for (let i = startOffset + 3; i < n - 1; i++) {
-      const rightBound = Math.min(n - 1, i + 2);
+    for (let i = startOffset + 4; i < n - 2; i++) {
       let isL = true, isH = true;
-      for (let j = i - 3; j <= rightBound; j++) {
+      for (let j = i - 4; j <= i + 2; j++) {
         if (j === i) continue;
         if (osc[j] <= osc[i]) isL = false;
         if (osc[j] >= osc[i]) isH = false;
       }
       if (isL) {
         let pLow = candles[i].low;
+        let mLow = macdH[i];
         for (let k = Math.max(0, i - 2); k <= Math.min(n - 1, i + 2); k++) {
           if (candles[k].low < pLow) pLow = candles[k].low;
+          if (macdH[k] < mLow) mLow = macdH[k];
         }
-        softLows.push({ i, v: osc[i], price: pLow });
+        softLows.push({ i, v: osc[i], price: pLow, macd: mLow });
       }
       if (isH) {
         let pHigh = candles[i].high;
+        let mHigh = macdH[i];
         for (let k = Math.max(0, i - 2); k <= Math.min(n - 1, i + 2); k++) {
           if (candles[k].high > pHigh) pHigh = candles[k].high;
+          if (macdH[k] > mHigh) mHigh = macdH[k];
         }
-        softHighs.push({ i, v: osc[i], price: pHigh });
+        softHighs.push({ i, v: osc[i], price: pHigh, macd: mHigh });
       }
     }
 
     const hasNearbyStrong = (side, idx) =>
-      signals.some((sg) => sg.side === side && Math.abs(sg.barIdx - idx) <= 5);
+      signals.some((sg) => sg.side === side && Math.abs(sg.barIdx - idx) <= 8);
 
     const pushSoft = (cand) => {
       if (hasNearbyStrong(cand.side, cand.barIdx)) return;
       for (let k = softSignals.length - 1; k >= 0; k--) {
         const prev = softSignals[k];
         if (prev.side !== cand.side) continue;
-        if (cand.barIdx - prev.barIdx < 7) {
-          // Prefer a real soft divergence over a plain zone reversal within the cooldown window
-          if (cand.isDiv && !prev.isDiv) softSignals[k] = cand;
-          return;
-        }
+        if (cand.barIdx - prev.barIdx < 14) return;
         break;
       }
       softSignals.push(cand);
@@ -6409,24 +6584,23 @@
 
     for (let p = 0; p < softLows.length; p++) {
       const cur = softLows[p];
-      if (cur.i < 42) continue;
+      if (cur.i < 48 || cur.v > 35) continue;
       let divPrev = null;
-      if (cur.v <= 36) {
-        for (let q = p - 1; q >= 0; q--) {
-          const pv = softLows[q];
-          const gap = cur.i - pv.i;
-          if (gap < 6) continue;
-          if (gap > 95) break;
-          if (pv.v > 38) continue;
-          const regDiv = cur.price <= pv.price * 1.006 && cur.v > pv.v + 0.6;
-          const nearDiv = cur.price < pv.price * 0.992 && cur.v >= pv.v - 1.2 && cur.v <= 33;
-          if (regDiv || nearDiv) {
-            divPrev = pv;
-            break;
-          }
+      for (let q = p - 1; q >= 0; q--) {
+        const pv = softLows[q];
+        const gap = cur.i - pv.i;
+        if (gap < 10) continue;
+        if (gap > 80) break;
+        if (pv.v > 37) continue;
+        const priceDiv = cur.price <= pv.price * 1.003;
+        const oscHigher = cur.v >= pv.v + 1.5;
+        const macdOk = pv.macd >= 0 ? cur.macd >= pv.macd * 0.85 : cur.macd >= pv.macd * 1.15;
+        if (priceDiv && oscHigher && macdOk) {
+          divPrev = pv;
+          break;
         }
       }
-      if (divPrev || cur.v <= 30) {
+      if (divPrev) {
         const c = candles[cur.i];
         pushSoft({
           side: "long",
@@ -6435,33 +6609,32 @@
           time: c.time,
           oscVal: cur.v,
           price: c.close,
-          isDiv: Boolean(divPrev),
-          divPrevIdx: divPrev ? divPrev.i : null,
-          divPrevVal: divPrev ? divPrev.v : null,
+          isDiv: true,
+          divPrevIdx: divPrev.i,
+          divPrevVal: divPrev.v,
         });
       }
     }
 
     for (let p = 0; p < softHighs.length; p++) {
       const cur = softHighs[p];
-      if (cur.i < 42) continue;
+      if (cur.i < 48 || cur.v < 65) continue;
       let divPrev = null;
-      if (cur.v >= 64) {
-        for (let q = p - 1; q >= 0; q--) {
-          const pv = softHighs[q];
-          const gap = cur.i - pv.i;
-          if (gap < 6) continue;
-          if (gap > 95) break;
-          if (pv.v < 62) continue;
-          const regDiv = cur.price >= pv.price * 0.994 && cur.v < pv.v - 0.6;
-          const nearDiv = cur.price > pv.price * 1.008 && cur.v <= pv.v + 1.2 && cur.v >= 67;
-          if (regDiv || nearDiv) {
-            divPrev = pv;
-            break;
-          }
+      for (let q = p - 1; q >= 0; q--) {
+        const pv = softHighs[q];
+        const gap = cur.i - pv.i;
+        if (gap < 10) continue;
+        if (gap > 80) break;
+        if (pv.v < 63) continue;
+        const priceDiv = cur.price >= pv.price * 0.997;
+        const oscLower = cur.v <= pv.v - 1.5;
+        const macdOk = pv.macd <= 0 ? cur.macd <= pv.macd * 0.85 : cur.macd <= pv.macd * 1.15;
+        if (priceDiv && oscLower && macdOk) {
+          divPrev = pv;
+          break;
         }
       }
-      if (divPrev || cur.v >= 70) {
+      if (divPrev) {
         const c = candles[cur.i];
         pushSoft({
           side: "short",
@@ -6470,9 +6643,9 @@
           time: c.time,
           oscVal: cur.v,
           price: c.close,
-          isDiv: Boolean(divPrev),
-          divPrevIdx: divPrev ? divPrev.i : null,
-          divPrevVal: divPrev ? divPrev.v : null,
+          isDiv: true,
+          divPrevIdx: divPrev.i,
+          divPrevVal: divPrev.v,
         });
       }
     }
