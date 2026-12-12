@@ -51,6 +51,7 @@ from aiohttp import WSMsgType, web
 
 from analyzer import MarketAnalyzer
 from mexc_client import FUNDING_TF_CONFIG, HM_RANGE_CONFIG, MexcFeedManager, TF_SECONDS
+from push_alerts import AlertManager
 
 logging.basicConfig(
     level=logging.INFO,
@@ -66,10 +67,12 @@ class RadarServer:
     def __init__(self) -> None:
         self.analyzer = MarketAnalyzer()
         self.feed = MexcFeedManager(self.analyzer, on_event=self._on_notable_event)
-        # ws -> {"tf": "1h", "market": "futures"}
+        self.alerts = AlertManager(BASE_DIR / "data")
+        # ws -> {"tf": "1h", "market": "futures", "hm_range": "7d", "client_id": ""}
         self.clients: dict[web.WebSocketResponse, dict[str, str]] = {}
         self._broadcast_task: asyncio.Task | None = None
         self._prune_task: asyncio.Task | None = None
+        self._alert_task: asyncio.Task | None = None
         self._started_at: float = time.time()
 
         # Structure & heatmap caches: (market, tf) -> {"ts": float, "kver": int, "data": dict}
@@ -350,6 +353,62 @@ class RadarServer:
             await asyncio.sleep(30.0)
             self.analyzer.prune_old_trades(1200.0)
 
+    async def _alerts_loop(self) -> None:
+        """Evaluates all user alerts every 0.5s (even when zero browser tabs are open!) and sends Web Push."""
+        while True:
+            try:
+                if self.alerts.has_active_alerts():
+                    fut_p = float(self.feed.fut_ticker.get("price") or 0.0)
+                    spot_p = float(self.feed.spot_ticker.get("price") or 0.0)
+                    fr_pct = float(self.feed.fut_ticker.get("funding_rate") or 0.0) * 100.0
+                    metrics: dict[str, float] = {
+                        "futures": fut_p,
+                        "spot": spot_p,
+                        "funding": fr_pct,
+                    }
+                    # Fetch live OI only if any client has an active OI alert
+                    has_oi_alert = any(
+                        al.get("active") and al.get("chart") == "oi"
+                        for entry in self.alerts.clients.values()
+                        for al in entry.get("alerts", [])
+                    )
+                    if has_oi_alert:
+                        oi_series = await self.feed.ensure_oi_history("1h")
+                        if oi_series:
+                            metrics["oi"] = float(oi_series[-1].get("oi") or 0.0)
+
+                    # Compute RSI/CCI only for timeframes that have active oscillator alerts
+                    osc_metrics: dict[str, dict[str, float]] = {}
+                    for tf in self.alerts.get_active_osc_timeframes():
+                        if tf not in TF_SECONDS:
+                            continue
+                        candles = await self.feed.ensure_klines("futures", tf)
+                        if candles:
+                            osc = self.analyzer.compute_oscillators(candles)
+                            entry_osc: dict[str, float] = {}
+                            if osc.get("rsi"):
+                                entry_osc["rsi"] = float(osc["rsi"][-1]["value"])
+                            if osc.get("cci"):
+                                entry_osc["cci"] = float(osc["cci"][-1]["value"])
+                            if entry_osc:
+                                osc_metrics[tf] = entry_osc
+
+                    triggered = await self.alerts.evaluate_and_dispatch(metrics, osc_metrics)
+                    for ev in triggered:
+                        payload = fast_dumps({"type": "alert_triggered", "data": ev})
+                        cid = ev.get("client_id", "")
+                        for ws, cfg in list(self.clients.items()):
+                            if ws.closed:
+                                continue
+                            ws_cid = cfg.get("client_id", "")
+                            if not cid or cid == "default" or ws_cid == cid:
+                                asyncio.create_task(self._safe_send(ws, payload))
+            except asyncio.CancelledError:
+                break
+            except Exception as exc:
+                logger.warning("Alerts loop error: %s", exc)
+            await asyncio.sleep(0.5)
+
     # ------------------------------------------------------------------
     # HTTP & WebSocket Handlers
     # ------------------------------------------------------------------
@@ -417,6 +476,52 @@ class RadarServer:
         data = await self.feed.ensure_funding_history(tf=tf)
         return web.Response(text=fast_dumps(data), content_type="application/json")
 
+    async def handle_vapid_key(self, request: web.Request) -> web.Response:
+        return web.Response(
+            text=fast_dumps({"publicKey": self.alerts.vapid.public_key_b64}),
+            content_type="application/json",
+        )
+
+    async def handle_alerts_sync(self, request: web.Request) -> web.Response:
+        try:
+            body = fast_loads(await request.read())
+        except Exception:
+            return web.Response(status=400, text=fast_dumps({"ok": False, "error": "Invalid JSON"}), content_type="application/json")
+        cid = str(body.get("client_id") or "")
+        alerts = body.get("alerts")
+        sub = body.get("subscription")
+        res = self.alerts.sync_client(cid, alerts=alerts, subscription=sub)
+        return web.Response(text=fast_dumps(res), content_type="application/json")
+
+    async def handle_push_subscribe(self, request: web.Request) -> web.Response:
+        try:
+            body = fast_loads(await request.read())
+        except Exception:
+            return web.Response(status=400, text=fast_dumps({"ok": False, "error": "Invalid JSON"}), content_type="application/json")
+        cid = str(body.get("client_id") or "")
+        sub = body.get("subscription") or {}
+        res = self.alerts.register_subscription(cid, sub)
+        return web.Response(text=fast_dumps(res), content_type="application/json")
+
+    async def handle_push_unsubscribe(self, request: web.Request) -> web.Response:
+        try:
+            body = fast_loads(await request.read())
+        except Exception:
+            return web.Response(status=400, text=fast_dumps({"ok": False, "error": "Invalid JSON"}), content_type="application/json")
+        cid = str(body.get("client_id") or "")
+        ep = str(body.get("endpoint") or "")
+        res = self.alerts.remove_subscription(cid, ep)
+        return web.Response(text=fast_dumps(res), content_type="application/json")
+
+    async def handle_push_test(self, request: web.Request) -> web.Response:
+        try:
+            body = fast_loads(await request.read())
+        except Exception:
+            body = {}
+        cid = str(body.get("client_id") or "")
+        res = await self.alerts.send_test_push(cid)
+        return web.Response(text=fast_dumps(res), content_type="application/json")
+
     async def handle_ws(self, request: web.Request) -> web.WebSocketResponse:
         ws = web.WebSocketResponse(heartbeat=20.0, compress=False)
         await ws.prepare(request)
@@ -424,6 +529,7 @@ class RadarServer:
         tf = request.query.get("tf", "1h")
         market = request.query.get("market", "futures")
         hm_range = request.query.get("hm_range", "7d")
+        client_id = request.query.get("cid", "")[:80]
         if tf not in TF_SECONDS:
             tf = "1h"
         if market not in ("futures", "spot"):
@@ -431,7 +537,7 @@ class RadarServer:
         if hm_range not in HM_RANGE_CONFIG:
             hm_range = "7d"
 
-        self.clients[ws] = {"tf": tf, "market": market, "hm_range": hm_range}
+        self.clients[ws] = {"tf": tf, "market": market, "hm_range": hm_range, "client_id": client_id}
 
         try:
             snap = await self.build_snapshot(tf=tf, market=market, hm_range=hm_range)
@@ -476,15 +582,18 @@ class RadarServer:
 
     async def on_startup(self, app: web.Application) -> None:
         await self.feed.start()
+        await self.alerts.start()
         self._broadcast_task = asyncio.create_task(self._broadcast_loop(), name="broadcast")
         self._prune_task = asyncio.create_task(self._prune_loop(), name="prune")
-        logger.info("MEXC BTC Radar v2 (Ultra-Fast Dual-WS) started")
+        self._alert_task = asyncio.create_task(self._alerts_loop(), name="alerts")
+        logger.info("MEXC BTC Radar v2 (Ultra-Fast Dual-WS + Web Push Alerts) started")
 
     async def on_cleanup(self, app: web.Application) -> None:
-        for task in (self._broadcast_task, self._prune_task):
+        for task in (self._broadcast_task, self._prune_task, self._alert_task):
             if task:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
+        await self.alerts.stop()
         await self.feed.stop()
         for ws in list(self.clients.keys()):
             await ws.close()
@@ -503,6 +612,11 @@ def create_app() -> web.Application:
     app.router.add_get("/api/state", radar.handle_state)
     app.router.add_get("/api/history", radar.handle_history)
     app.router.add_get("/api/funding", radar.handle_funding)
+    app.router.add_get("/api/push/vapid-key", radar.handle_vapid_key)
+    app.router.add_post("/api/alerts/sync", radar.handle_alerts_sync)
+    app.router.add_post("/api/push/subscribe", radar.handle_push_subscribe)
+    app.router.add_post("/api/push/unsubscribe", radar.handle_push_unsubscribe)
+    app.router.add_post("/api/push/test", radar.handle_push_test)
     app.router.add_get("/ws", radar.handle_ws)
     app.router.add_static("/static", STATIC_DIR, show_index=False)
     return app

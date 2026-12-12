@@ -1,0 +1,554 @@
+"""
+RinTradeView — Async Web Push (RFC 8291 aes128gcm + RFC 8292 VAPID) & Multi-Chart Alerts Engine.
+
+Features:
+- Pure async aiohttp + cryptography Web Push sender (zero blocking threads, zero extra deps)
+- Supports Chrome/Android FCM, iOS 16.4+ Home Screen PWA Apple Push, Firefox Autopush, Edge WNS
+- Supports up to 100 alerts per client across multiple charts:
+    futures (BTC_USDT), spot (BTCUSDT), rsi (1m..1w), cci (1m..1w), funding (%), oi (BTC)
+- Supports >= (above), <= (below), and cross (either direction), one-shot or repeating (60s cooldown)
+- Persists VAPID keys and alerts to local JSON store (and accepts VAPID_PRIVATE_KEY / VAPID_PUBLIC_KEY env vars)
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import logging
+import os
+import struct
+import time
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+import aiohttp
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec, utils as asym_utils
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
+logger = logging.getLogger("push_alerts")
+
+VALID_CHARTS = {"futures", "spot", "rsi", "cci", "funding", "oi"}
+VALID_CONDITIONS = {"above", "below", "cross"}
+MAX_ALERTS_PER_CLIENT = 100
+REPEAT_COOLDOWN_SEC = 60.0
+
+CHART_LABELS_RU = {
+    "futures": "BTC Фьючерсы",
+    "spot": "BTC Спот",
+    "rsi": "RSI (14)",
+    "cci": "CCI (20)",
+    "funding": "Фандинг",
+    "oi": "Открытый интерес (OI)",
+}
+
+
+def _b64url_encode(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def _b64url_decode(text: str) -> bytes:
+    pad = "=" * ((4 - len(text) % 4) % 4)
+    return base64.urlsafe_b64decode(text + pad)
+
+
+def format_alert_val(chart: str, val: float) -> str:
+    if chart in ("futures", "spot"):
+        return f"${val:,.1f}"
+    if chart == "funding":
+        return f"{val:+.4f}%"
+    if chart == "oi":
+        return f"{val / 1000:.1f}K BTC" if abs(val) >= 1000 else f"{val:.0f} BTC"
+    return f"{val:.1f}"
+
+
+class VapidKeyPair:
+    """Manages ES256 (P-256) VAPID keys from env vars or persistent JSON file."""
+
+    def __init__(self, store_path: Path) -> None:
+        self.store_path = store_path
+        self.private_key: ec.EllipticCurvePrivateKey
+        self.public_key_b64: str
+        self._load_or_generate()
+
+    def _load_or_generate(self) -> None:
+        env_priv = os.environ.get("VAPID_PRIVATE_KEY", "").strip()
+        if env_priv:
+            try:
+                self.private_key = self._decode_private_key(env_priv)
+                self.public_key_b64 = self._export_public_b64(self.private_key)
+                logger.info("Loaded VAPID keypair from environment variable")
+                return
+            except Exception as exc:
+                logger.warning("Invalid VAPID_PRIVATE_KEY env var (%s); falling back to file", exc)
+
+        if self.store_path.exists():
+            try:
+                raw = json.loads(self.store_path.read_text(encoding="utf-8"))
+                self.private_key = self._decode_private_key(raw["private_key"])
+                self.public_key_b64 = self._export_public_b64(self.private_key)
+                return
+            except Exception as exc:
+                logger.warning("Failed to read VAPID file (%s); regenerating", exc)
+
+        self.private_key = ec.generate_private_key(ec.SECP256R1())
+        priv_num = self.private_key.private_numbers().private_value
+        priv_b64 = _b64url_encode(priv_num.to_bytes(32, "big"))
+        self.public_key_b64 = self._export_public_b64(self.private_key)
+        try:
+            self.store_path.parent.mkdir(parents=True, exist_ok=True)
+            self.store_path.write_text(
+                json.dumps(
+                    {
+                        "private_key": priv_b64,
+                        "public_key": self.public_key_b64,
+                        "created_at": int(time.time()),
+                    },
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+            logger.info("Generated new VAPID keypair at %s", self.store_path)
+        except Exception as exc:
+            logger.warning("Could not persist VAPID keys: %s", exc)
+
+    @staticmethod
+    def _decode_private_key(raw_str: str) -> ec.EllipticCurvePrivateKey:
+        if "BEGIN" in raw_str:
+            key = serialization.load_pem_private_key(raw_str.encode("utf-8"), password=None)
+            assert isinstance(key, ec.EllipticCurvePrivateKey)
+            return key
+        raw_bytes = _b64url_decode(raw_str)
+        if len(raw_bytes) == 32:
+            priv_int = int.from_bytes(raw_bytes, "big")
+            return ec.derive_private_key(priv_int, ec.SECP256R1())
+        key = serialization.load_der_private_key(raw_bytes, password=None)
+        assert isinstance(key, ec.EllipticCurvePrivateKey)
+        return key
+
+    @staticmethod
+    def _export_public_b64(priv: ec.EllipticCurvePrivateKey) -> str:
+        pub_bytes = priv.public_key().public_bytes(
+            serialization.Encoding.X962,
+            serialization.PublicFormat.UncompressedPoint,
+        )
+        return _b64url_encode(pub_bytes)
+
+    def build_auth_header(self, endpoint: str, subject: str = "mailto:alerts@rintradeview.app") -> str:
+        parsed = urlparse(endpoint)
+        aud = f"{parsed.scheme}://{parsed.netloc}"
+        header = _b64url_encode(json.dumps({"typ": "JWT", "alg": "ES256"}, separators=(",", ":")).encode())
+        payload = _b64url_encode(
+            json.dumps(
+                {"aud": aud, "exp": int(time.time()) + 43200, "sub": subject},
+                separators=(",", ":"),
+            ).encode()
+        )
+        signing_input = f"{header}.{payload}".encode("ascii")
+        der_sig = self.private_key.sign(signing_input, ec.ECDSA(hashes.SHA256()))
+        r, s = asym_utils.decode_dss_signature(der_sig)
+        raw_sig = r.to_bytes(32, "big") + s.to_bytes(32, "big")
+        jwt_token = f"{header}.{payload}.{_b64url_encode(raw_sig)}"
+        return f"vapid t={jwt_token}, k={self.public_key_b64}"
+
+
+def encrypt_webpush_payload(p256dh_b64: str, auth_b64: str, plaintext: bytes) -> bytes:
+    """RFC 8291 (aes128gcm) content encryption for Web Push."""
+    ua_pub_bytes = _b64url_decode(p256dh_b64)
+    auth_secret = _b64url_decode(auth_b64)
+    ua_pub = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), ua_pub_bytes)
+
+    as_priv = ec.generate_private_key(ec.SECP256R1())
+    as_pub_bytes = as_priv.public_key().public_bytes(
+        serialization.Encoding.X962,
+        serialization.PublicFormat.UncompressedPoint,
+    )
+    ecdh_secret = as_priv.exchange(ec.ECDH(), ua_pub)
+
+    key_info = b"WebPush: info\x00" + ua_pub_bytes + as_pub_bytes
+    ikm = HKDF(
+        algorithm=hashes.SHA256(),
+        length=32,
+        salt=auth_secret,
+        info=key_info,
+    ).derive(ecdh_secret)
+
+    salt = os.urandom(16)
+    cek = HKDF(
+        algorithm=hashes.SHA256(),
+        length=16,
+        salt=salt,
+        info=b"Content-Encoding: aes128gcm\x00",
+    ).derive(ikm)
+    nonce = HKDF(
+        algorithm=hashes.SHA256(),
+        length=12,
+        salt=salt,
+        info=b"Content-Encoding: nonce\x00",
+    ).derive(ikm)
+
+    # RFC 8188 final record delimiter (0x02)
+    ciphertext = AESGCM(cek).encrypt(nonce, plaintext + b"\x02", None)
+    header = salt + struct.pack("!I", 4096) + bytes([len(as_pub_bytes)]) + as_pub_bytes
+    return header + ciphertext
+
+
+async def send_web_push(
+    session: aiohttp.ClientSession,
+    vapid: VapidKeyPair,
+    subscription: dict[str, Any],
+    payload: dict[str, Any],
+) -> tuple[bool, int, str]:
+    """Send an encrypted Web Push message. Returns (ok, http_status, error_msg)."""
+    endpoint = str(subscription.get("endpoint") or "").strip()
+    keys = subscription.get("keys") or {}
+    p256dh = str(keys.get("p256dh") or "").strip()
+    auth = str(keys.get("auth") or "").strip()
+    if not endpoint or not p256dh or not auth:
+        return False, 0, "Incomplete push subscription"
+
+    try:
+        plaintext = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        body = encrypt_webpush_payload(p256dh, auth, plaintext)
+        headers = {
+            "Authorization": vapid.build_auth_header(endpoint),
+            "Content-Encoding": "aes128gcm",
+            "Content-Type": "application/octet-stream",
+            "TTL": "86400",
+            "Urgency": "high",
+        }
+        async with session.post(
+            endpoint,
+            data=body,
+            headers=headers,
+            timeout=aiohttp.ClientTimeout(total=10),
+        ) as resp:
+            if 200 <= resp.status < 300:
+                return True, resp.status, ""
+            txt = (await resp.text())[:180]
+            return False, resp.status, txt or f"HTTP {resp.status}"
+    except Exception as exc:
+        return False, 0, str(exc)
+
+
+class AlertManager:
+    """Stores per-client alerts + push subscriptions and evaluates triggers in real time."""
+
+    def __init__(self, data_dir: Path) -> None:
+        self.data_dir = data_dir
+        self.vapid = VapidKeyPair(data_dir / "vapid_keys.json")
+        self.store_path = data_dir / "alerts_store.json"
+        # client_id -> {"alerts": [...], "subscriptions": [...], "updated_at": float}
+        self.clients: dict[str, dict[str, Any]] = {}
+        # In-memory last observed value per alert_id to detect crossings cleanly
+        self._last_values: dict[str, float] = {}
+        self._session: aiohttp.ClientSession | None = None
+        self._load_store()
+
+    async def start(self) -> None:
+        if self._session is None or self._session.closed:
+            self._session = aiohttp.ClientSession()
+
+    async def stop(self) -> None:
+        if self._session and not self._session.closed:
+            await self._session.close()
+        self._save_store()
+
+    def _load_store(self) -> None:
+        if not self.store_path.exists():
+            return
+        try:
+            raw = json.loads(self.store_path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                self.clients = raw
+                logger.info("Loaded alerts store (%d clients)", len(self.clients))
+        except Exception as exc:
+            logger.warning("Failed to load alerts store: %s", exc)
+
+    def _save_store(self) -> None:
+        try:
+            self.data_dir.mkdir(parents=True, exist_ok=True)
+            tmp = self.store_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self.clients, ensure_ascii=False), encoding="utf-8")
+            tmp.replace(self.store_path)
+        except Exception as exc:
+            logger.warning("Failed to save alerts store: %s", exc)
+
+    def _ensure_client(self, client_id: str) -> dict[str, Any]:
+        cid = str(client_id or "").strip()[:80]
+        if not cid:
+            cid = "default"
+        if cid not in self.clients:
+            self.clients[cid] = {"alerts": [], "subscriptions": [], "updated_at": time.time()}
+        return self.clients[cid]
+
+    def _sanitize_alert(self, raw: dict[str, Any]) -> dict[str, Any] | None:
+        chart = str(raw.get("chart") or "futures").strip().lower()
+        if chart not in VALID_CHARTS:
+            return None
+        cond = str(raw.get("condition") or "cross").strip().lower()
+        if cond not in VALID_CONDITIONS:
+            cond = "cross"
+        try:
+            target = float(raw.get("target"))
+        except (TypeError, ValueError):
+            return None
+        if not (target == target):  # NaN check
+            return None
+        aid = str(raw.get("id") or f"al_{int(time.time() * 1000)}").strip()[:64]
+        tf = str(raw.get("tf") or "1h").strip()
+        note = str(raw.get("note") or "").strip()[:80]
+        return {
+            "id": aid,
+            "chart": chart,
+            "tf": tf,
+            "condition": cond,
+            "target": target,
+            "repeat": bool(raw.get("repeat", False)),
+            "note": note,
+            "active": bool(raw.get("active", True)),
+            "triggered_count": int(raw.get("triggered_count", 0) or 0),
+            "last_triggered_ts": float(raw.get("last_triggered_ts", 0.0) or 0.0),
+            "created_at": float(raw.get("created_at", time.time()) or time.time()),
+        }
+
+    def sync_client(
+        self,
+        client_id: str,
+        alerts: list[dict[str, Any]] | None = None,
+        subscription: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        entry = self._ensure_client(client_id)
+        if alerts is not None and isinstance(alerts, list):
+            cleaned: list[dict[str, Any]] = []
+            seen_ids: set[str] = set()
+            for item in alerts[:MAX_ALERTS_PER_CLIENT]:
+                if not isinstance(item, dict):
+                    continue
+                al = self._sanitize_alert(item)
+                if al and al["id"] not in seen_ids:
+                    seen_ids.add(al["id"])
+                    cleaned.append(al)
+            entry["alerts"] = cleaned
+        if subscription and isinstance(subscription, dict) and subscription.get("endpoint"):
+            self._upsert_subscription(entry, subscription)
+        entry["updated_at"] = time.time()
+        self._save_store()
+        return {
+            "ok": True,
+            "count": len(entry["alerts"]),
+            "has_push": len(entry["subscriptions"]) > 0,
+            "push_count": len(entry["subscriptions"]),
+        }
+
+    @staticmethod
+    def _upsert_subscription(entry: dict[str, Any], sub: dict[str, Any]) -> None:
+        ep = str(sub.get("endpoint") or "").strip()
+        keys = sub.get("keys") or {}
+        if not ep or not keys.get("p256dh") or not keys.get("auth"):
+            return
+        clean = {
+            "endpoint": ep,
+            "keys": {"p256dh": str(keys["p256dh"]), "auth": str(keys["auth"])},
+            "updated_at": time.time(),
+        }
+        subs = [s for s in entry.get("subscriptions", []) if s.get("endpoint") != ep]
+        subs.append(clean)
+        entry["subscriptions"] = subs[-6:]  # up to 6 devices per client_id
+
+    def register_subscription(self, client_id: str, subscription: dict[str, Any]) -> dict[str, Any]:
+        entry = self._ensure_client(client_id)
+        self._upsert_subscription(entry, subscription)
+        entry["updated_at"] = time.time()
+        self._save_store()
+        return {"ok": True, "has_push": len(entry["subscriptions"]) > 0}
+
+    def remove_subscription(self, client_id: str, endpoint: str) -> dict[str, Any]:
+        entry = self._ensure_client(client_id)
+        entry["subscriptions"] = [
+            s for s in entry.get("subscriptions", []) if s.get("endpoint") != endpoint
+        ]
+        self._save_store()
+        return {"ok": True, "has_push": len(entry["subscriptions"]) > 0}
+
+    def get_active_osc_timeframes(self) -> set[str]:
+        tfs: set[str] = set()
+        for entry in self.clients.values():
+            for al in entry.get("alerts", []):
+                if al.get("active") and al.get("chart") in ("rsi", "cci"):
+                    tfs.add(al.get("tf") or "1h")
+        return tfs
+
+    def has_active_alerts(self) -> bool:
+        for entry in self.clients.values():
+            for al in entry.get("alerts", []):
+                if al.get("active"):
+                    return True
+        return False
+
+    async def send_test_push(self, client_id: str) -> dict[str, Any]:
+        await self.start()
+        entry = self._ensure_client(client_id)
+        subs = list(entry.get("subscriptions", []))
+        if not subs:
+            return {"ok": False, "sent": 0, "error": "Подписка на пуш-уведомления не найдена"}
+        payload = {
+            "title": "🔔 RinTradeView • Тест уведомлений",
+            "body": "Уведомления на телефон подключены! Вы получите сигнал, как только BTC или индикатор достигнет цели.",
+            "tag": "rintradeview-test",
+            "url": "/",
+        }
+        sent = 0
+        errors: list[str] = []
+        dead_endpoints: set[str] = set()
+        assert self._session is not None
+        for sub in subs:
+            ok, status, err = await send_web_push(self._session, self.vapid, sub, payload)
+            if ok:
+                sent += 1
+            else:
+                errors.append(f"HTTP {status}: {err}")
+                if status in (404, 410):
+                    dead_endpoints.add(sub["endpoint"])
+        if dead_endpoints:
+            entry["subscriptions"] = [
+                s for s in entry["subscriptions"] if s.get("endpoint") not in dead_endpoints
+            ]
+            self._save_store()
+        return {"ok": sent > 0, "sent": sent, "errors": errors}
+
+    async def evaluate_and_dispatch(
+        self,
+        metrics: dict[str, float],
+        osc_metrics: dict[str, dict[str, float]],
+    ) -> list[dict[str, Any]]:
+        """
+        Evaluate all active alerts against live metrics.
+        - metrics: {"futures": price, "spot": price, "funding": pct, "oi": btc}
+        - osc_metrics: {tf: {"rsi": val, "cci": val}}
+        Returns list of triggered event dicts to also notify open WebSocket clients.
+        """
+        if not self.clients:
+            return []
+
+        now = time.time()
+        triggered_events: list[dict[str, Any]] = []
+        dirty = False
+        push_jobs: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
+
+        for cid, entry in list(self.clients.items()):
+            alerts = entry.get("alerts", [])
+            subs = list(entry.get("subscriptions", []))
+            for al in alerts:
+                if not al.get("active"):
+                    continue
+
+                chart = al["chart"]
+                val: float | None = None
+                if chart in ("rsi", "cci"):
+                    tf_map = osc_metrics.get(al.get("tf") or "1h")
+                    if tf_map and chart in tf_map:
+                        val = tf_map[chart]
+                else:
+                    val = metrics.get(chart)
+
+                if val is None or val == 0.0 and chart in ("futures", "spot"):
+                    continue
+
+                aid = al["id"]
+                prev_val = self._last_values.get(aid)
+                self._last_values[aid] = val
+
+                target = float(al["target"])
+                cond = al["condition"]
+                last_trig = float(al.get("last_triggered_ts") or 0.0)
+                if al.get("repeat") and (now - last_trig) < REPEAT_COOLDOWN_SEC:
+                    continue
+
+                hit = False
+                if cond == "above":
+                    hit = val >= target
+                elif cond == "below":
+                    hit = val <= target
+                elif cond == "cross":
+                    if prev_val is not None:
+                        hit = (prev_val < target <= val) or (prev_val > target >= val)
+
+                if not hit:
+                    continue
+
+                al["triggered_count"] = int(al.get("triggered_count", 0)) + 1
+                al["last_triggered_ts"] = now
+                if not al.get("repeat"):
+                    al["active"] = False
+                dirty = True
+
+                chart_name = CHART_LABELS_RU.get(chart, chart)
+                tf_suffix = f" ({al['tf']})" if chart in ("rsi", "cci") else ""
+                cond_sym = "≥" if cond == "above" else ("≤" if cond == "below" else "↕")
+                val_str = format_alert_val(chart, val)
+                tgt_str = format_alert_val(chart, target)
+                note_part = f" • {al['note']}" if al.get("note") else ""
+
+                title = f"🔔 RinTradeView • {chart_name}{tf_suffix}"
+                body = f"Достигнуто {val_str} (цель {cond_sym} {tgt_str}){note_part}"
+
+                ev = {
+                    "client_id": cid,
+                    "alert_id": aid,
+                    "chart": chart,
+                    "tf": al.get("tf", "1h"),
+                    "target": target,
+                    "value": val,
+                    "condition": cond,
+                    "note": al.get("note", ""),
+                    "active": al["active"],
+                    "triggered_count": al["triggered_count"],
+                    "triggered_at": int(now),
+                    "title": title,
+                    "body": body,
+                }
+                triggered_events.append(ev)
+
+                if subs:
+                    push_payload = {
+                        "title": title,
+                        "body": body,
+                        "tag": f"rtv-alert-{aid}",
+                        "alertId": aid,
+                        "url": "/",
+                    }
+                    for sub in subs:
+                        push_jobs.append((cid, sub, push_payload))
+
+        if dirty:
+            self._save_store()
+
+        if push_jobs:
+            await self.start()
+            assert self._session is not None
+            results = await asyncio.gather(
+                *(send_web_push(self._session, self.vapid, sub, pl) for _, sub, pl in push_jobs),
+                return_exceptions=True,
+            )
+            dead_by_client: dict[str, set[str]] = {}
+            for (cid, sub, _), res in zip(push_jobs, results):
+                if isinstance(res, tuple):
+                    ok, status, err = res
+                    if not ok:
+                        logger.warning("WebPush failed (status=%s): %s", status, err)
+                        if status in (404, 410):
+                            dead_by_client.setdefault(cid, set()).add(sub["endpoint"])
+            if dead_by_client:
+                for cid, eps in dead_by_client.items():
+                    if cid in self.clients:
+                        self.clients[cid]["subscriptions"] = [
+                            s for s in self.clients[cid].get("subscriptions", [])
+                            if s.get("endpoint") not in eps
+                        ]
+                self._save_store()
+
+        return triggered_events
