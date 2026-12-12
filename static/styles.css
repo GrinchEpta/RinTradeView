@@ -1970,14 +1970,107 @@ body.resizing-chart {
 
 /* PWA Install Button & Toast */
 .install-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   background: var(--bull-soft);
-  border-color: rgba(16, 185, 129, 0.45);
+  border-color: rgba(16, 185, 129, 0.5);
   color: var(--bull-ink);
+  font-weight: 700;
 }
 
 .install-btn:hover {
   background: rgba(16, 185, 129, 0.28);
   border-color: var(--bull);
+}
+
+.install-btn-short {
+  display: none;
+}
+
+.install-drawer-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  object-fit: cover;
+}
+
+.install-native-box {
+  background: var(--bull-soft);
+  border: 1px solid rgba(16, 185, 129, 0.45);
+  border-radius: 12px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  margin-bottom: 12px;
+}
+
+.install-native-txt {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--bull-ink);
+}
+
+.install-cta-btn {
+  width: 100%;
+  background: var(--bull) !important;
+  border-color: var(--bull) !important;
+  color: #ffffff !important;
+  font-weight: 800;
+}
+
+.install-platform-card {
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 11px 12px;
+  margin-bottom: 10px;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.install-platform-card.recommended {
+  border-color: var(--accent);
+  background: var(--info-soft);
+}
+
+.install-plat-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin-bottom: 7px;
+}
+
+.install-plat-ico {
+  font-size: 20px;
+  line-height: 1;
+}
+
+.install-plat-title {
+  font-size: 12.5px;
+  font-weight: 800;
+  color: var(--text);
+}
+
+.install-plat-sub {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.install-steps {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--body-sub);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.install-steps strong {
+  color: var(--text);
 }
 
 .pwa-toast {
@@ -2237,7 +2330,8 @@ body.resizing-chart {
   /* Mobile drawers animate smoothly UP from the bottom like native TradingView / iOS sheets! */
   .theme-drawer,
   .alerts-drawer,
-  .indicators-drawer {
+  .indicators-drawer,
+  .install-drawer {
     top: auto;
     left: 0;
     right: 0;
@@ -2255,7 +2349,8 @@ body.resizing-chart {
 
   .theme-drawer.is-open,
   .alerts-drawer.is-open,
-  .indicators-drawer.is-open {
+  .indicators-drawer.is-open,
+  .install-drawer.is-open {
     transform: translate3d(0, 0, 0);
   }
 
@@ -2819,9 +2914,75 @@ body.resizing-chart {
 
   .theme-drawer,
   .alerts-drawer,
-  .indicators-drawer {
+  .indicators-drawer,
+  .install-drawer {
     width: 100% !important;
     max-width: 100% !important;
+  }
+
+  /* Compact single-row topbar actions on smartphones so Install button is always clearly visible */
+  .topbar-actions {
+    gap: 4px;
+    flex-wrap: nowrap;
+  }
+
+  .install-btn-lbl,
+  .theme-top-lbl,
+  .alerts-top-lbl {
+    display: none;
+  }
+
+  .install-btn-short {
+    display: inline;
+  }
+
+  .topbar-actions .btn-theme {
+    padding: 4px 7px;
+    font-size: 11px;
+    min-height: 28px;
+  }
+
+  .topbar-actions .conn-status {
+    padding: 4px 6px;
+    font-size: 10px;
+    max-width: 82px;
+  }
+
+  /* Keep RinSignal Pro subchart header cleanly on ONE row on smartphones */
+  #rinsig-card .subchart-header {
+    flex-wrap: nowrap;
+    gap: 4px;
+    overflow: hidden;
+  }
+
+  #rinsig-card .subchart-left {
+    flex-wrap: nowrap;
+    min-width: 0;
+    gap: 4px;
+    overflow: hidden;
+  }
+
+  #rinsig-card .subchart-title {
+    white-space: nowrap;
+    font-size: 10.5px;
+  }
+
+  #rinsig-card .osc-pill {
+    white-space: nowrap;
+    font-size: 9.5px;
+    padding: 1px 4px;
+  }
+
+  #rinsig-card .subchart-right-tools {
+    flex-wrap: nowrap;
+    flex-shrink: 0;
+    gap: 4px;
+  }
+
+  #rinsig-card .rinsig-btc-toggle {
+    font-size: 10px;
+    gap: 3px;
+    white-space: nowrap;
   }
 
   /* ================================================================

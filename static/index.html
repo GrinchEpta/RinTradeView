@@ -11,7 +11,7 @@
   <link rel="manifest" href="/manifest.json?v=16" />
   <link rel="icon" type="image/png" href="/static/favicon.png?v=16" />
   <link rel="apple-touch-icon" href="/static/icon-192.png?v=16" />
-  <link rel="stylesheet" href="/static/styles.css?v=29" />
+  <link rel="stylesheet" href="/static/styles.css?v=30" />
   <script src="https://unpkg.com/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js"></script>
 </head>
 <body data-mtab="chart">
@@ -63,19 +63,98 @@
       </div>
 
       <div class="topbar-actions">
-        <button id="btn-pwa-install" class="btn-theme install-btn hidden" title="Установить как отдельное приложение на устройство">📲 Установить</button>
+        <button id="btn-pwa-install" class="btn-theme install-btn" title="Установить RinTradeView как отдельное приложение">
+          <span>📲</span>
+          <span class="install-btn-lbl">Установить</span>
+          <span class="install-btn-short">Уст.</span>
+        </button>
         <button id="btn-alerts-open" class="btn-theme btn-alerts-top" title="Добавить и настроить уведомления по цене и индикаторам">
           <span>🔔</span>
           <span class="alerts-top-lbl">Уведомления</span>
           <span id="alerts-badge" class="alerts-badge hidden">0</span>
         </button>
-        <button id="btn-theme-open" class="btn-theme" title="Настроить цвета интерфейса и всех графиков">🎨 Цвета</button>
+        <button id="btn-theme-open" class="btn-theme" title="Настроить цвета интерфейса и всех графиков">
+          <span>🎨</span>
+          <span class="theme-top-lbl">Цвета</span>
+        </button>
         <div class="conn-status" id="conn-status">
           <span class="dot"></span>
           <span id="conn-text">Подключение...</span>
         </div>
       </div>
     </header>
+
+    <!-- PWA App Install Drawer (Always accessible from header when not in standalone app) -->
+    <div id="install-backdrop" class="theme-backdrop"></div>
+    <aside id="install-drawer" class="theme-drawer install-drawer" aria-label="Установить приложение">
+      <div class="drawer-sheet-pill"><span></span></div>
+      <div class="theme-drawer-head">
+        <div class="drawer-title-wrap">
+          <img src="/static/icon-192.png?v=16" alt="RinTradeView" class="install-drawer-icon" />
+          <div>
+            <h2>Установить RinTradeView</h2>
+            <div class="drawer-sub">Работает как нативное приложение без рамок браузера</div>
+          </div>
+        </div>
+        <button id="btn-install-close" class="btn-icon" title="Закрыть">✕</button>
+      </div>
+
+      <div class="theme-drawer-body">
+        <div id="install-native-box" class="install-native-box hidden">
+          <div class="install-native-txt">Ваш браузер поддерживает мгновенную установку в 1 клик:</div>
+          <button id="btn-install-native" class="btn-action primary install-cta-btn">📲 Установить приложение сейчас</button>
+        </div>
+
+        <div class="install-platform-card" data-platform="android">
+          <div class="install-plat-head">
+            <span class="install-plat-ico">🤖</span>
+            <div>
+              <div class="install-plat-title">Android (Chrome / Яндекс / Edge)</div>
+              <div class="install-plat-sub">Иконка на экране + Push-уведомления</div>
+            </div>
+          </div>
+          <ol class="install-steps">
+            <li>Нажмите на меню браузера <strong>⋮</strong> (три точки в углу).</li>
+            <li>Выберите <strong>«Установить приложение»</strong> или <strong>«Добавить на главный экран»</strong>.</li>
+            <li>Подтвердите установку — иконка <strong>RinTradeView</strong> появится среди приложений.</li>
+          </ol>
+        </div>
+
+        <div class="install-platform-card" data-platform="ios">
+          <div class="install-plat-head">
+            <span class="install-plat-ico">🍎</span>
+            <div>
+              <div class="install-plat-title">iPhone / iPad (Safari)</div>
+              <div class="install-plat-sub">Полноэкранный режим + Push на iOS 16.4+</div>
+            </div>
+          </div>
+          <ol class="install-steps">
+            <li>Откройте сайт в <strong>Safari</strong> и нажмите кнопку <strong>«Поделиться» (↑)</strong> внизу экрана.</li>
+            <li>Пролистайте вниз и нажмите <strong>«На экран „Домой“»</strong>.</li>
+            <li>Нажмите <strong>«Добавить»</strong> в правом верхнем углу.</li>
+          </ol>
+        </div>
+
+        <div class="install-platform-card" data-platform="desktop">
+          <div class="install-plat-head">
+            <span class="install-plat-ico">💻</span>
+            <div>
+              <div class="install-plat-title">ПК / Ноутбук (Chrome / Edge / Яндекс)</div>
+              <div class="install-plat-sub">Отдельное окно и ярлык на рабочем столе</div>
+            </div>
+          </div>
+          <ol class="install-steps">
+            <li>Нажмите на иконку установки <strong>⊕ / 📥</strong> справа в адресной строке браузера.</li>
+            <li>Или откройте меню <strong>⋮ → «Сохранить и поделиться» → «Установить страницу как приложение»</strong>.</li>
+            <li>Нажмите <strong>«Установить»</strong> — программа откроется в отдельном окне.</li>
+          </ol>
+        </div>
+      </div>
+
+      <div class="theme-drawer-foot">
+        <button id="btn-install-done" class="btn-action primary" style="width:100%">Понятно</button>
+      </div>
+    </aside>
 
     <!-- Full Theme & Color Customizer Drawer (Redesigned + Smooth Slide Animation) -->
     <div id="theme-backdrop" class="theme-backdrop"></div>
@@ -1054,6 +1133,6 @@
     <div id="pwa-toast" class="pwa-toast hidden"></div>
   </div>
 
-  <script src="/static/app.js?v=29"></script>
+  <script src="/static/app.js?v=30"></script>
 </body>
 </html>

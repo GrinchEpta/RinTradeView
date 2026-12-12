@@ -662,8 +662,44 @@
 
   // Sync main chart time range -> ALL active subcharts + infinite scroll-left history loader
   let syncingRange = false;
+
+  function withRangeSyncPaused(fn) {
+    const prev = syncingRange;
+    syncingRange = true;
+    try {
+      return fn();
+    } finally {
+      syncingRange = prev;
+    }
+  }
+
+  // Pad warmup bars with Lightweight Charts whitespace points so EVERY subchart has 1:1 logical index === candle index!
+  function padSeriesToCandles(candles, points) {
+    if (!Array.isArray(candles) || !candles.length) return [];
+    if (!Array.isArray(points) || !points.length) {
+      return candles.map((c) => ({ time: c.time }));
+    }
+    const byTime = new Map();
+    for (const pt of points) {
+      if (pt && pt.time !== undefined) byTime.set(pt.time, pt);
+    }
+    return candles.map((c) => byTime.get(c.time) || { time: c.time });
+  }
+
+  function resetAllPriceScalesAuto() {
+    try { chart.priceScale("right").applyOptions({ autoScale: true }); } catch (_) {}
+    try { chart.clearCrosshairPosition(); } catch (_) {}
+    try { oscChart.priceScale("left").applyOptions({ autoScale: true }); } catch (_) {}
+    try { oscChart.priceScale("right").applyOptions({ autoScale: true }); } catch (_) {}
+    for (const sc of syncedSubCharts) {
+      try { sc.chart.priceScale("right").applyOptions({ autoScale: true }); } catch (_) {}
+      try { sc.chart.clearCrosshairPosition(); } catch (_) {}
+    }
+  }
+
   function syncAllSubRanges(range, exceptChart = null) {
     if (!range || syncingRange) return;
+    if (!Number.isFinite(range.from) || !Number.isFinite(range.to) || range.to <= range.from) return;
     syncingRange = true;
     try {
       if (exceptChart !== chart) chart.timeScale().setVisibleLogicalRange(range);
@@ -680,7 +716,7 @@
 
   chart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
     scheduleOverlayDraw();
-    if (!range) return;
+    if (!range || syncingRange) return;
     if (range.from < 25 && !state.loadingHistory && state.hasMoreHistory && state.candles.length >= 20) {
       loadOlderHistory();
     }
@@ -766,33 +802,37 @@
       state.candles = [...uniqueOlder, ...state.candles];
       state.hasMoreHistory = Boolean(data.has_more);
 
-      candleSeries.setData(
-        state.candles.map((c) => ({
-          time: c.time,
-          open: c.open,
-          high: c.high,
-          low: c.low,
-          close: c.close,
-        }))
-      );
-      volumeSeries.setData(
-        state.candles.map((c) => ({
-          time: c.time,
-          value: c.volume,
-          color: c.close >= c.open ? hexToRgba(theme.candleUp, 0.35) : hexToRgba(theme.candleDown, 0.35),
-        }))
-      );
+      withRangeSyncPaused(() => {
+        candleSeries.setData(
+          state.candles.map((c) => ({
+            time: c.time,
+            open: c.open,
+            high: c.high,
+            low: c.low,
+            close: c.close,
+          }))
+        );
+        volumeSeries.setData(
+          state.candles.map((c) => ({
+            time: c.time,
+            value: c.volume,
+            color: c.close >= c.open ? hexToRgba(theme.candleUp, 0.35) : hexToRgba(theme.candleDown, 0.35),
+          }))
+        );
 
-      // Recompute RSI/CCI across full extended history so subchart scrolls back seamlessly too!
-      const oscFull = computeOscillatorsClient(state.candles);
-      if (oscFull.rsi.length) {
-        rsiSeries.setData(oscFull.rsi);
-        state.oscTimes = oscFull.rsi.map((p) => p.time);
-      }
-      if (oscFull.cci.length) cciSeries.setData(oscFull.cci);
+        // Recompute RSI/CCI across full extended history (1:1 padded to candles!)
+        const oscFull = computeOscillatorsClient(state.candles);
+        if (oscFull.rsi.length) {
+          rsiSeries.setData(padSeriesToCandles(state.candles, oscFull.rsi));
+        }
+        if (oscFull.cci.length) {
+          cciSeries.setData(padSeriesToCandles(state.candles, oscFull.cci));
+        }
+        state.oscTimes = state.candles.map((c) => c.time);
+        recomputeAllIndicators(true);
+      });
 
       // Keep viewport anchored on the exact same candles (zero jump!)
-      recomputeAllIndicators();
       if (prevRange) {
         const shift = uniqueOlder.length;
         syncAllSubRanges({ from: prevRange.from + shift, to: prevRange.to + shift }, null);
@@ -1001,9 +1041,9 @@
   }
 
   function getMobileAxisTrim() {
-    // Lightweight Charts enforces a 54px minimum priceScale width even when compact 8.5px labels only need ~42px.
-    // Trimming 9px gives a crisp ~45px strip that never clips 5-digit prices on Android Roboto or iOS SF Pro!
-    return window.innerWidth <= 768 ? 9 : 0;
+    // Lightweight Charts enforces a 54px minimum priceScale width even when compact 8.5px labels only need ~45px.
+    // Trimming 6px gives crisp right padding without clipping 5-digit prices on Android Roboto or iOS SF Pro.
+    return window.innerWidth <= 768 ? 6 : 0;
   }
 
   function resizeChart() {
@@ -2739,6 +2779,14 @@
 
   // Full snapshot (called on initial load or timeframe/market switch)
   function renderSnapshot(snap) {
+    // Ignore stale/out-of-order snapshots from a previous timeframe or market!
+    if (snap.timeframe && snap.timeframe !== state.tf) return;
+    if (snap.market && snap.market !== state.market) return;
+    if (state.cfgFallbackTimer) {
+      clearTimeout(state.cfgFallbackTimer);
+      state.cfgFallbackTimer = null;
+    }
+
     state.snapshot = snap;
     if (snap.timeframe) state.loadedTf = snap.timeframe;
     if (Array.isArray(snap.events)) {
@@ -2750,61 +2798,90 @@
     state.candles = candles;
     if (candles.length) {
       const setKey = `${snap.market}-${snap.timeframe}`;
-      candleSeries.setData(
-        candles.map((c) => ({
-          time: c.time,
-          open: c.open,
-          high: c.high,
-          low: c.low,
-          close: c.close,
-        }))
-      );
-      volumeSeries.setData(
-        candles.map((c) => ({
-          time: c.time,
-          value: c.volume,
-          color: c.close >= c.open ? hexToRgba(theme.candleUp, 0.35) : hexToRgba(theme.candleDown, 0.35),
-        }))
-      );
+      const isSwitch = !state.chartInitialized || state.lastCandleSetKey !== setKey;
+      const prevRange = !isSwitch ? chart.timeScale().getVisibleLogicalRange() : null;
 
-      // RSI(14) & CCI(20)
-      const osc = snap.oscillators || {};
-      if (Array.isArray(osc.rsi) && osc.rsi.length) {
-        rsiSeries.setData(osc.rsi);
-        state.oscTimes = osc.rsi.map((p) => p.time);
-      } else {
-        state.oscTimes = [];
-      }
-      if (Array.isArray(osc.cci) && osc.cci.length) {
-        cciSeries.setData(osc.cci);
-      }
-      updateOscBadges(osc.rsi_last, osc.cci_last);
+      // Pause cross-chart range sync during ALL setData() updates so subcharts NEVER hijack the main BTC chart!
+      withRangeSyncPaused(() => {
+        candleSeries.setData(
+          candles.map((c) => ({
+            time: c.time,
+            open: c.open,
+            high: c.high,
+            low: c.low,
+            close: c.close,
+          }))
+        );
+        volumeSeries.setData(
+          candles.map((c) => ({
+            time: c.time,
+            value: c.volume,
+            color: c.close >= c.open ? hexToRgba(theme.candleUp, 0.35) : hexToRgba(theme.candleDown, 0.35),
+          }))
+        );
 
-      // Minimalist Price vs Open Interest Divergence chart
-      const oic = snap.oi_chart || {};
-      if (Array.isArray(oic.points) && oic.points.length) {
-        oiAreaSeries.setData(oic.points.map((p) => ({ time: p.time, value: p.oi })));
-        oiPriceSeries.setData(oic.points.map((p) => ({ time: p.time, value: p.price })));
-        oiChart.timeScale().fitContent();
-      }
-      updateOiBadge(oic.status, oic.label);
+        // RSI(14) & CCI(20) — 1:1 padded to candles so logical indices match BTC bar-for-bar!
+        const osc = snap.oscillators || {};
+        if (Array.isArray(osc.rsi) && osc.rsi.length) {
+          rsiSeries.setData(padSeriesToCandles(candles, osc.rsi));
+        } else {
+          rsiSeries.setData(candles.map((c) => ({ time: c.time })));
+        }
+        if (Array.isArray(osc.cci) && osc.cci.length) {
+          cciSeries.setData(padSeriesToCandles(candles, osc.cci));
+        } else {
+          cciSeries.setData(candles.map((c) => ({ time: c.time })));
+        }
+        state.oscTimes = candles.map((c) => c.time);
+        updateOscBadges(osc.rsi_last, osc.cci_last);
 
-      if (!state.chartInitialized || state.lastCandleSetKey !== setKey) {
+        // Minimalist Price vs Open Interest Divergence chart
+        const oic = snap.oi_chart || {};
+        if (Array.isArray(oic.points) && oic.points.length) {
+          oiAreaSeries.setData(oic.points.map((p) => ({ time: p.time, value: p.oi })));
+          oiPriceSeries.setData(oic.points.map((p) => ({ time: p.time, value: p.price })));
+          oiChart.timeScale().fitContent();
+        }
+        updateOiBadge(oic.status, oic.label);
+
+        // Compute all active overlays & subchart indicators BEFORE setting the final visible range!
+        recomputeAllIndicators(true);
+      });
+
+      if (isSwitch) {
         state.hasMoreHistory = true;
         state.loadingHistory = false;
+        resetAllPriceScalesAuto();
+
         const totalBars = candles.length;
-        // Show clean readable recent ~130 bars by default while keeping 1000+ bars scrollable to the left!
-        if (totalBars > 140) {
-          const fromIdx = totalBars - 135;
-          const toIdx = totalBars + 10;
-          syncAllSubRanges({ from: fromIdx, to: toIdx }, null);
+        const isMob = window.innerWidth <= 768;
+        // Crisp readable candles: ~65 bars on smartphones, ~135 bars on desktop, with full history scrollable left!
+        const defaultBars = isMob ? 65 : 135;
+        const padRight = isMob ? 5 : 10;
+        let targetRange;
+        if (totalBars > defaultBars + 5) {
+          targetRange = { from: totalBars - defaultBars, to: totalBars + padRight };
+          syncAllSubRanges(targetRange, null);
         } else {
-          chart.timeScale().fitContent();
+          withRangeSyncPaused(() => chart.timeScale().fitContent());
+          targetRange = chart.timeScale().getVisibleLogicalRange();
+          if (targetRange) syncAllSubRanges(targetRange, chart);
         }
+
         state.chartInitialized = true;
         state.lastCandleSetKey = setKey;
+
+        // Ensure mobile viewport layout & canvases settle cleanly on the exact new TF range
+        requestAnimationFrame(() => {
+          layoutMobileChartPanes();
+          resizeChart();
+          const finalRange = targetRange || chart.timeScale().getVisibleLogicalRange();
+          if (finalRange) syncAllSubRanges(finalRange, null);
+          scheduleOverlayDraw();
+        });
+      } else if (prevRange) {
+        syncAllSubRanges(prevRange, null);
       }
-      recomputeAllIndicators();
     }
 
     state.lastZonesHash = "";
@@ -2819,6 +2896,10 @@
       fetchStateFallback();
       return;
     }
+    // CRITICAL: Drop stale in-flight ticks from a previous timeframe or market during switches!
+    if (tick.timeframe && tick.timeframe !== state.tf) return;
+    if (tick.timeframe && state.loadedTf && tick.timeframe !== state.loadedTf) return;
+    if (tick.market && tick.market !== state.market) return;
 
     state.snapshot.status = tick.status;
     state.snapshot.tickers = tick.tickers;
@@ -2830,37 +2911,41 @@
     const bar = tick.last_candle;
     if (bar && bar.time) {
       const prev = state.candles[state.candles.length - 1];
-      if (prev && bar.time === prev.time) {
-        state.candles[state.candles.length - 1] = bar;
-      } else if (!prev || bar.time > prev.time) {
-        state.candles.push(bar);
-        if (state.candles.length > 6000) state.candles.shift();
+      if (!prev || bar.time >= prev.time) {
+        if (prev && bar.time === prev.time) {
+          state.candles[state.candles.length - 1] = bar;
+        } else {
+          state.candles.push(bar);
+          state.oscTimes.push(bar.time);
+          if (state.candles.length > 6000) {
+            state.candles.shift();
+            state.oscTimes.shift();
+          }
+        }
+        try {
+          candleSeries.update({
+            time: bar.time,
+            open: bar.open,
+            high: bar.high,
+            low: bar.low,
+            close: bar.close,
+          });
+          volumeSeries.update({
+            time: bar.time,
+            value: bar.volume,
+            color: bar.close >= bar.open ? hexToRgba(theme.candleUp, 0.35) : hexToRgba(theme.candleDown, 0.35),
+          });
+        } catch (_) {}
       }
-      candleSeries.update({
-        time: bar.time,
-        open: bar.open,
-        high: bar.high,
-        low: bar.low,
-        close: bar.close,
-      });
-      volumeSeries.update({
-        time: bar.time,
-        value: bar.volume,
-        color: bar.close >= bar.open ? hexToRgba(theme.candleUp, 0.35) : hexToRgba(theme.candleDown, 0.35),
-      });
     }
 
     // Incremental RSI / CCI update
     if (tick.osc_tick) {
-      if (tick.osc_tick.rsi) {
+      const lastCandleT = state.candles.length ? state.candles[state.candles.length - 1].time : 0;
+      if (tick.osc_tick.rsi && tick.osc_tick.rsi.time >= lastCandleT) {
         try { rsiSeries.update(tick.osc_tick.rsi); } catch (_) {}
-        const rt = tick.osc_tick.rsi.time;
-        if (rt && state.oscTimes.length) {
-          const lastRt = state.oscTimes[state.oscTimes.length - 1];
-          if (rt > lastRt) state.oscTimes.push(rt);
-        }
       }
-      if (tick.osc_tick.cci) {
+      if (tick.osc_tick.cci && tick.osc_tick.cci.time >= lastCandleT) {
         try { cciSeries.update(tick.osc_tick.cci); } catch (_) {}
       }
       updateOscBadges(tick.osc_tick.rsi?.value, tick.osc_tick.cci?.value);
@@ -3736,6 +3821,11 @@
   // WebSocket Connection + REST Fallback
   // ------------------------------------------------------------------
   function sendConfig() {
+    if (state.cfgFallbackTimer) {
+      clearTimeout(state.cfgFallbackTimer);
+      state.cfgFallbackTimer = null;
+    }
+    const wantKey = `${state.market}-${state.tf}`;
     if (state.ws && state.ws.readyState === WebSocket.OPEN) {
       state.ws.send(
         JSON.stringify({
@@ -3746,6 +3836,12 @@
           whale_usd: Number($("whale-threshold").value || 40000),
         })
       );
+      // Safety fallback on flaky mobile connections: if WS snapshot doesn't land in 2.5s, fetch via REST
+      state.cfgFallbackTimer = setTimeout(() => {
+        if (`${state.market}-${state.tf}` === wantKey && state.lastCandleSetKey !== wantKey) {
+          fetchStateFallback();
+        }
+      }, 2500);
     } else {
       fetchStateFallback();
     }
@@ -4273,6 +4369,7 @@
     if (open) {
       openAlertsDrawer(false);
       openIndicatorsDrawer(false);
+      openInstallDrawer(false);
     }
     $("theme-backdrop")?.classList.toggle("is-open", open);
     $("theme-drawer")?.classList.toggle("is-open", open);
@@ -4894,6 +4991,7 @@
     if (open) {
       openThemeDrawer(false);
       openIndicatorsDrawer(false);
+      openInstallDrawer(false);
       if (presetChart && $("alert-chart")) {
         $("alert-chart").value = presetChart;
       } else if ($("alert-chart") && !presetChart) {
@@ -5684,115 +5782,128 @@
     });
   }
 
-  function recomputeAllIndicators() {
+  function recomputeAllIndicators(skipRangeSync = false) {
     const candles = state.candles;
     if (!candles || candles.length < 15) return;
 
-    if (activeInds.ema20) ema20Series.setData(calcEma(candles, 20));
-    if (activeInds.ema50) ema50Series.setData(calcEma(candles, 50));
-    if (activeInds.ema200) ema200Series.setData(calcEma(candles, 200));
-    if (activeInds.bb) {
-      const bb = calcBollinger(candles, 20, 2);
-      bbUpperSeries.setData(bb.upper);
-      bbMidSeries.setData(bb.mid);
-      bbLowerSeries.setData(bb.lower);
-    }
-    if (activeInds.vwap) vwapSeries.setData(calcRollingVwap(candles, 24));
-    if (activeInds.supertrend) supertrendSeries.setData(calcSuperTrend(candles, 10, 3));
-    if (activeInds.ribbon) {
-      const rb = calcTrendRibbon(candles);
-      state.ribbonData = rb.cloud;
-      rb.bands.forEach((bData, idx) => {
-        if (ribbonSeriesList[idx] && bData.length) ribbonSeriesList[idx].setData(bData);
-      });
-    } else {
-      state.ribbonData = null;
-    }
+    const prevRange = !skipRangeSync ? chart.timeScale().getVisibleLogicalRange() : null;
 
-    if (activeInds.rinsignal) {
-      const rs = calcRinSignalPro(candles);
-      state.rinSigData = rs;
-      if (rs.series.length) {
-        rinsigSeries.setData(rs.series);
-        const lastPt = rs.series[rs.series.length - 1];
-        const lastSig = rs.signals.length ? rs.signals[rs.signals.length - 1] : null;
-        const barsAgo = lastSig ? (candles.length - 1 - lastSig.barIdx) : 999;
-        const stPill = $("rinsig-state-pill");
-        if (stPill) {
-          if (lastSig && barsAgo <= 5) {
-            const isL = lastSig.side === "long";
-            stPill.textContent = isL
-              ? (lastSig.isDiv ? "🟢 ЛОНГ ★ ДИВ" : "🟢 ЛОНГ")
-              : (lastSig.isDiv ? "🔴 ШОРТ ★ ДИВ" : "🔴 ШОРТ");
-            stPill.className = `osc-pill ${isL ? "oversold" : "overbought"}`;
-          } else {
-            const v = lastPt.value;
-            stPill.textContent = v >= 70 ? `Перекуп. (${v.toFixed(0)})` : v <= 30 ? `Перепрод. (${v.toFixed(0)})` : `Ожидание (${v.toFixed(0)})`;
-            stPill.className = `osc-pill ${v >= 70 ? "overbought" : v <= 30 ? "oversold" : "rsi"}`;
+    // Wrap ALL indicator setData() calls so subchart data refreshes NEVER hijack the main BTC chart range!
+    withRangeSyncPaused(() => {
+      if (activeInds.ema20) ema20Series.setData(calcEma(candles, 20));
+      if (activeInds.ema50) ema50Series.setData(calcEma(candles, 50));
+      if (activeInds.ema200) ema200Series.setData(calcEma(candles, 200));
+      if (activeInds.bb) {
+        const bb = calcBollinger(candles, 20, 2);
+        bbUpperSeries.setData(bb.upper);
+        bbMidSeries.setData(bb.mid);
+        bbLowerSeries.setData(bb.lower);
+      }
+      if (activeInds.vwap) vwapSeries.setData(calcRollingVwap(candles, 24));
+      if (activeInds.supertrend) supertrendSeries.setData(calcSuperTrend(candles, 10, 3));
+      if (activeInds.ribbon) {
+        const rb = calcTrendRibbon(candles);
+        state.ribbonData = rb.cloud;
+        rb.bands.forEach((bData, idx) => {
+          if (ribbonSeriesList[idx] && bData.length) ribbonSeriesList[idx].setData(bData);
+        });
+      } else {
+        state.ribbonData = null;
+      }
+
+      if (activeInds.rinsignal) {
+        const rs = calcRinSignalPro(candles);
+        state.rinSigData = rs;
+        if (rs.series.length) {
+          rinsigSeries.setData(rs.series);
+          const lastPt = rs.series[rs.series.length - 1];
+          const lastSig = rs.signals.length ? rs.signals[rs.signals.length - 1] : null;
+          const barsAgo = lastSig ? (candles.length - 1 - lastSig.barIdx) : 999;
+          const stPill = $("rinsig-state-pill");
+          if (stPill) {
+            if (lastSig && barsAgo <= 5) {
+              const isL = lastSig.side === "long";
+              stPill.textContent = isL
+                ? (lastSig.isDiv ? "🟢 ЛОНГ ★" : "🟢 ЛОНГ")
+                : (lastSig.isDiv ? "🔴 ШОРТ ★" : "🔴 ШОРТ");
+              stPill.className = `osc-pill ${isL ? "oversold" : "overbought"}`;
+            } else {
+              const v = lastPt.value;
+              const isMob = window.innerWidth <= 768;
+              stPill.textContent = isMob
+                ? (v >= 70 ? `Перекуп. ${v.toFixed(0)}` : v <= 30 ? `Перепрод. ${v.toFixed(0)}` : `${v.toFixed(0)}`)
+                : (v >= 70 ? `Перекуп. (${v.toFixed(0)})` : v <= 30 ? `Перепрод. (${v.toFixed(0)})` : `Ожидание (${v.toFixed(0)})`);
+              stPill.className = `osc-pill ${v >= 70 ? "overbought" : v <= 30 ? "oversold" : "rsi"}`;
+            }
+          }
+          const wrPill = $("rinsig-wr-pill");
+          if (wrPill) {
+            const isMob = window.innerWidth <= 768;
+            wrPill.textContent = rs.winrate !== null
+              ? (isMob ? `${rs.winrate}% (${rs.wins}/${rs.total})` : `Отработка: ${rs.winrate}% (${rs.wins}/${rs.total})`)
+              : (isMob ? `${rs.signals.length} сигн.` : `Сигналов: ${rs.signals.length}`);
           }
         }
-        const wrPill = $("rinsig-wr-pill");
-        if (wrPill) {
-          wrPill.textContent = rs.winrate !== null
-            ? `Отработка: ${rs.winrate}% (${rs.wins}/${rs.total})`
-            : `Сигналов: ${rs.signals.length}`;
+      } else {
+        state.rinSigData = { series: [], signals: [], winrate: null, wins: 0, total: 0 };
+      }
+
+      if (activeInds.rsi) {
+        const rsiArr = state.snapshot?.oscillators?.rsi?.length >= candles.length - 25
+          ? state.snapshot.oscillators.rsi
+          : computeOscillatorsClient(candles).rsi;
+        state.rsiDivergences = computeRsiDivergences(candles, rsiArr);
+      } else {
+        state.rsiDivergences = [];
+      }
+
+      if (activeInds.macd) {
+        const m = calcMacd(candles);
+        if (m.macd.length) {
+          macdHistSeries.setData(padSeriesToCandles(candles, m.hist));
+          macdLineSeries.setData(padSeriesToCandles(candles, m.macd));
+          macdSigSeries.setData(padSeriesToCandles(candles, m.signal));
+          const lm = m.macd[m.macd.length - 1].value;
+          const ls = m.signal[m.signal.length - 1].value;
+          if ($("macd-val")) $("macd-val").textContent = `MACD: ${lm >= 0 ? "+" : ""}${lm.toFixed(1)}`;
+          if ($("macd-sig-val")) $("macd-sig-val").textContent = `Sig: ${ls >= 0 ? "+" : ""}${ls.toFixed(1)}`;
         }
       }
-    } else {
-      state.rinSigData = { series: [], signals: [], winrate: null, wins: 0, total: 0 };
-    }
 
-    if (activeInds.rsi) {
-      const rsiArr = state.snapshot?.oscillators?.rsi?.length >= candles.length - 25
-        ? state.snapshot.oscillators.rsi
-        : computeOscillatorsClient(candles).rsi;
-      state.rsiDivergences = computeRsiDivergences(candles, rsiArr);
-    } else {
-      state.rsiDivergences = [];
-    }
-
-    if (activeInds.macd) {
-      const m = calcMacd(candles);
-      if (m.macd.length) {
-        macdHistSeries.setData(m.hist);
-        macdLineSeries.setData(m.macd);
-        macdSigSeries.setData(m.signal);
-        const lm = m.macd[m.macd.length - 1].value;
-        const ls = m.signal[m.signal.length - 1].value;
-        if ($("macd-val")) $("macd-val").textContent = `MACD: ${lm >= 0 ? "+" : ""}${lm.toFixed(1)}`;
-        if ($("macd-sig-val")) $("macd-sig-val").textContent = `Sig: ${ls >= 0 ? "+" : ""}${ls.toFixed(1)}`;
-      }
-    }
-
-    if (activeInds.stoch) {
-      const st = calcStochRsi(candles);
-      if (st.k.length) {
-        stochKSeries.setData(st.k);
-        stochDSeries.setData(st.d);
-        const lk = st.k[st.k.length - 1].value;
-        const ld = st.d.length ? st.d[st.d.length - 1].value : lk;
-        if ($("stoch-k-val")) $("stoch-k-val").textContent = `%K: ${lk.toFixed(1)}`;
-        if ($("stoch-d-val")) $("stoch-d-val").textContent = `%D: ${ld.toFixed(1)}`;
-      }
-    }
-
-    if (activeInds.squeeze) {
-      const sq = calcSqueezeMomentum(candles);
-      if (sq.hist.length) {
-        squeezeHistSeries.setData(sq.hist);
-        squeezeZeroSeries.setData(sq.dots);
-        const lastH = sq.hist[sq.hist.length - 1].value;
-        const mv = $("squeeze-val");
-        if (mv) {
-          mv.textContent = `Mom: ${lastH >= 0 ? "+" : ""}${lastH.toFixed(0)}`;
-          mv.className = `osc-pill ${lastH >= 0 ? "oversold" : "overbought"}`;
-        }
-        const sv = $("squeeze-state-val");
-        if (sv) {
-          sv.textContent = sq.lastSqueeze ? "● Сжатие (Squeeze)" : "● Выход импульса";
-          sv.className = `osc-pill ${sq.lastSqueeze ? "overbought" : "oversold"}`;
+      if (activeInds.stoch) {
+        const st = calcStochRsi(candles);
+        if (st.k.length) {
+          stochKSeries.setData(padSeriesToCandles(candles, st.k));
+          stochDSeries.setData(padSeriesToCandles(candles, st.d));
+          const lk = st.k[st.k.length - 1].value;
+          const ld = st.d.length ? st.d[st.d.length - 1].value : lk;
+          if ($("stoch-k-val")) $("stoch-k-val").textContent = `%K: ${lk.toFixed(1)}`;
+          if ($("stoch-d-val")) $("stoch-d-val").textContent = `%D: ${ld.toFixed(1)}`;
         }
       }
+
+      if (activeInds.squeeze) {
+        const sq = calcSqueezeMomentum(candles);
+        if (sq.hist.length) {
+          squeezeHistSeries.setData(padSeriesToCandles(candles, sq.hist));
+          squeezeZeroSeries.setData(padSeriesToCandles(candles, sq.dots));
+          const lastH = sq.hist[sq.hist.length - 1].value;
+          const mv = $("squeeze-val");
+          if (mv) {
+            mv.textContent = `Mom: ${lastH >= 0 ? "+" : ""}${lastH.toFixed(0)}`;
+            mv.className = `osc-pill ${lastH >= 0 ? "oversold" : "overbought"}`;
+          }
+          const sv = $("squeeze-state-val");
+          if (sv) {
+            sv.textContent = sq.lastSqueeze ? "● Сжатие (Squeeze)" : "● Выход импульса";
+            sv.className = `osc-pill ${sq.lastSqueeze ? "overbought" : "oversold"}`;
+          }
+        }
+      }
+    });
+
+    if (!skipRangeSync && prevRange) {
+      syncAllSubRanges(prevRange, chart);
     }
 
     scheduleOverlayDraw();
@@ -5812,6 +5923,7 @@
     if (open) {
       openThemeDrawer(false);
       openAlertsDrawer(false);
+      openInstallDrawer(false);
       const s = $("ind-search");
       if (s) s.value = "";
       document.querySelectorAll(".ind-row").forEach((r) => r.classList.remove("search-hidden"));
@@ -6062,12 +6174,14 @@
       openThemeDrawer(false);
       openAlertsDrawer(false);
       openIndicatorsDrawer(false);
+      openInstallDrawer(false);
     }
   });
 
   applyIndicatorVisibility();
   syncTvMobileBar();
 
+  // Always-visible "📲 Установить" button whenever viewing in a browser (hides ONLY inside installed standalone PWA!)
   let deferredInstallPrompt = null;
   const installBtn = $("btn-pwa-install");
   const pwaToast = $("pwa-toast");
@@ -6082,8 +6196,42 @@
 
   const isStandalone = window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true;
   const isIos = /iphone|ipad|ipod/i.test(navigator.userAgent);
-  if (isIos && !isStandalone && installBtn) {
-    installBtn.classList.remove("hidden");
+  const isAndroid = /android/i.test(navigator.userAgent);
+  const detectedPlatform = isIos ? "ios" : isAndroid ? "android" : "desktop";
+
+  function openInstallDrawer(open) {
+    $("install-backdrop")?.classList.toggle("is-open", open);
+    $("install-drawer")?.classList.toggle("is-open", open);
+    if (open) {
+      openThemeDrawer(false);
+      openAlertsDrawer(false);
+      openIndicatorsDrawer(false);
+      $("install-native-box")?.classList.toggle("hidden", !deferredInstallPrompt);
+      document.querySelectorAll(".install-platform-card").forEach((card) => {
+        card.classList.toggle("recommended", card.dataset.platform === detectedPlatform);
+      });
+    }
+  }
+
+  $("btn-install-close")?.addEventListener("click", () => openInstallDrawer(false));
+  $("btn-install-done")?.addEventListener("click", () => openInstallDrawer(false));
+  $("install-backdrop")?.addEventListener("click", () => openInstallDrawer(false));
+
+  if (installBtn) {
+    installBtn.classList.toggle("hidden", isStandalone);
+  }
+
+  async function triggerNativeInstall() {
+    if (!deferredInstallPrompt) return false;
+    deferredInstallPrompt.prompt();
+    const choice = await deferredInstallPrompt.userChoice;
+    deferredInstallPrompt = null;
+    $("install-native-box")?.classList.add("hidden");
+    if (choice.outcome === "accepted") {
+      if (installBtn) installBtn.classList.add("hidden");
+      openInstallDrawer(false);
+    }
+    return true;
   }
 
   window.addEventListener("beforeinstallprompt", (e) => {
@@ -6092,27 +6240,26 @@
     if (installBtn && !isStandalone) {
       installBtn.classList.remove("hidden");
     }
+    $("install-native-box")?.classList.remove("hidden");
   });
 
   window.addEventListener("appinstalled", () => {
     deferredInstallPrompt = null;
     if (installBtn) installBtn.classList.add("hidden");
+    openInstallDrawer(false);
     showPwaToast("Приложение RinTradeView установлено!");
+  });
+
+  $("btn-install-native")?.addEventListener("click", async () => {
+    await triggerNativeInstall();
   });
 
   if (installBtn) {
     installBtn.addEventListener("click", async () => {
       if (deferredInstallPrompt) {
-        deferredInstallPrompt.prompt();
-        const choice = await deferredInstallPrompt.userChoice;
-        if (choice.outcome === "accepted") {
-          installBtn.classList.add("hidden");
-        }
-        deferredInstallPrompt = null;
-      } else if (isIos) {
-        showPwaToast("В Safari нажмите «Поделиться» (↑) → «На экран „Домой“», чтобы установить приложение.");
+        await triggerNativeInstall();
       } else {
-        showPwaToast("Откройте меню браузера (⋮) → «Установить приложение» / «Добавить на главный экран».");
+        openInstallDrawer(true);
       }
     });
   }
