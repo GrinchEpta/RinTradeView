@@ -696,6 +696,18 @@
   let overlayRaf = null;
   let lastMobileScaleMode = null;
 
+  function getUnlockedChartOpts() {
+    const isMobile = window.innerWidth <= 768;
+    return {
+      handleScroll: isMobile
+        ? { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false }
+        : true,
+      handleScale: isMobile
+        ? { mouseWheel: true, pinch: true, axisPressedMouseMove: { time: true, price: false }, axisDoubleClickReset: { time: true, price: true } }
+        : true,
+    };
+  }
+
   function applyResponsiveChartScales(force = false) {
     const isMobile = window.innerWidth <= 768;
     if (!force && isMobile === lastMobileScaleMode) return;
@@ -704,8 +716,12 @@
     const fontFam = isMobile
       ? "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif"
       : "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
+    const interactionOpts = state.drawTool === "cursor" && !draggingHandle
+      ? getUnlockedChartOpts()
+      : { handleScroll: false, handleScale: false };
 
     chart.applyOptions({
+      ...interactionOpts,
       layout: {
         fontSize: isMobile ? 8.5 : 11,
         fontFamily: fontFam,
@@ -728,6 +744,7 @@
     });
 
     oscChart.applyOptions({
+      ...interactionOpts,
       layout: {
         fontSize: isMobile ? 8.5 : 10,
         fontFamily: fontFam,
@@ -751,6 +768,7 @@
     cciSeries.applyOptions({ priceFormat: oscFmt });
 
     oiChart.applyOptions({
+      ...getUnlockedChartOpts(),
       layout: {
         fontSize: isMobile ? 8.5 : 10.5,
         fontFamily: fontFam,
@@ -771,6 +789,7 @@
     });
 
     fundingChart.applyOptions({
+      ...getUnlockedChartOpts(),
       layout: {
         fontSize: isMobile ? 8.5 : 10.5,
         fontFamily: fontFam,
@@ -807,9 +826,9 @@
   }
 
   function getMobileAxisTrim() {
-    // Lightweight Charts enforces a 54px minimum priceScale width even when compact 8.5px labels only need ~36px.
-    // On smartphones, extending the chart width by 15px inside overflow:hidden trims only the empty right-side dead space -> sleek ~39px strip!
-    return window.innerWidth <= 768 ? 15 : 0;
+    // Lightweight Charts enforces a 54px minimum priceScale width even when compact 8.5px labels only need ~42px.
+    // Trimming 9px gives a crisp ~45px strip that never clips 5-digit prices on Android Roboto or iOS SF Pro!
+    return window.innerWidth <= 768 ? 9 : 0;
   }
 
   function resizeChart() {
@@ -914,7 +933,8 @@
     let activePointerId = null;
 
     const onMove = (e) => {
-      if (activePointerId === null) return;
+      if (activePointerId === null || e.pointerId !== activePointerId) return;
+      e.preventDefault();
       const dy = e.clientY - startY;
       const nextH = Math.max(minH, Math.min(maxH, Math.round(startH + dy)));
       targetEl.style.height = `${nextH}px`;
@@ -922,7 +942,7 @@
     };
 
     const onUp = (e) => {
-      if (activePointerId === null) return;
+      if (activePointerId === null || (e && e.pointerId !== activePointerId)) return;
       activePointerId = null;
       handle.classList.remove("dragging");
       document.body.classList.remove("resizing-chart");
@@ -935,13 +955,19 @@
     };
 
     handle.addEventListener("pointerdown", (e) => {
+      // On touch/pen devices, ONLY allow resizing when grabbing directly on the centered grip pill (<span>)!
+      // Touches to the left or right pass straight through to smooth vertical page scrolling.
+      if (e.pointerType !== "mouse" && !e.target.closest(".resize-handle > span")) {
+        return;
+      }
       e.preventDefault();
       activePointerId = e.pointerId;
       startY = e.clientY;
       startH = targetEl.getBoundingClientRect().height;
       handle.classList.add("dragging");
       document.body.classList.add("resizing-chart");
-      window.addEventListener("pointermove", onMove);
+      try { e.target.setPointerCapture(e.pointerId); } catch (_) {}
+      window.addEventListener("pointermove", onMove, { passive: false });
       window.addEventListener("pointerup", onUp);
       window.addEventListener("pointercancel", onUp);
     });
@@ -1452,14 +1478,14 @@
         ctx.lineTo(rightX, g.y);
         ctx.stroke();
 
-        // Crisp value pill on edge
+        // Crisp value pill on edge (auto-contrast white/dark text for dark/light drawing colors!)
         const valTxt = meta.fmtVal(d.value);
         ctx.font = "700 10px ui-monospace, Consolas, monospace";
         const tw = ctx.measureText(valTxt).width;
         const bx = rightX - tw - 12;
         ctx.fillStyle = col;
         ctx.fillRect(bx, g.y - 8, tw + 10, 16);
-        ctx.fillStyle = "#0b0f17";
+        ctx.fillStyle = isLightHex(col) ? "#0b0f17" : "#ffffff";
         ctx.textAlign = "left";
         ctx.textBaseline = "middle";
         ctx.fillText(valTxt, bx + 5, g.y);
@@ -1484,10 +1510,11 @@
         // Endpoint handles when selected or drafting
         if (isSel || isDraft) {
           ctx.setLineDash([]);
+          const handleBg = isLightHex(theme.btcBg) ? "#ffffff" : "#0c111b";
           for (const [hx, hy] of [[g.x1, g.y1], [g.x2, g.y2]]) {
             ctx.beginPath();
             ctx.arc(hx, hy, 5, 0, Math.PI * 2);
-            ctx.fillStyle = "#0c111b";
+            ctx.fillStyle = handleBg;
             ctx.fill();
             ctx.lineWidth = 2;
             ctx.strokeStyle = col;
@@ -1563,9 +1590,19 @@
   }
 
   function setChartInteractionLocked(locked) {
-    const opts = { handleScroll: !locked, handleScale: !locked };
+    const opts = locked
+      ? { handleScroll: false, handleScale: false }
+      : getUnlockedChartOpts();
     chart.applyOptions(opts);
     oscChart.applyOptions(opts);
+  }
+
+  function showLockBadge(visible, text = "🔒 График зафиксирован — рисуйте") {
+    const lockBadge = $("draw-lock-badge");
+    if (!lockBadge) return;
+    const span = lockBadge.querySelector("span");
+    if (span) span.textContent = text;
+    lockBadge.classList.toggle("hidden", !visible);
   }
 
   function setDrawTool(tool) {
@@ -1595,8 +1632,7 @@
     // Lock pan & pinch-zoom on charts so smartphones NEVER slip or zoom while drawing!
     setChartInteractionLocked(isDrawing);
 
-    const lockBadge = $("draw-lock-badge");
-    if (lockBadge) lockBadge.classList.toggle("hidden", !isDrawing);
+    showLockBadge(isDrawing, "🔒 График зафиксирован — рисуйте");
 
     const hints = {
       cursor: "",
@@ -1760,12 +1796,117 @@
       }
     });
 
-    // 2. Selecting & dragging existing lines in Cursor mode (locks chart while dragging!)
+    // 2. Selecting & dragging existing lines in Cursor mode:
+    //    - Mouse (desktop): instant click & drag
+    //    - Touch (smartphone/tablet): requires LONG-PRESS (350ms hold without moving) so scrolling NEVER accidentally shifts lines!
+    let touchHoldTimer = null;
+
+    function beginLineDrag(targetDrawing, dragPart, startClientX, startClientY, activePointerId, isTouchDrag) {
+      setChartInteractionLocked(true);
+      wrap.classList.add("line-dragging");
+      if (isTouchDrag) {
+        try { navigator.vibrate?.(25); } catch (_) {}
+        showLockBadge(true, "✏️ Двигайте линию (отпустите для сохранения)");
+      }
+      const rect0 = wrap.getBoundingClientRect();
+      const x0 = startClientX - rect0.left;
+      const y0 = startClientY - rect0.top;
+      const meta0 = getTargetMeta(chartKey);
+      const series0 = meta0.getSeries(targetDrawing.oscScale);
+      const startVal = series0.coordinateToPrice(y0);
+      const startTime = xToDataTime(meta0, x0);
+
+      draggingHandle = {
+        id: targetDrawing.id,
+        chartKey,
+        part: dragPart,
+        pointerId: activePointerId,
+        startVal,
+        startTime,
+        origP1: targetDrawing.p1 ? { ...targetDrawing.p1 } : null,
+        origP2: targetDrawing.p2 ? { ...targetDrawing.p2 } : null,
+      };
+
+      const onDragMove = (ev) => {
+        if (!draggingHandle || (ev.pointerId !== undefined && ev.pointerId !== draggingHandle.pointerId)) return;
+        ev.preventDefault();
+        const dObj = state.drawings.find((it) => it.id === draggingHandle.id);
+        if (!dObj) return;
+        const meta = getTargetMeta(draggingHandle.chartKey);
+        const r = wrap.getBoundingClientRect();
+        const mx = ev.clientX - r.left;
+        const my = ev.clientY - r.top;
+        const series = meta.getSeries(dObj.oscScale);
+        const v = series.coordinateToPrice(my);
+        if (v === null || !Number.isFinite(v)) return;
+
+        if (draggingHandle.part === "hline") {
+          dObj.value = Number(v.toFixed(2));
+        } else if (draggingHandle.part === "body" && draggingHandle.origP1 && draggingHandle.origP2) {
+          const t = xToDataTime(meta, mx);
+          const dVal = draggingHandle.startVal !== null ? (v - draggingHandle.startVal) : 0;
+          const dTime = (t !== null && draggingHandle.startTime !== null) ? (t - draggingHandle.startTime) : 0;
+          dObj.p1 = {
+            time: draggingHandle.origP1.time + dTime,
+            value: Number((draggingHandle.origP1.value + dVal).toFixed(2)),
+          };
+          dObj.p2 = {
+            time: draggingHandle.origP2.time + dTime,
+            value: Number((draggingHandle.origP2.value + dVal).toFixed(2)),
+          };
+        } else {
+          const t = xToDataTime(meta, mx);
+          if (t !== null) {
+            dObj[draggingHandle.part] = { time: t, value: Number(v.toFixed(2)) };
+          }
+        }
+        scheduleOverlayDraw();
+      };
+
+      const onDragUp = (ev) => {
+        if (draggingHandle && ev && ev.pointerId !== undefined && ev.pointerId !== draggingHandle.pointerId) return;
+        draggingHandle = null;
+        wrap.classList.remove("line-dragging");
+        setChartInteractionLocked(state.drawTool !== "cursor");
+        if (state.drawTool === "cursor") showLockBadge(false);
+        window.removeEventListener("pointermove", onDragMove);
+        window.removeEventListener("pointerup", onDragUp);
+        window.removeEventListener("pointercancel", onDragUp);
+        saveDrawings();
+        scheduleOverlayDraw();
+      };
+
+      window.addEventListener("pointermove", onDragMove, { passive: false });
+      window.addEventListener("pointerup", onDragUp);
+      window.addEventListener("pointercancel", onDragUp);
+    }
+
+    // Prevent Android/iOS browser scroll & long-press menu once touch hold activates line dragging!
+    wrap.addEventListener(
+      "touchmove",
+      (e) => {
+        if (draggingHandle && draggingHandle.chartKey === chartKey) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      },
+      { passive: false, capture: true }
+    );
+    wrap.addEventListener("contextmenu", (e) => {
+      if (draggingHandle || touchHoldTimer || state.drawTool !== "cursor") {
+        e.preventDefault();
+      }
+    });
+
     wrap.addEventListener(
       "pointerdown",
       (e) => {
         if (state.drawTool !== "cursor") return;
         if (e.pointerType === "mouse" && e.button !== 0) return;
+        if (touchHoldTimer) {
+          clearTimeout(touchHoldTimer);
+          touchHoldTimer = null;
+        }
         const rect = wrap.getBoundingClientRect();
         const x = e.clientX - rect.left;
         const y = e.clientY - rect.top;
@@ -1778,13 +1919,58 @@
             updateDrawButtons();
             scheduleOverlayDraw();
           }
-          return; // Let Lightweight Charts pan normally!
+          return; // Let Lightweight Charts / page scroll normally!
         }
 
         let targetDrawing = hit.d;
         let dragPart = hit.part;
 
-        // Ctrl/Cmd + Drag directly clones the line and drags the parallel copy!
+        // TOUCH / SMARTPHONE PROTECTION: require 350ms stationary hold to select & move a line!
+        // Any normal swipe/scroll immediately cancels the timer so lines NEVER shift by accident.
+        if (isTouch) {
+          const downClientX = e.clientX;
+          const downClientY = e.clientY;
+          const pid = e.pointerId;
+          let latestX = downClientX;
+          let latestY = downClientY;
+
+          const cancelHold = () => {
+            if (touchHoldTimer) {
+              clearTimeout(touchHoldTimer);
+              touchHoldTimer = null;
+            }
+            window.removeEventListener("pointermove", onWaitMove);
+            window.removeEventListener("pointerup", cancelHold);
+            window.removeEventListener("pointercancel", cancelHold);
+          };
+
+          const onWaitMove = (mv) => {
+            if (mv.pointerId !== pid) return;
+            latestX = mv.clientX;
+            latestY = mv.clientY;
+            if (Math.hypot(mv.clientX - downClientX, mv.clientY - downClientY) > 10) {
+              cancelHold(); // User is scrolling/panning -> do NOT grab the line!
+            }
+          };
+
+          window.addEventListener("pointermove", onWaitMove, { passive: true });
+          window.addEventListener("pointerup", cancelHold);
+          window.addEventListener("pointercancel", cancelHold);
+
+          touchHoldTimer = setTimeout(() => {
+            touchHoldTimer = null;
+            window.removeEventListener("pointermove", onWaitMove);
+            window.removeEventListener("pointerup", cancelHold);
+            window.removeEventListener("pointercancel", cancelHold);
+            state.selectedDrawId = targetDrawing.id;
+            updateDrawButtons();
+            scheduleOverlayDraw();
+            beginLineDrag(targetDrawing, dragPart, latestX, latestY, pid, true);
+          }, 350);
+          return;
+        }
+
+        // DESKTOP MOUSE: instant click-select & drag (Ctrl/Cmd+Drag clones parallel copy)
         if ((e.ctrlKey || e.metaKey) && (hit.part === "body" || hit.part === "hline")) {
           const cloned = cloneDrawing(hit.d, 0);
           if (cloned) {
@@ -1799,70 +1985,7 @@
         if (dragPart === "p1" || dragPart === "p2" || dragPart === "hline" || dragPart === "body") {
           e.preventDefault();
           e.stopPropagation();
-          setChartInteractionLocked(true);
-          const meta0 = getTargetMeta(chartKey);
-          const series0 = meta0.getSeries(targetDrawing.oscScale);
-          const startVal = series0.coordinateToPrice(y);
-          const startTime = xToDataTime(meta0, x);
-
-          draggingHandle = {
-            id: targetDrawing.id,
-            chartKey,
-            part: dragPart,
-            startVal,
-            startTime,
-            origP1: targetDrawing.p1 ? { ...targetDrawing.p1 } : null,
-            origP2: targetDrawing.p2 ? { ...targetDrawing.p2 } : null,
-          };
-
-          const onDragMove = (ev) => {
-            if (!draggingHandle) return;
-            ev.preventDefault();
-            const dObj = state.drawings.find((it) => it.id === draggingHandle.id);
-            if (!dObj) return;
-            const meta = getTargetMeta(draggingHandle.chartKey);
-            const r = wrap.getBoundingClientRect();
-            const mx = ev.clientX - r.left;
-            const my = ev.clientY - r.top;
-            const series = meta.getSeries(dObj.oscScale);
-            const v = series.coordinateToPrice(my);
-            if (v === null || !Number.isFinite(v)) return;
-
-            if (draggingHandle.part === "hline") {
-              dObj.value = Number(v.toFixed(2));
-            } else if (draggingHandle.part === "body" && draggingHandle.origP1 && draggingHandle.origP2) {
-              const t = xToDataTime(meta, mx);
-              const dVal = draggingHandle.startVal !== null ? (v - draggingHandle.startVal) : 0;
-              const dTime = (t !== null && draggingHandle.startTime !== null) ? (t - draggingHandle.startTime) : 0;
-              dObj.p1 = {
-                time: draggingHandle.origP1.time + dTime,
-                value: Number((draggingHandle.origP1.value + dVal).toFixed(2)),
-              };
-              dObj.p2 = {
-                time: draggingHandle.origP2.time + dTime,
-                value: Number((draggingHandle.origP2.value + dVal).toFixed(2)),
-              };
-            } else {
-              const t = xToDataTime(meta, mx);
-              if (t !== null) {
-                dObj[draggingHandle.part] = { time: t, value: Number(v.toFixed(2)) };
-              }
-            }
-            scheduleOverlayDraw();
-          };
-
-          const onDragUp = () => {
-            draggingHandle = null;
-            setChartInteractionLocked(false);
-            window.removeEventListener("pointermove", onDragMove);
-            window.removeEventListener("pointerup", onDragUp);
-            window.removeEventListener("pointercancel", onDragUp);
-            saveDrawings();
-          };
-
-          window.addEventListener("pointermove", onDragMove, { passive: false });
-          window.addEventListener("pointerup", onDragUp);
-          window.addEventListener("pointercancel", onDragUp);
+          beginLineDrag(targetDrawing, dragPart, e.clientX, e.clientY, e.pointerId, false);
         }
       },
       true

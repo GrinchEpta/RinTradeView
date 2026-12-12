@@ -948,9 +948,9 @@ body.sidebar-collapsed .right-column {
   height: 100%;
 }
 
-/* Tactile Vertical Resize Handles for All 3 Charts */
+/* Tactile Vertical Resize Handles for All Charts */
 .resize-handle {
-  height: 11px;
+  height: 12px;
   background: var(--panel);
   border-top: 1px solid var(--border);
   cursor: ns-resize;
@@ -958,15 +958,26 @@ body.sidebar-collapsed .right-column {
   align-items: center;
   justify-content: center;
   user-select: none;
-  touch-action: none;
+  touch-action: pan-y;
   transition: background 0.15s ease;
 }
 
 .resize-handle span {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 76px;
+  height: 100%;
+  cursor: ns-resize;
+  touch-action: none;
+}
+
+.resize-handle span::before {
+  content: "";
   width: 44px;
-  height: 3px;
+  height: 3.5px;
   border-radius: 999px;
-  background: #334155;
+  background: #475569;
   transition: background 0.15s ease, width 0.15s ease;
 }
 
@@ -975,8 +986,8 @@ body.sidebar-collapsed .right-column {
   background: rgba(59, 130, 246, 0.14);
 }
 
-.resize-handle:hover span,
-.resize-handle.dragging span {
+.resize-handle:hover span::before,
+.resize-handle.dragging span::before {
   background: var(--accent);
   width: 68px;
 }
@@ -1096,6 +1107,13 @@ body.resizing-chart {
 #osc-overlay-canvas.drawing-active {
   pointer-events: auto;
   cursor: crosshair;
+  touch-action: none !important;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.chart-wrap.line-dragging,
+.osc-wrap.line-dragging {
   touch-action: none !important;
   -webkit-user-select: none;
   user-select: none;
@@ -2058,18 +2076,42 @@ body.resizing-chart {
   /* Mobile-friendly chart heights */
   .chart-wrap {
     height: 350px;
+    touch-action: pan-y;
   }
 
   .osc-wrap {
     height: 135px;
+    touch-action: pan-y;
   }
 
   .oi-wrap {
     height: 205px;
+    touch-action: pan-y;
   }
 
   .liq-wrap {
     height: 300px;
+  }
+
+  .funding-wrap {
+    touch-action: pan-y;
+  }
+
+  /* On smartphones, ONLY the centered grip pill resizes height — left/right areas pass vertical scroll to page */
+  .resize-handle {
+    height: 22px;
+    touch-action: pan-y;
+  }
+
+  .resize-handle span {
+    width: 78px;
+    height: 22px;
+    touch-action: none;
+  }
+
+  .resize-handle span::before {
+    width: 48px;
+    height: 4px;
   }
 
   .chart-legend {
