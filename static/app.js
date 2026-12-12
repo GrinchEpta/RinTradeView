@@ -17,6 +17,7 @@
     onlyZoneEvents: false,
     layers: {
       zones: true,
+      compactZones: false,
       poc: true,
       msb: true,
       liq: true,
@@ -25,6 +26,7 @@
     snapshot: null,
     candles: [],
     oscTimes: [],
+    rsiDivergences: [],
     loadedTf: "1h",
     events: [],
     ws: null,
@@ -149,6 +151,28 @@
       oiAreaColor: "#10b981",
       liqBg: "#ffffff",
       frBg: "#ffffff",
+    },
+    graphite: {
+      appBg: "#131722",
+      panelBg: "#1e222d",
+      border: "#363c4e",
+      text: "#e2e8f0",
+      accent: "#2962ff",
+      btcBg: "#565a61",
+      grid: "#474b52",
+      axisText: "#f1f5f9",
+      candleUp: "#ffffff",
+      candleDown: "#0f172a",
+      bull: "#26a69a",
+      bear: "#ef5350",
+      oscBg: "#565a61",
+      rsiColor: "#111827",
+      cciColor: "#38bdf8",
+      oiBg: "#1b202b",
+      oiPriceColor: "#f8fafc",
+      oiAreaColor: "#26a69a",
+      liqBg: "#131722",
+      frBg: "#1b202b",
     },
     amoled: {
       appBg: "#000000",
@@ -300,6 +324,17 @@
     scaleMargins: { top: 0.83, bottom: 0 },
   });
 
+  // Overlay Indicator Series directly on the main BTC chart (toggled via fx Индикаторы)
+  const overlayIndOpts = { priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, visible: false };
+  const ema20Series = chart.addLineSeries({ ...overlayIndOpts, color: "#38bdf8", lineWidth: 1.5 });
+  const ema50Series = chart.addLineSeries({ ...overlayIndOpts, color: "#f59e0b", lineWidth: 1.6 });
+  const ema200Series = chart.addLineSeries({ ...overlayIndOpts, color: "#a855f7", lineWidth: 1.8 });
+  const bbUpperSeries = chart.addLineSeries({ ...overlayIndOpts, color: "rgba(14, 165, 233, 0.72)", lineWidth: 1.2 });
+  const bbMidSeries = chart.addLineSeries({ ...overlayIndOpts, color: "rgba(14, 165, 233, 0.55)", lineWidth: 1, lineStyle: 2 });
+  const bbLowerSeries = chart.addLineSeries({ ...overlayIndOpts, color: "rgba(14, 165, 233, 0.72)", lineWidth: 1.2 });
+  const vwapSeries = chart.addLineSeries({ ...overlayIndOpts, color: "#ec4899", lineWidth: 1.6 });
+  const supertrendSeries = chart.addLineSeries({ ...overlayIndOpts, color: "#10b981", lineWidth: 2 });
+
   // ------------------------------------------------------------------
   // Sub-Chart 1: Synchronized RSI(14) & CCI(20)
   // ------------------------------------------------------------------
@@ -381,6 +416,50 @@
     axisLabelVisible: false,
     title: "",
   });
+
+  // Dynamic Stackable Sub-Chart Panes (MACD, Stochastic RSI, Squeeze Momentum)
+  function createIndicatorSubChart(containerEl) {
+    return LightweightCharts.createChart(containerEl, {
+      layout: {
+        background: { type: "solid", color: "#0c111b" },
+        textColor: "#94a3b8",
+        fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
+        fontSize: 10,
+      },
+      grid: {
+        vertLines: { color: "rgba(34, 46, 68, 0.28)" },
+        horzLines: { color: "rgba(34, 46, 68, 0.28)" },
+      },
+      crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
+      rightPriceScale: { visible: true, borderColor: "#222e44", scaleMargins: { top: 0.12, bottom: 0.12 } },
+      timeScale: { borderColor: "#222e44", timeVisible: true, secondsVisible: false, rightOffset: 10 },
+    });
+  }
+
+  const macdWrap = $("macd-wrap");
+  const macdChart = createIndicatorSubChart($("macd-chart"));
+  const macdHistSeries = macdChart.addHistogramSeries({ priceLineVisible: false, lastValueVisible: false });
+  const macdLineSeries = macdChart.addLineSeries({ color: "#38bdf8", lineWidth: 1.6, priceLineVisible: false, lastValueVisible: true });
+  const macdSigSeries = macdChart.addLineSeries({ color: "#f97316", lineWidth: 1.4, priceLineVisible: false, lastValueVisible: false });
+
+  const stochWrap = $("stoch-wrap");
+  const stochChart = createIndicatorSubChart($("stoch-chart"));
+  const stochKSeries = stochChart.addLineSeries({ color: "#38bdf8", lineWidth: 1.7, priceLineVisible: false, lastValueVisible: true });
+  const stochDSeries = stochChart.addLineSeries({ color: "#f97316", lineWidth: 1.4, priceLineVisible: false, lastValueVisible: false });
+  stochKSeries.createPriceLine({ price: 80, color: "rgba(239, 68, 68, 0.45)", lineWidth: 1, lineStyle: 2, axisLabelVisible: false, title: "" });
+  stochKSeries.createPriceLine({ price: 20, color: "rgba(16, 185, 129, 0.45)", lineWidth: 1, lineStyle: 2, axisLabelVisible: false, title: "" });
+
+  const squeezeWrap = $("squeeze-wrap");
+  const squeezeChart = createIndicatorSubChart($("squeeze-chart"));
+  const squeezeHistSeries = squeezeChart.addHistogramSeries({ priceLineVisible: false, lastValueVisible: true });
+  const squeezeZeroSeries = squeezeChart.addLineSeries({ color: "#22c55e", lineWidth: 2, priceLineVisible: false, lastValueVisible: false });
+
+  const syncedSubCharts = [
+    { chart: oscChart, wrap: oscWrap, cardId: "osc-card" },
+    { chart: macdChart, wrap: macdWrap, cardId: "macd-card" },
+    { chart: stochChart, wrap: stochWrap, cardId: "stoch-card" },
+    { chart: squeezeChart, wrap: squeezeWrap, cardId: "squeeze-card" },
+  ];
 
   // ------------------------------------------------------------------
   // Sub-Chart 2: Minimalist Price vs Open Interest Divergence Chart
@@ -543,20 +622,31 @@
     } catch (_) {}
   }
 
-  // Sync main chart time range -> RSI/CCI subchart + infinite scroll-left history loader
+  // Sync main chart time range -> ALL active subcharts + infinite scroll-left history loader
   let syncingRange = false;
+  function syncAllSubRanges(range, exceptChart = null) {
+    if (!range || syncingRange) return;
+    syncingRange = true;
+    try {
+      if (exceptChart !== chart) chart.timeScale().setVisibleLogicalRange(range);
+      for (const sc of syncedSubCharts) {
+        if (sc.chart === exceptChart) continue;
+        const card = $(sc.cardId);
+        if (card && !card.classList.contains("ind-pane-hidden")) {
+          try { sc.chart.timeScale().setVisibleLogicalRange(range); } catch (_) {}
+        }
+      }
+    } catch (_) {}
+    syncingRange = false;
+  }
+
   chart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
     scheduleOverlayDraw();
     if (!range) return;
     if (range.from < 25 && !state.loadingHistory && state.hasMoreHistory && state.candles.length >= 20) {
       loadOlderHistory();
     }
-    if (syncingRange) return;
-    syncingRange = true;
-    try {
-      oscChart.timeScale().setVisibleLogicalRange(range);
-    } catch (_) {}
-    syncingRange = false;
+    syncAllSubRanges(range, chart);
   });
 
   function computeOscillatorsClient(candles) {
@@ -664,20 +754,10 @@
       if (oscFull.cci.length) cciSeries.setData(oscFull.cci);
 
       // Keep viewport anchored on the exact same candles (zero jump!)
+      recomputeAllIndicators();
       if (prevRange) {
         const shift = uniqueOlder.length;
-        syncingRange = true;
-        try {
-          chart.timeScale().setVisibleLogicalRange({
-            from: prevRange.from + shift,
-            to: prevRange.to + shift,
-          });
-          oscChart.timeScale().setVisibleLogicalRange({
-            from: prevRange.from + shift,
-            to: prevRange.to + shift,
-          });
-        } catch (_) {}
-        syncingRange = false;
+        syncAllSubRanges({ from: prevRange.from + shift, to: prevRange.to + shift }, null);
       }
       scheduleOverlayDraw();
     } catch (_) {
@@ -687,15 +767,13 @@
       if (badge) badge.classList.add("hidden");
     }
   }
-  oscChart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
-    scheduleOverlayDraw();
-    if (!range || syncingRange) return;
-    syncingRange = true;
-    try {
-      chart.timeScale().setVisibleLogicalRange(range);
-    } catch (_) {}
-    syncingRange = false;
-  });
+  for (const sc of syncedSubCharts) {
+    sc.chart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
+      scheduleOverlayDraw();
+      if (!range || syncingRange) return;
+      syncAllSubRanges(range, sc.chart);
+    });
+  }
 
   // Keep overlay canvases & subcharts synced with container size
   let overlayRaf = null;
@@ -741,6 +819,9 @@
 
   attachSmartMobileAxisTouch(chartWrap, chart, true);
   attachSmartMobileAxisTouch(oscWrap, oscChart, true);
+  attachSmartMobileAxisTouch(macdWrap, macdChart, false);
+  attachSmartMobileAxisTouch(stochWrap, stochChart, false);
+  attachSmartMobileAxisTouch(squeezeWrap, squeezeChart, false);
   attachSmartMobileAxisTouch(oiWrap, oiChart, false);
   attachSmartMobileAxisTouch(fundingWrap, fundingChart, false);
 
@@ -802,6 +883,23 @@
       : { type: "price", precision: 2, minMove: 0.01 };
     rsiSeries.applyOptions({ priceFormat: oscFmt });
     cciSeries.applyOptions({ priceFormat: oscFmt });
+
+    for (const subC of [macdChart, stochChart, squeezeChart]) {
+      subC.applyOptions({
+        ...getUnlockedChartOpts(),
+        layout: {
+          fontSize: isMobile ? 8.5 : 10,
+          fontFamily: fontFam,
+        },
+        rightPriceScale: {
+          ticksVisible: !isMobile,
+          minimumWidth: 0,
+        },
+        timeScale: {
+          rightOffset: isMobile ? 4 : 10,
+        },
+      });
+    }
 
     oiChart.applyOptions({
       ...getUnlockedChartOpts(),
@@ -898,6 +996,17 @@
       oscOverlayCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
     }
 
+    for (const [subW, subC] of [[macdWrap, macdChart], [stochWrap, stochChart], [squeezeWrap, squeezeChart]]) {
+      if (!subW) continue;
+      const sr = subW.getBoundingClientRect();
+      if (sr.width > 50 && sr.height > 30) {
+        subC.applyOptions({
+          width: Math.max(200, Math.min(Math.floor(sr.width), vpMaxW)),
+          height: Math.max(85, Math.floor(sr.height)),
+        });
+      }
+    }
+
     const oiRect = oiWrap.getBoundingClientRect();
     if (oiRect.width > 50) {
       oiChart.applyOptions({
@@ -922,6 +1031,9 @@
   const ro = new ResizeObserver(resizeChart);
   ro.observe(chartWrap);
   ro.observe(oscWrap);
+  if (macdWrap) ro.observe(macdWrap);
+  if (stochWrap) ro.observe(stochWrap);
+  if (squeezeWrap) ro.observe(squeezeWrap);
   ro.observe(oiWrap);
   ro.observe(liqWrap);
   ro.observe(fundingWrap);
@@ -1118,16 +1230,32 @@
       }
     }
 
-    // 3. Support & Resistance Zones (with % strength + live flow label)
+    // 3. Support & Resistance Zones (compact micro-mode on smartphones so candles stay 100% clear!)
+    const isCompactZones = plotW < 520 || Boolean(state.layers.compactZones);
     if (state.layers.zones && Array.isArray(struct.zones)) {
       const btcMeta = getTargetMeta("btc");
-      for (const z of struct.zones) {
+      const curPx = state.lastFutPrice || state.candles[state.candles.length - 1]?.close || 0;
+      let zonesToDraw = struct.zones;
+      if (isCompactZones && zonesToDraw.length > 4) {
+        // Keep only the 2 nearest/strongest supports + 2 nearest/strongest resistances on narrow smartphone screens
+        const sups = zonesToDraw
+          .filter((z) => z.type === "support")
+          .sort((a, b) => Math.abs((a.mid || a.low) - curPx) - Math.abs((b.mid || b.low) - curPx))
+          .slice(0, 2);
+        const ress = zonesToDraw
+          .filter((z) => z.type !== "support")
+          .sort((a, b) => Math.abs((a.mid || a.high) - curPx) - Math.abs((b.mid || b.high) - curPx))
+          .slice(0, 2);
+        zonesToDraw = [...ress, ...sups];
+      }
+
+      for (const z of zonesToDraw) {
         const yTop = candleSeries.priceToCoordinate(z.high);
         const yBot = candleSeries.priceToCoordinate(z.low);
         if (yTop === null || yBot === null) continue;
 
         const top = Math.min(yTop, yBot);
-        const height = Math.max(8, Math.abs(yBot - yTop));
+        const height = Math.max(isCompactZones ? 6 : 8, Math.abs(yBot - yTop));
         if (top > plotH || top + height < 0) continue;
 
         let xStart = dataTimeToX(btcMeta, z.start_time);
@@ -1137,8 +1265,9 @@
 
         const isSup = z.type === "support";
         const baseCol = isSup ? theme.bull : theme.bear;
-        const fill = hexToRgba(baseCol, z.in_zone ? 0.22 : 0.12);
-        const stroke = hexToRgba(baseCol, 0.58);
+        const fillAlpha = isCompactZones ? (z.in_zone ? 0.14 : 0.065) : (z.in_zone ? 0.22 : 0.12);
+        const fill = hexToRgba(baseCol, fillAlpha);
+        const stroke = hexToRgba(baseCol, isCompactZones ? 0.42 : 0.58);
         const textCol = baseCol;
 
         // Shaded rectangle
@@ -1148,29 +1277,34 @@
         // Dashed border
         overlayCtx.save();
         overlayCtx.strokeStyle = stroke;
-        overlayCtx.lineWidth = z.in_zone ? 1.5 : 1;
+        overlayCtx.lineWidth = isCompactZones ? 0.85 : (z.in_zone ? 1.5 : 1);
         overlayCtx.setLineDash([4, 3]);
         overlayCtx.strokeRect(xStart + 0.5, top + 0.5, xEnd - xStart - 1, height - 1);
 
-        // Faint midline
-        overlayCtx.strokeStyle = hexToRgba(baseCol, 0.28);
-        overlayCtx.beginPath();
-        overlayCtx.moveTo(xStart, top + height / 2);
-        overlayCtx.lineTo(xEnd, top + height / 2);
-        overlayCtx.stroke();
+        // Faint midline (skip in compact mode to keep candles clean)
+        if (!isCompactZones) {
+          overlayCtx.strokeStyle = hexToRgba(baseCol, 0.28);
+          overlayCtx.beginPath();
+          overlayCtx.moveTo(xStart, top + height / 2);
+          overlayCtx.lineTo(xEnd, top + height / 2);
+          overlayCtx.stroke();
+        }
         overlayCtx.restore();
 
         // Strength % badge on the right side with crisp pill backdrop
         const badgeText = `${z.strength}%`;
-        overlayCtx.font = "700 11px ui-monospace, Consolas, monospace";
+        overlayCtx.font = isCompactZones
+          ? "700 9px ui-monospace, Consolas, monospace"
+          : "700 11px ui-monospace, Consolas, monospace";
         const midY = top + height / 2;
         const bw = overlayCtx.measureText(badgeText).width;
-        overlayCtx.fillStyle = hexToRgba(theme.btcBg, 0.88);
-        overlayCtx.fillRect(xEnd - bw - 10, midY - 8, bw + 8, 16);
+        const bh = isCompactZones ? 13 : 16;
+        overlayCtx.fillStyle = hexToRgba(theme.btcBg, 0.86);
+        overlayCtx.fillRect(xEnd - bw - 8, midY - bh / 2, bw + 6, bh);
         overlayCtx.fillStyle = textCol;
         overlayCtx.textAlign = "right";
         overlayCtx.textBaseline = "middle";
-        overlayCtx.fillText(badgeText, xEnd - 6, midY);
+        overlayCtx.fillText(badgeText, xEnd - 5, midY);
 
         // Draw exact resting big limit order line(s) inside this S/R zone (reason for potential bounce)
         if (state.layers.liq && Array.isArray(z.top_orders) && z.top_orders.length) {
@@ -1179,11 +1313,11 @@
             const yOrd = candleSeries.priceToCoordinate(topOrd.price);
             if (yOrd !== null && yOrd >= top - 4 && yOrd <= top + height + 4) {
               overlayCtx.save();
-              overlayCtx.strokeStyle = hexToRgba(topOrd.side === "bid" ? theme.bull : theme.bear, 0.85);
-              overlayCtx.lineWidth = 2;
+              overlayCtx.strokeStyle = hexToRgba(topOrd.side === "bid" ? theme.bull : theme.bear, isCompactZones ? 0.6 : 0.85);
+              overlayCtx.lineWidth = isCompactZones ? 1.2 : 2;
               overlayCtx.beginPath();
               overlayCtx.moveTo(xStart, yOrd);
-              overlayCtx.lineTo(xEnd - 44, yOrd);
+              overlayCtx.lineTo(xEnd - (isCompactZones ? 32 : 44), yOrd);
               overlayCtx.stroke();
               overlayCtx.restore();
             }
@@ -1195,48 +1329,59 @@
         const hasBounceTag = Boolean(z.bounce_tag);
         if (hasFlow || hasBounceTag || z.in_zone) {
           let labelTxt = "";
-          let pillBg = "rgba(15, 23, 42, 0.88)";
+          let pillBg = "rgba(15, 23, 42, 0.84)";
           let pillCol = "#e2e8f0";
+          const compactTag = (raw) =>
+            String(raw || "")
+              .replace("Заявки ", "")
+              .replace("Стакан: ", "")
+              .replace(" • отскок ↑", " ↑")
+              .replace(" • отбой ↓", " ↓");
+
           if (hasFlow) {
             if (z.flow_bias === "bullish") {
-              labelTxt = `▲ Покупки ${z.flow_delta_fmt}`;
-              pillBg = "rgba(6, 78, 59, 0.92)";
+              labelTxt = isCompactZones ? `▲ ${z.flow_delta_fmt}` : `▲ Покупки ${z.flow_delta_fmt}`;
+              pillBg = "rgba(6, 78, 59, 0.88)";
               pillCol = "#6ee7b7";
             } else if (z.flow_bias === "bearish") {
-              labelTxt = `▼ Продажи ${z.flow_delta_fmt}`;
-              pillBg = "rgba(127, 29, 29, 0.92)";
+              labelTxt = isCompactZones ? `▼ ${z.flow_delta_fmt}` : `▼ Продажи ${z.flow_delta_fmt}`;
+              pillBg = "rgba(127, 29, 29, 0.88)";
               pillCol = "#fca5a5";
             } else {
-              labelTxt = `◆ Борьба (${z.flow_delta_fmt})`;
-              pillBg = "rgba(120, 53, 15, 0.9)";
+              labelTxt = isCompactZones ? `◆ ${z.flow_delta_fmt}` : `◆ Борьба (${z.flow_delta_fmt})`;
+              pillBg = "rgba(120, 53, 15, 0.86)";
               pillCol = "#fde68a";
             }
-            if (hasBounceTag) {
+            if (hasBounceTag && !isCompactZones) {
               labelTxt += ` • ${z.bounce_tag}`;
             }
           } else if (hasBounceTag) {
-            labelTxt = z.bounce_tag;
+            labelTxt = isCompactZones ? compactTag(z.bounce_tag) : z.bounce_tag;
             if (z.dominant_wall_side === "bid") {
-              pillBg = "rgba(6, 78, 59, 0.88)";
+              pillBg = "rgba(6, 78, 59, 0.84)";
               pillCol = "#6ee7b7";
             } else if (z.dominant_wall_side === "ask") {
-              pillBg = "rgba(127, 29, 29, 0.88)";
+              pillBg = "rgba(127, 29, 29, 0.84)";
               pillCol = "#fca5a5";
             }
           } else {
-            labelTxt = `★ Цена в зоне (${z.type_ru})`;
-            pillBg = "rgba(120, 53, 15, 0.88)";
+            labelTxt = isCompactZones ? "★ В зоне" : `★ Цена в зоне (${z.type_ru})`;
+            pillBg = "rgba(120, 53, 15, 0.84)";
             pillCol = "#fde68a";
           }
 
-          overlayCtx.font = "600 10.5px -apple-system, Segoe UI, sans-serif";
+          overlayCtx.font = isCompactZones
+            ? "600 9px -apple-system, Segoe UI, sans-serif"
+            : "600 10.5px -apple-system, Segoe UI, sans-serif";
           const tw = overlayCtx.measureText(labelTxt).width;
-          // Keep pill cleanly inside the plot left of the right-edge % badge
-          const maxPx = Math.max(10, xEnd - tw - 54);
-          const px = Math.min(Math.max(xStart + 8, 10), maxPx);
-          const py = midY - 9;
+          const phPill = isCompactZones ? 13 : 18;
+          const padX = isCompactZones ? 4 : 5;
+          // Keep pill cleanly left of the right-edge % badge
+          const maxPx = Math.max(8, xEnd - tw - (isCompactZones ? 38 : 54));
+          const px = Math.min(Math.max(xStart + 6, 8), maxPx);
+          const py = midY - phPill / 2;
           overlayCtx.fillStyle = pillBg;
-          overlayCtx.fillRect(px - 5, py, tw + 10, 18);
+          overlayCtx.fillRect(px - padX, py, tw + padX * 2, phPill);
           overlayCtx.fillStyle = pillCol;
           overlayCtx.textAlign = "left";
           overlayCtx.textBaseline = "middle";
@@ -1248,19 +1393,23 @@
     // 3b. Draw POC pill ON TOP of zones so it is always visible across all timeframes (1m..1w)
     if (pocLineY !== null && struct.poc) {
       overlayCtx.save();
-      const pocTxt = `POC ${fmtPrice(struct.poc)}`;
-      overlayCtx.font = "700 10.5px ui-monospace, Consolas, monospace";
+      const pocTxt = isCompactZones
+        ? `POC $${(struct.poc / 1000).toFixed(2)}K`
+        : `POC ${fmtPrice(struct.poc)}`;
+      overlayCtx.font = isCompactZones
+        ? "700 9px ui-monospace, Consolas, monospace"
+        : "700 10.5px ui-monospace, Consolas, monospace";
       const tw = overlayCtx.measureText(pocTxt).width;
-      const px = 8;
-      // Nudge slightly above POC line if a zone midline sits on the same Y
+      const phPoc = isCompactZones ? 14 : 18;
+      const px = 6;
       const collidesZone = zoneMidYs.some((zy) => Math.abs(zy - pocLineY) < 16);
-      const pillY = collidesZone ? Math.max(12, pocLineY - 19) : pocLineY;
-      overlayCtx.fillStyle = "rgba(245, 158, 11, 0.95)";
-      overlayCtx.fillRect(px, pillY - 9, tw + 12, 18);
+      const pillY = collidesZone ? Math.max(10, pocLineY - (phPoc + 2)) : pocLineY;
+      overlayCtx.fillStyle = "rgba(245, 158, 11, 0.94)";
+      overlayCtx.fillRect(px, pillY - phPoc / 2, tw + 10, phPoc);
       overlayCtx.fillStyle = "#0b0f17";
       overlayCtx.textAlign = "left";
       overlayCtx.textBaseline = "middle";
-      overlayCtx.fillText(pocTxt, px + 6, pillY);
+      overlayCtx.fillText(pocTxt, px + 5, pillY);
       overlayCtx.restore();
     }
 
@@ -1609,6 +1758,45 @@
     oscOverlayCtx.beginPath();
     oscOverlayCtx.rect(meta.leftX, 0, Math.max(10, meta.rightX - meta.leftX), meta.plotH);
     oscOverlayCtx.clip();
+
+    // Draw TradingView-style RSI Divergence lines & badges (Bull / Bear / H Bull / H Bear)
+    if (state.oscMode !== "cci" && Array.isArray(state.rsiDivergences) && state.rsiDivergences.length) {
+      oscOverlayCtx.font = "700 9.5px -apple-system, Segoe UI, sans-serif";
+      for (const dv of state.rsiDivergences) {
+        const x1 = dataTimeToX(meta, dv.t1);
+        const x2 = dataTimeToX(meta, dv.t2);
+        const y1 = rsiSeries.priceToCoordinate(dv.r1);
+        const y2 = rsiSeries.priceToCoordinate(dv.r2);
+        if (x1 === null || x2 === null || y1 === null || y2 === null) continue;
+        if (x2 < meta.leftX - 30 || x1 > meta.rightX + 30) continue;
+
+        const isBull = dv.kind === "bull" || dv.kind === "hbull";
+        const col = isBull ? "#22c55e" : "#ef4444";
+        oscOverlayCtx.save();
+        oscOverlayCtx.strokeStyle = hexToRgba(col, dv.hidden ? 0.55 : 0.85);
+        oscOverlayCtx.lineWidth = dv.hidden ? 1.2 : 1.7;
+        if (dv.hidden) oscOverlayCtx.setLineDash([3, 2]);
+        oscOverlayCtx.beginPath();
+        oscOverlayCtx.moveTo(x1, y1);
+        oscOverlayCtx.lineTo(x2, y2);
+        oscOverlayCtx.stroke();
+        oscOverlayCtx.setLineDash([]);
+
+        const lbl = dv.label;
+        const tw = oscOverlayCtx.measureText(lbl).width;
+        const bw = tw + 8;
+        const bh = 14;
+        const by = isBull ? Math.min(meta.plotH - bh - 2, y2 + 4) : Math.max(2, y2 - bh - 4);
+        const bx = Math.max(meta.leftX + 2, Math.min(meta.rightX - bw - 2, x2 - bw / 2));
+        oscOverlayCtx.fillStyle = col;
+        oscOverlayCtx.fillRect(bx, by, bw, bh);
+        oscOverlayCtx.fillStyle = "#ffffff";
+        oscOverlayCtx.textAlign = "center";
+        oscOverlayCtx.textBaseline = "middle";
+        oscOverlayCtx.fillText(lbl, bx + bw / 2, by + bh / 2);
+        oscOverlayCtx.restore();
+      }
+    }
 
     drawUserDrawings("osc", oscOverlayCtx, meta.leftX, meta.rightX, meta.plotH);
     drawAlertLines("osc", oscOverlayCtx, meta.leftX, meta.rightX, meta.plotH);
@@ -2355,20 +2543,14 @@
         if (totalBars > 140) {
           const fromIdx = totalBars - 135;
           const toIdx = totalBars + 10;
-          syncingRange = true;
-          try {
-            chart.timeScale().setVisibleLogicalRange({ from: fromIdx, to: toIdx });
-            oscChart.timeScale().setVisibleLogicalRange({ from: fromIdx, to: toIdx });
-          } catch (_) {
-            chart.timeScale().fitContent();
-          }
-          syncingRange = false;
+          syncAllSubRanges({ from: fromIdx, to: toIdx }, null);
         } else {
           chart.timeScale().fitContent();
         }
         state.chartInitialized = true;
         state.lastCandleSetKey = setKey;
       }
+      recomputeAllIndicators();
     }
 
     state.lastZonesHash = "";
@@ -2468,11 +2650,52 @@
     }
 
     renderTelemetryAndPanels(state.snapshot);
+    scheduleIndicatorsLiveRefresh();
   }
 
   // ------------------------------------------------------------------
-  // Coinglass-Style Liquidations Chart Renderer (Map + Live Bars)
+  // Coinglass-Style Liquidations Chart Renderer (Interactive Zoom + Pan + Pinch + Live Bars)
   // ------------------------------------------------------------------
+  let hmView = { x0: 0, x1: 1, y0: 0, y1: 1 };
+  let hmPlotBox = { padL: 56, padR: 66, padT: 10, padB: 24, pw: 200, ph: 200, w: 320, h: 240 };
+
+  function clampHmView() {
+    let sx = Math.max(0.08, Math.min(1, hmView.x1 - hmView.x0));
+    let sy = Math.max(0.08, Math.min(1, hmView.y1 - hmView.y0));
+    let x0 = Math.max(0, Math.min(1 - sx, hmView.x0));
+    let y0 = Math.max(0, Math.min(1 - sy, hmView.y0));
+    hmView = { x0, x1: x0 + sx, y0, y1: y0 + sy };
+    const zoomFactor = Math.max(1 / sx, 1 / sy);
+    const isZoomed = zoomFactor > 1.03;
+    const badge = $("hm-zoom-badge");
+    if (badge) {
+      badge.textContent = `${zoomFactor.toFixed(1)}×`;
+      badge.classList.toggle("hidden", !isZoomed);
+    }
+    liqCanvas.classList.toggle("hm-zoomed", isZoomed);
+  }
+
+  function resetHmZoom() {
+    hmView = { x0: 0, x1: 1, y0: 0, y1: 1 };
+    clampHmView();
+    drawLiquidationsChart();
+  }
+
+  function zoomHmAt(factorX, factorY, normX = 0.5, normY = 0.5) {
+    const curSx = hmView.x1 - hmView.x0;
+    const curSy = hmView.y1 - hmView.y0;
+    const anchorX = hmView.x0 + normX * curSx;
+    const anchorY = hmView.y0 + normY * curSy;
+    const nextSx = Math.max(0.08, Math.min(1, curSx * factorX));
+    const nextSy = Math.max(0.08, Math.min(1, curSy * factorY));
+    hmView.x0 = anchorX - normX * nextSx;
+    hmView.x1 = hmView.x0 + nextSx;
+    hmView.y0 = anchorY - normY * nextSy;
+    hmView.y1 = hmView.y0 + nextSy;
+    clampHmView();
+    drawLiquidationsChart();
+  }
+
   function fmtUsdCompact(v) {
     const a = Math.abs(v || 0);
     if (a >= 1e9) return `$${(a / 1e9).toFixed(2)}B`;
@@ -2532,16 +2755,23 @@
 
       const isNarrow = w < 520;
       const padL = isNarrow ? 34 : 56; // Left vertical Coinglass colorbar legend
-      const padR = isNarrow ? 42 : 66; // Right price axis
+      const padR = isNarrow ? 44 : 66; // Right price axis
       const padT = 10;
       const padB = 24; // Bottom time axis
       const pw = Math.max(60, w - padL - padR);
       const ph = Math.max(50, h - padT - padB);
+      hmPlotBox = { padL, padR, padT, padB, pw, ph, w, h };
 
       const { rows, cols, min_price: minP, max_price: maxP, max_usd: maxUsd, grid, candles: hmCandles } = hm;
       const spanP = maxP - minP || 1;
+      const visMinP = minP + hmView.y0 * spanP;
+      const visMaxP = minP + hmView.y1 * spanP;
+      const visSpanP = visMaxP - visMinP || 1;
+      const colStartF = hmView.x0 * cols;
+      const colEndF = hmView.x1 * cols;
+      const visCols = Math.max(1, colEndF - colStartF);
 
-      // 1. Render 2D Heatmap intensity matrix via offscreen ImageData (ultra-fast bilinear glow!)
+      // 1. Render 2D Heatmap intensity matrix via offscreen ImageData + GPU-accelerated crop zoom!
       if (liqOffscreen.width !== cols || liqOffscreen.height !== rows) {
         liqOffscreen.width = cols;
         liqOffscreen.height = rows;
@@ -2565,10 +2795,15 @@
       }
       liqOffCtx.putImageData(img, 0, 0);
 
+      const sx = hmView.x0 * cols;
+      const sw = (hmView.x1 - hmView.x0) * cols;
+      const sy = (1 - hmView.y1) * rows;
+      const sh = (hmView.y1 - hmView.y0) * rows;
+
       liqCtx.save();
       liqCtx.imageSmoothingEnabled = true;
       liqCtx.imageSmoothingQuality = "high";
-      liqCtx.drawImage(liqOffscreen, padL, padT, pw, ph);
+      liqCtx.drawImage(liqOffscreen, sx, sy, sw, sh, padL, padT, pw, ph);
       liqCtx.restore();
 
       // 2. Left Vertical Colorbar Legend (0 -> max_usd, identical to Coinglass)
@@ -2595,19 +2830,21 @@
       liqCtx.textBaseline = "bottom";
       liqCtx.fillText("0", cbX + cbW + 4, padT + ph);
 
-      // 3. Overlay BTC Candlesticks right on top of the 2D Heatmap!
-      const yForP = (p) => padT + ph - ((p - minP) / spanP) * ph;
-      const stepX = pw / cols;
-      const bodyW = Math.max(2, Math.min(9, stepX * 0.62));
+      // 3. Overlay BTC Candlesticks right on top of the zoomed 2D Heatmap!
+      const yForP = (p) => padT + ph - ((p - visMinP) / visSpanP) * ph;
+      const stepX = pw / visCols;
+      const bodyW = Math.max(2, Math.min(14, stepX * 0.62));
 
       liqCtx.save();
       liqCtx.beginPath();
       liqCtx.rect(padL, padT, pw, ph);
       liqCtx.clip();
 
-      for (let i = 0; i < hmCandles.length; i++) {
+      const iStart = Math.max(0, Math.floor(colStartF) - 1);
+      const iEnd = Math.min(hmCandles.length - 1, Math.ceil(colEndF) + 1);
+      for (let i = iStart; i <= iEnd; i++) {
         const [, o, hi, lo, cl] = hmCandles[i];
-        const cx = padL + (i + 0.5) * stepX;
+        const cx = padL + (i + 0.5 - colStartF) * stepX;
         const yO = yForP(o);
         const yC = yForP(cl);
         const yH = yForP(hi);
@@ -2645,7 +2882,7 @@
       }
       liqCtx.restore();
 
-      // 4. Right Price Axis + Live Price Tag
+      // 4. Right Price Axis + Live Price Tag (mapped to zoomed price window!)
       liqCtx.font = isNarrow
         ? "8.5px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
         : "10px ui-monospace, Consolas, monospace";
@@ -2654,7 +2891,7 @@
       liqCtx.textBaseline = "middle";
       const pTicks = 6;
       for (let i = 0; i <= pTicks; i++) {
-        const tp = minP + (spanP / pTicks) * i;
+        const tp = visMinP + (visSpanP / pTicks) * i;
         const ty = yForP(tp);
         const lbl = isNarrow ? String(Math.round(tp)) : "$" + Math.round(tp).toLocaleString("en-US");
         liqCtx.fillText(lbl, padL + pw + (isNarrow ? 4 : 6), ty);
@@ -2670,16 +2907,19 @@
         liqCtx.fillText(cpStr, padL + pw + (isNarrow ? 4 : 6), curY);
       }
 
-      // 5. Bottom Time Axis (auto-formatted for 24h / 7d / 30d / 1y / 2y)
+      // 5. Bottom Time Axis (auto-formatted & zoomed!)
       liqCtx.font = "10px ui-monospace, Consolas, monospace";
       liqCtx.fillStyle = theme.axisText || "#94a3b8";
       liqCtx.textAlign = "center";
       liqCtx.textBaseline = "top";
-      const tTicks = Math.min(isNarrow ? 4 : 7, hmCandles.length);
+      const tTicks = Math.min(isNarrow ? 4 : 7, Math.max(2, Math.floor(visCols)));
       const curHmRange = hm.hm_range || state.hmRange;
       for (let i = 0; i < tTicks; i++) {
-        const idx = Math.floor((i / Math.max(tTicks - 1, 1)) * (hmCandles.length - 1));
-        const cx = padL + (idx + 0.5) * stepX;
+        const fracT = i / Math.max(tTicks - 1, 1);
+        const colF = colStartF + fracT * (visCols - 1);
+        const idx = Math.max(0, Math.min(hmCandles.length - 1, Math.round(colF)));
+        const cx = padL + (idx + 0.5 - colStartF) * stepX;
+        if (cx < padL || cx > padL + pw) continue;
         const d = new Date(hmCandles[idx][0] * 1000);
         let tLabel;
         if (curHmRange === "24h") {
@@ -2692,15 +2932,16 @@
         liqCtx.fillText(tLabel, cx, padT + ph + 6);
       }
 
-      // 6. 2D Interactive Crosshair & Tooltip (Price + Time + Liquidation Pool USD)
+      // 6. 2D Interactive Crosshair & Tooltip (Zoom-Aware Price + Time + Liquidation Pool USD)
       if (
         liqHoverX !== null && liqHoverY !== null &&
         liqHoverX >= padL && liqHoverX <= padL + pw &&
         liqHoverY >= padT && liqHoverY <= padT + ph
       ) {
-        const colIdx = Math.max(0, Math.min(cols - 1, Math.floor((liqHoverX - padL) / stepX)));
+        const normX = (liqHoverX - padL) / pw;
         const normY = 1 - (liqHoverY - padT) / ph;
-        const rowIdx = Math.max(0, Math.min(rows - 1, Math.floor(normY * rows)));
+        const colIdx = Math.max(0, Math.min(cols - 1, Math.floor((hmView.x0 + normX * (hmView.x1 - hmView.x0)) * cols)));
+        const rowIdx = Math.max(0, Math.min(rows - 1, Math.floor((hmView.y0 + normY * (hmView.y1 - hmView.y0)) * rows)));
         const cellPrice = minP + (rowIdx + 0.5) * (spanP / rows);
         const intensity = grid[rowIdx * cols + colIdx] || 0;
         const estUsd = Math.pow(intensity / 255, 1 / 0.78) * maxUsd;
@@ -2858,18 +3099,169 @@
     }
   }
 
+  // Interactive Heatmap Zoom (Wheel + Pinch + Right-Axis Y-Zoom + Pan + DblClick Reset)
+  let hmDrag = null;
+  let hmPinch = null;
+
+  liqCanvas.addEventListener(
+    "wheel",
+    (e) => {
+      if (state.liqMode !== "map") return;
+      e.preventDefault();
+      const r = liqCanvas.getBoundingClientRect();
+      const mx = e.clientX - r.left;
+      const my = e.clientY - r.top;
+      const { padL, padT, pw, ph } = hmPlotBox;
+      const f = e.deltaY < 0 ? 0.84 : 1.19;
+      const normX = Math.max(0, Math.min(1, (mx - padL) / Math.max(1, pw)));
+      const normY = Math.max(0, Math.min(1, 1 - (my - padT) / Math.max(1, ph)));
+      if (mx >= padL + pw) {
+        zoomHmAt(1, f, 0.5, normY); // Right price axis wheel -> Y zoom only
+      } else {
+        zoomHmAt(f, f, normX, normY);
+      }
+    },
+    { passive: false }
+  );
+
+  liqCanvas.addEventListener("pointerdown", (e) => {
+    if (state.liqMode !== "map") return;
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    const r = liqCanvas.getBoundingClientRect();
+    const mx = e.clientX - r.left;
+    const my = e.clientY - r.top;
+    const { padL, pw } = hmPlotBox;
+    const onPriceAxis = mx >= padL + pw;
+    const isZoomed = (hmView.x1 - hmView.x0 < 0.995) || (hmView.y1 - hmView.y0 < 0.995);
+    if (!onPriceAxis && !isZoomed) return;
+    hmDrag = {
+      pointerId: e.pointerId,
+      mode: onPriceAxis ? "yaxis" : "pan",
+      startX: mx,
+      startY: my,
+      orig: { ...hmView },
+    };
+    liqCanvas.classList.add("hm-dragging");
+    try { liqCanvas.setPointerCapture(e.pointerId); } catch (_) {}
+  });
+
   liqCanvas.addEventListener("pointermove", (e) => {
     const r = liqCanvas.getBoundingClientRect();
-    liqHoverX = e.clientX - r.left;
-    liqHoverY = e.clientY - r.top;
+    const mx = e.clientX - r.left;
+    const my = e.clientY - r.top;
+    if (hmDrag && e.pointerId === hmDrag.pointerId) {
+      e.preventDefault();
+      const { pw, ph } = hmPlotBox;
+      const dx = mx - hmDrag.startX;
+      const dy = my - hmDrag.startY;
+      if (hmDrag.mode === "yaxis") {
+        const scaleF = Math.exp(dy * 0.008);
+        const origSy = hmDrag.orig.y1 - hmDrag.orig.y0;
+        const midY = (hmDrag.orig.y0 + hmDrag.orig.y1) * 0.5;
+        const nextSy = Math.max(0.08, Math.min(1, origSy * scaleF));
+        hmView.y0 = midY - nextSy * 0.5;
+        hmView.y1 = midY + nextSy * 0.5;
+      } else {
+        const sx = hmDrag.orig.x1 - hmDrag.orig.x0;
+        const sy = hmDrag.orig.y1 - hmDrag.orig.y0;
+        hmView.x0 = hmDrag.orig.x0 - (dx / Math.max(1, pw)) * sx;
+        hmView.x1 = hmView.x0 + sx;
+        hmView.y0 = hmDrag.orig.y0 + (dy / Math.max(1, ph)) * sy;
+        hmView.y1 = hmView.y0 + sy;
+      }
+      clampHmView();
+      drawLiquidationsChart();
+      return;
+    }
+    liqHoverX = mx;
+    liqHoverY = my;
     drawLiquidationsChart();
   });
+
+  const endHmDrag = () => {
+    hmDrag = null;
+    liqCanvas.classList.remove("hm-dragging");
+  };
+  liqCanvas.addEventListener("pointerup", endHmDrag);
+  liqCanvas.addEventListener("pointercancel", endHmDrag);
+
+  // Smartphone 2-finger pinch zoom & pan on Heatmap
+  liqCanvas.addEventListener(
+    "touchstart",
+    (e) => {
+      if (state.liqMode !== "map") return;
+      if (e.touches.length === 2) {
+        e.preventDefault();
+        hmDrag = null;
+        const r = liqCanvas.getBoundingClientRect();
+        const t0 = e.touches[0];
+        const t1 = e.touches[1];
+        hmPinch = {
+          dist: Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY) || 1,
+          midX: ((t0.clientX + t1.clientX) * 0.5) - r.left,
+          midY: ((t0.clientY + t1.clientY) * 0.5) - r.top,
+          orig: { ...hmView },
+        };
+      }
+    },
+    { passive: false }
+  );
+
+  liqCanvas.addEventListener(
+    "touchmove",
+    (e) => {
+      if (state.liqMode !== "map") return;
+      if (e.touches.length === 2 && hmPinch) {
+        e.preventDefault();
+        const r = liqCanvas.getBoundingClientRect();
+        const t0 = e.touches[0];
+        const t1 = e.touches[1];
+        const curDist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY) || 1;
+        const ratio = hmPinch.dist / curDist;
+        const { padL, padT, pw, ph } = hmPlotBox;
+        const normX = Math.max(0, Math.min(1, (hmPinch.midX - padL) / Math.max(1, pw)));
+        const normY = Math.max(0, Math.min(1, 1 - (hmPinch.midY - padT) / Math.max(1, ph)));
+        const curMidX = ((t0.clientX + t1.clientX) * 0.5) - r.left;
+        const curMidY = ((t0.clientY + t1.clientY) * 0.5) - r.top;
+
+        const origSx = hmPinch.orig.x1 - hmPinch.orig.x0;
+        const origSy = hmPinch.orig.y1 - hmPinch.orig.y0;
+        const nextSx = Math.max(0.08, Math.min(1, origSx * ratio));
+        const nextSy = Math.max(0.08, Math.min(1, origSy * ratio));
+        const anchorX = hmPinch.orig.x0 + normX * origSx;
+        const anchorY = hmPinch.orig.y0 + normY * origSy;
+        const panX = ((curMidX - hmPinch.midX) / Math.max(1, pw)) * nextSx;
+        const panY = ((curMidY - hmPinch.midY) / Math.max(1, ph)) * nextSy;
+
+        hmView.x0 = anchorX - normX * nextSx - panX;
+        hmView.x1 = hmView.x0 + nextSx;
+        hmView.y0 = anchorY - normY * nextSy + panY;
+        hmView.y1 = hmView.y0 + nextSy;
+        clampHmView();
+        drawLiquidationsChart();
+      }
+    },
+    { passive: false }
+  );
+
+  liqCanvas.addEventListener("touchend", (e) => {
+    if (e.touches.length < 2) hmPinch = null;
+  });
+
+  liqCanvas.addEventListener("dblclick", () => {
+    if (state.liqMode === "map") resetHmZoom();
+  });
+
   liqCanvas.addEventListener("pointerleave", () => {
     liqHoverX = null;
     liqHoverY = null;
     liqTooltip.classList.add("hidden");
     drawLiquidationsChart();
   });
+
+  $("btn-hm-zoom-in")?.addEventListener("click", () => zoomHmAt(0.75, 0.75, 0.5, 0.5));
+  $("btn-hm-zoom-out")?.addEventListener("click", () => zoomHmAt(1.34, 1.34, 0.5, 0.5));
+  $("btn-hm-zoom-reset")?.addEventListener("click", () => resetHmZoom());
 
   function renderFlowCompare(dom) {
     const w = state.flowWin;
@@ -3338,6 +3730,7 @@
     if (!btn) return;
     state.hmRange = btn.dataset.hm;
     $("hm-range-group").querySelectorAll("button").forEach((b) => b.classList.toggle("active", b === btn));
+    resetHmZoom();
     sendConfig();
   });
 
@@ -3428,6 +3821,10 @@
     state.layers.zones = e.target.checked;
     scheduleOverlayDraw();
   });
+  $("toggle-compact-zones")?.addEventListener("change", (e) => {
+    state.layers.compactZones = e.target.checked;
+    scheduleOverlayDraw();
+  });
   $("toggle-poc").addEventListener("change", (e) => {
     state.layers.poc = e.target.checked;
     scheduleOverlayDraw();
@@ -3514,8 +3911,8 @@
       );
     }
 
-    // 2. RSI / CCI chart
-    oscChart.applyOptions({
+    // 2. RSI / CCI chart + Dynamic Indicator Sub-Panes (MACD, Stoch RSI, Squeeze)
+    const subChartThemeOpts = {
       layout: {
         background: { type: "solid", color: theme.oscBg },
         textColor: theme.axisText,
@@ -3527,7 +3924,11 @@
       leftPriceScale: { borderColor: theme.border },
       rightPriceScale: { borderColor: theme.border },
       timeScale: { borderColor: theme.border },
-    });
+    };
+    oscChart.applyOptions(subChartThemeOpts);
+    macdChart.applyOptions(subChartThemeOpts);
+    stochChart.applyOptions(subChartThemeOpts);
+    squeezeChart.applyOptions(subChartThemeOpts);
     rsiSeries.applyOptions({ color: theme.rsiColor });
     cciSeries.applyOptions({ color: theme.cciColor });
 
@@ -3593,8 +3994,12 @@
   }
 
   function openThemeDrawer(open) {
-    $("theme-backdrop").classList.toggle("hidden", !open);
-    $("theme-drawer").classList.toggle("hidden", !open);
+    if (open) {
+      openAlertsDrawer(false);
+      openIndicatorsDrawer(false);
+    }
+    $("theme-backdrop")?.classList.toggle("is-open", open);
+    $("theme-drawer")?.classList.toggle("is-open", open);
   }
 
   $("btn-theme-open").addEventListener("click", () => openThemeDrawer(true));
@@ -4056,10 +4461,12 @@
 
   function updateAlertsBadge() {
     const activeCount = userAlerts.filter((a) => a.active).length;
-    const badge = $("alerts-badge");
-    if (badge) {
-      badge.textContent = String(activeCount);
-      badge.classList.toggle("hidden", activeCount === 0);
+    for (const bid of ["alerts-badge", "tvb-alerts-badge"]) {
+      const badge = $(bid);
+      if (badge) {
+        badge.textContent = String(activeCount);
+        badge.classList.toggle("hidden", activeCount === 0);
+      }
     }
     const counter = $("alerts-list-counter");
     if (counter) {
@@ -4195,7 +4602,7 @@
   let lastAlertsUiRefresh = 0;
   function refreshAlertsLiveUi() {
     const drawer = $("alerts-drawer");
-    if (!drawer || drawer.classList.contains("hidden")) return;
+    if (!drawer || !drawer.classList.contains("is-open")) return;
     const now = Date.now();
     if (now - lastAlertsUiRefresh < 1200) return;
     lastAlertsUiRefresh = now;
@@ -4204,10 +4611,11 @@
   }
 
   function openAlertsDrawer(open, presetChart = null) {
-    $("alerts-backdrop")?.classList.toggle("hidden", !open);
-    $("alerts-drawer")?.classList.toggle("hidden", !open);
+    $("alerts-backdrop")?.classList.toggle("is-open", open);
+    $("alerts-drawer")?.classList.toggle("is-open", open);
     if (open) {
       openThemeDrawer(false);
+      openIndicatorsDrawer(false);
       if (presetChart && $("alert-chart")) {
         $("alert-chart").value = presetChart;
       } else if ($("alert-chart") && !presetChart) {
@@ -4376,6 +4784,631 @@
 
   updateAlertsBadge();
   initExistingPushSubscription();
+
+  // ------------------------------------------------------------------
+  // TradingView-Style Modular Indicators Engine (Overlays + Sub-Panes + RSI Divergences)
+  // ------------------------------------------------------------------
+  const IND_STORAGE_KEY = "mexc_radar_indicators_v1";
+  const DEFAULT_INDICATORS = {
+    ema20: false,
+    ema50: false,
+    ema200: false,
+    bb: false,
+    vwap: false,
+    supertrend: false,
+    rsi: true,
+    cci: true,
+    macd: false,
+    stoch: false,
+    squeeze: false,
+  };
+
+  function loadIndicatorsState() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(IND_STORAGE_KEY) || "{}");
+      return { ...DEFAULT_INDICATORS, ...(saved && typeof saved === "object" ? saved : {}) };
+    } catch (_) {
+      return { ...DEFAULT_INDICATORS };
+    }
+  }
+
+  let activeInds = loadIndicatorsState();
+
+  function saveIndicatorsState() {
+    try {
+      localStorage.setItem(IND_STORAGE_KEY, JSON.stringify(activeInds));
+    } catch (_) {}
+  }
+
+  function calcEma(candles, period) {
+    if (candles.length < period) return [];
+    const k = 2 / (period + 1);
+    let ema = 0;
+    for (let i = 0; i < period; i++) ema += candles[i].close;
+    ema /= period;
+    const out = [{ time: candles[period - 1].time, value: Number(ema.toFixed(2)) }];
+    for (let i = period; i < candles.length; i++) {
+      ema = candles[i].close * k + ema * (1 - k);
+      out.push({ time: candles[i].time, value: Number(ema.toFixed(2)) });
+    }
+    return out;
+  }
+
+  function calcBollinger(candles, period = 20, mult = 2) {
+    const upper = [], mid = [], lower = [];
+    if (candles.length < period) return { upper, mid, lower };
+    for (let i = period - 1; i < candles.length; i++) {
+      let sum = 0;
+      for (let j = i - period + 1; j <= i; j++) sum += candles[j].close;
+      const mean = sum / period;
+      let sq = 0;
+      for (let j = i - period + 1; j <= i; j++) {
+        const d = candles[j].close - mean;
+        sq += d * d;
+      }
+      const sd = Math.sqrt(sq / period);
+      const t = candles[i].time;
+      mid.push({ time: t, value: Number(mean.toFixed(2)) });
+      upper.push({ time: t, value: Number((mean + mult * sd).toFixed(2)) });
+      lower.push({ time: t, value: Number((mean - mult * sd).toFixed(2)) });
+    }
+    return { upper, mid, lower };
+  }
+
+  function calcRollingVwap(candles, win = 24) {
+    const out = [];
+    let pvSum = 0, vSum = 0;
+    const pvArr = [];
+    const vArr = [];
+    for (let i = 0; i < candles.length; i++) {
+      const c = candles[i];
+      const tp = (c.high + c.low + c.close) / 3;
+      const v = Math.max(1e-6, c.volume || 1);
+      const pv = tp * v;
+      pvArr.push(pv);
+      vArr.push(v);
+      pvSum += pv;
+      vSum += v;
+      if (i >= win) {
+        pvSum -= pvArr[i - win];
+        vSum -= vArr[i - win];
+      }
+      out.push({ time: c.time, value: Number((pvSum / Math.max(1e-6, vSum)).toFixed(2)) });
+    }
+    return out;
+  }
+
+  function calcSuperTrend(candles, period = 10, mult = 3) {
+    const n = candles.length;
+    if (n < period + 2) return [];
+    const tr = new Array(n).fill(0);
+    for (let i = 1; i < n; i++) {
+      const c = candles[i];
+      const pc = candles[i - 1].close;
+      tr[i] = Math.max(c.high - c.low, Math.abs(c.high - pc), Math.abs(c.low - pc));
+    }
+    const atr = new Array(n).fill(0);
+    let sum = 0;
+    for (let i = 1; i <= period; i++) sum += tr[i];
+    atr[period] = sum / period;
+    for (let i = period + 1; i < n; i++) {
+      atr[i] = (atr[i - 1] * (period - 1) + tr[i]) / period;
+    }
+
+    const out = [];
+    let finalUpper = 0, finalLower = 0, dir = 1;
+    for (let i = period; i < n; i++) {
+      const hl2 = (candles[i].high + candles[i].low) * 0.5;
+      const basicUpper = hl2 + mult * atr[i];
+      const basicLower = hl2 - mult * atr[i];
+      if (i === period) {
+        finalUpper = basicUpper;
+        finalLower = basicLower;
+        dir = candles[i].close >= hl2 ? 1 : -1;
+      } else {
+        const pc = candles[i - 1].close;
+        finalUpper = (basicUpper < finalUpper || pc > finalUpper) ? basicUpper : finalUpper;
+        finalLower = (basicLower > finalLower || pc < finalLower) ? basicLower : finalLower;
+        if (dir === 1 && candles[i].close < finalLower) dir = -1;
+        else if (dir === -1 && candles[i].close > finalUpper) dir = 1;
+      }
+      const val = dir === 1 ? finalLower : finalUpper;
+      out.push({
+        time: candles[i].time,
+        value: Number(val.toFixed(2)),
+        color: dir === 1 ? "#10b981" : "#ef4444",
+      });
+    }
+    return out;
+  }
+
+  function calcMacd(candles, fast = 12, slow = 26, sigP = 9) {
+    if (candles.length < slow + sigP) return { macd: [], signal: [], hist: [] };
+    const kF = 2 / (fast + 1), kS = 2 / (slow + 1), kG = 2 / (sigP + 1);
+    let eF = candles[0].close, eS = candles[0].close, sig = 0;
+    const macd = [], signal = [], hist = [];
+    let prevH = 0;
+    for (let i = 0; i < candles.length; i++) {
+      const c = candles[i].close;
+      eF = i === 0 ? c : c * kF + eF * (1 - kF);
+      eS = i === 0 ? c : c * kS + eS * (1 - kS);
+      const m = eF - eS;
+      if (i === slow - 1) sig = m;
+      else if (i >= slow) sig = m * kG + sig * (1 - kG);
+      if (i >= slow + sigP - 2) {
+        const h = m - sig;
+        const t = candles[i].time;
+        const hCol = h >= 0
+          ? (h >= prevH ? "rgba(16, 185, 129, 0.85)" : "rgba(16, 185, 129, 0.42)")
+          : (h <= prevH ? "rgba(239, 68, 68, 0.85)" : "rgba(239, 68, 68, 0.42)");
+        prevH = h;
+        macd.push({ time: t, value: Number(m.toFixed(2)) });
+        signal.push({ time: t, value: Number(sig.toFixed(2)) });
+        hist.push({ time: t, value: Number(h.toFixed(2)), color: hCol });
+      }
+    }
+    return { macd, signal, hist };
+  }
+
+  function calcStochRsi(candles, rsiP = 14, stochP = 14, kP = 3, dP = 3) {
+    const osc = computeOscillatorsClient(candles);
+    const rsi = osc.rsi;
+    if (rsi.length < stochP + kP + dP) return { k: [], d: [] };
+    const rawK = [];
+    for (let i = stochP - 1; i < rsi.length; i++) {
+      let lo = Infinity, hi = -Infinity;
+      for (let j = i - stochP + 1; j <= i; j++) {
+        if (rsi[j].value < lo) lo = rsi[j].value;
+        if (rsi[j].value > hi) hi = rsi[j].value;
+      }
+      const val = hi - lo > 1e-6 ? ((rsi[i].value - lo) / (hi - lo)) * 100 : 50;
+      rawK.push({ time: rsi[i].time, value: val });
+    }
+    const kArr = [];
+    for (let i = kP - 1; i < rawK.length; i++) {
+      let s = 0;
+      for (let j = i - kP + 1; j <= i; j++) s += rawK[j].value;
+      kArr.push({ time: rawK[i].time, value: Number((s / kP).toFixed(1)) });
+    }
+    const dArr = [];
+    for (let i = dP - 1; i < kArr.length; i++) {
+      let s = 0;
+      for (let j = i - dP + 1; j <= i; j++) s += kArr[j].value;
+      dArr.push({ time: kArr[i].time, value: Number((s / dP).toFixed(1)) });
+    }
+    return { k: kArr, d: dArr };
+  }
+
+  function calcSqueezeMomentum(candles, len = 20, multBB = 2.0, multKC = 1.5) {
+    const n = candles.length;
+    if (n < len + 4) return { hist: [], dots: [], lastSqueeze: false };
+    const hist = [], dots = [];
+    let prevMom = 0;
+    let lastSqueeze = false;
+    for (let i = len; i < n; i++) {
+      let sumC = 0, sumTR = 0, hiMax = -Infinity, loMin = Infinity;
+      for (let j = i - len + 1; j <= i; j++) {
+        const c = candles[j];
+        const pc = candles[j - 1].close;
+        sumC += c.close;
+        sumTR += Math.max(c.high - c.low, Math.abs(c.high - pc), Math.abs(c.low - pc));
+        if (c.high > hiMax) hiMax = c.high;
+        if (c.low < loMin) loMin = c.low;
+      }
+      const sma = sumC / len;
+      let sq = 0;
+      for (let j = i - len + 1; j <= i; j++) {
+        const d = candles[j].close - sma;
+        sq += d * d;
+      }
+      const sd = Math.sqrt(sq / len);
+      const atr = sumTR / len;
+      const sqzOn = (sma - multBB * sd) > (sma - multKC * atr) && (sma + multBB * sd) < (sma + multKC * atr);
+      lastSqueeze = sqzOn;
+
+      // Momentum delta from Donchian/SMA midline (LazyBear-style smooth oscillation)
+      const midLine = ((hiMax + loMin) * 0.5 + sma) * 0.5;
+      const mom = candles[i].close - midLine;
+      const col = mom >= 0
+        ? (mom >= prevMom ? "#22c55e" : "#15803d")
+        : (mom <= prevMom ? "#ef4444" : "#991b1b");
+      prevMom = mom;
+      const t = candles[i].time;
+      hist.push({ time: t, value: Number(mom.toFixed(1)), color: col });
+      dots.push({ time: t, value: 0, color: sqzOn ? "#ef4444" : "#22c55e" });
+    }
+    return { hist, dots, lastSqueeze };
+  }
+
+  function computeRsiDivergences(candles, rsiArr) {
+    if (!candles.length || !rsiArr || rsiArr.length < 30) return [];
+    const cMap = new Map();
+    for (const c of candles) cMap.set(c.time, c);
+    const L = 4, R = 3;
+    const pivotLows = [], pivotHighs = [];
+    for (let i = L; i < rsiArr.length - R; i++) {
+      const rv = rsiArr[i].value;
+      const cd = cMap.get(rsiArr[i].time);
+      if (!cd) continue;
+      let isLow = true, isHigh = true;
+      for (let j = i - L; j <= i + R; j++) {
+        if (j === i) continue;
+        if (rsiArr[j].value <= rv) isLow = false;
+        if (rsiArr[j].value >= rv) isHigh = false;
+      }
+      if (isLow) pivotLows.push({ idx: i, t: rsiArr[i].time, r: rv, p: cd.low });
+      if (isHigh) pivotHighs.push({ idx: i, t: rsiArr[i].time, r: rv, p: cd.high });
+    }
+
+    const divs = [];
+    for (let k = 1; k < pivotLows.length; k++) {
+      const a = pivotLows[k - 1], b = pivotLows[k];
+      const gap = b.idx - a.idx;
+      if (gap < 5 || gap > 55) continue;
+      if (b.p < a.p && b.r > a.r + 1.5) {
+        divs.push({ kind: "bull", hidden: false, label: "Bull", t1: a.t, r1: a.r, t2: b.t, r2: b.r });
+      } else if (b.p > a.p && b.r < a.r - 1.5) {
+        divs.push({ kind: "hbull", hidden: true, label: "H Bull", t1: a.t, r1: a.r, t2: b.t, r2: b.r });
+      }
+    }
+    for (let k = 1; k < pivotHighs.length; k++) {
+      const a = pivotHighs[k - 1], b = pivotHighs[k];
+      const gap = b.idx - a.idx;
+      if (gap < 5 || gap > 55) continue;
+      if (b.p > a.p && b.r < a.r - 1.5) {
+        divs.push({ kind: "bear", hidden: false, label: "Bear", t1: a.t, r1: a.r, t2: b.t, r2: b.r });
+      } else if (b.p < a.p && b.r > a.r + 1.5) {
+        divs.push({ kind: "hbear", hidden: true, label: "H Bear", t1: a.t, r1: a.r, t2: b.t, r2: b.r });
+      }
+    }
+    return divs.slice(-24);
+  }
+
+  function applyIndicatorVisibility() {
+    // Overlay series visibility on BTC chart
+    ema20Series.applyOptions({ visible: Boolean(activeInds.ema20) });
+    ema50Series.applyOptions({ visible: Boolean(activeInds.ema50) });
+    ema200Series.applyOptions({ visible: Boolean(activeInds.ema200) });
+    bbUpperSeries.applyOptions({ visible: Boolean(activeInds.bb) });
+    bbMidSeries.applyOptions({ visible: Boolean(activeInds.bb) });
+    bbLowerSeries.applyOptions({ visible: Boolean(activeInds.bb) });
+    vwapSeries.applyOptions({ visible: Boolean(activeInds.vwap) });
+    supertrendSeries.applyOptions({ visible: Boolean(activeInds.supertrend) });
+
+    // RSI / CCI combined pane visibility (can be completely hidden!)
+    const showRsi = Boolean(activeInds.rsi);
+    const showCci = Boolean(activeInds.cci);
+    const showOscPane = showRsi || showCci;
+    $("osc-card")?.classList.toggle("ind-pane-hidden", !showOscPane);
+    if (showOscPane) {
+      state.oscMode = showRsi && showCci ? "both" : showRsi ? "rsi" : "cci";
+      rsiSeries.applyOptions({ visible: showRsi });
+      cciSeries.applyOptions({ visible: showCci });
+      oscChart.applyOptions({
+        leftPriceScale: { visible: showRsi },
+        rightPriceScale: { visible: showCci },
+      });
+      $("rsi-val")?.classList.toggle("hidden", !showRsi);
+      $("cci-val")?.classList.toggle("hidden", !showCci);
+      const oscTitle = $("osc-pane-title");
+      if (oscTitle) {
+        oscTitle.textContent = showRsi && showCci
+          ? "RSI (14) + Div & CCI (20)"
+          : showRsi
+          ? "RSI (14) + Дивергенции"
+          : "CCI (20)";
+      }
+      $("osc-mode-group")?.querySelectorAll("button").forEach((b) => {
+        b.classList.toggle("active", b.dataset.omode === state.oscMode);
+      });
+    }
+
+    // Separate dynamic panes
+    $("macd-card")?.classList.toggle("ind-pane-hidden", !activeInds.macd);
+    $("stoch-card")?.classList.toggle("ind-pane-hidden", !activeInds.stoch);
+    $("squeeze-card")?.classList.toggle("ind-pane-hidden", !activeInds.squeeze);
+
+    // Sync catalog switches & active badge count
+    let cnt = 0;
+    document.querySelectorAll('#indicators-drawer input[data-ind]').forEach((chk) => {
+      const k = chk.dataset.ind;
+      chk.checked = Boolean(activeInds[k]);
+      if (activeInds[k]) cnt++;
+    });
+    for (const bid of ["ind-count-badge", "tvb-ind-badge"]) {
+      const el = $(bid);
+      if (el) {
+        el.textContent = String(cnt);
+        el.classList.toggle("hidden", cnt === 0);
+      }
+    }
+
+    requestAnimationFrame(() => {
+      resizeChart();
+      const curRange = chart.timeScale().getVisibleLogicalRange();
+      if (curRange) syncAllSubRanges(curRange, chart);
+    });
+  }
+
+  function recomputeAllIndicators() {
+    const candles = state.candles;
+    if (!candles || candles.length < 15) return;
+
+    if (activeInds.ema20) ema20Series.setData(calcEma(candles, 20));
+    if (activeInds.ema50) ema50Series.setData(calcEma(candles, 50));
+    if (activeInds.ema200) ema200Series.setData(calcEma(candles, 200));
+    if (activeInds.bb) {
+      const bb = calcBollinger(candles, 20, 2);
+      bbUpperSeries.setData(bb.upper);
+      bbMidSeries.setData(bb.mid);
+      bbLowerSeries.setData(bb.lower);
+    }
+    if (activeInds.vwap) vwapSeries.setData(calcRollingVwap(candles, 24));
+    if (activeInds.supertrend) supertrendSeries.setData(calcSuperTrend(candles, 10, 3));
+
+    if (activeInds.rsi) {
+      const rsiArr = state.snapshot?.oscillators?.rsi?.length >= candles.length - 25
+        ? state.snapshot.oscillators.rsi
+        : computeOscillatorsClient(candles).rsi;
+      state.rsiDivergences = computeRsiDivergences(candles, rsiArr);
+    } else {
+      state.rsiDivergences = [];
+    }
+
+    if (activeInds.macd) {
+      const m = calcMacd(candles);
+      if (m.macd.length) {
+        macdHistSeries.setData(m.hist);
+        macdLineSeries.setData(m.macd);
+        macdSigSeries.setData(m.signal);
+        const lm = m.macd[m.macd.length - 1].value;
+        const ls = m.signal[m.signal.length - 1].value;
+        if ($("macd-val")) $("macd-val").textContent = `MACD: ${lm >= 0 ? "+" : ""}${lm.toFixed(1)}`;
+        if ($("macd-sig-val")) $("macd-sig-val").textContent = `Sig: ${ls >= 0 ? "+" : ""}${ls.toFixed(1)}`;
+      }
+    }
+
+    if (activeInds.stoch) {
+      const st = calcStochRsi(candles);
+      if (st.k.length) {
+        stochKSeries.setData(st.k);
+        stochDSeries.setData(st.d);
+        const lk = st.k[st.k.length - 1].value;
+        const ld = st.d.length ? st.d[st.d.length - 1].value : lk;
+        if ($("stoch-k-val")) $("stoch-k-val").textContent = `%K: ${lk.toFixed(1)}`;
+        if ($("stoch-d-val")) $("stoch-d-val").textContent = `%D: ${ld.toFixed(1)}`;
+      }
+    }
+
+    if (activeInds.squeeze) {
+      const sq = calcSqueezeMomentum(candles);
+      if (sq.hist.length) {
+        squeezeHistSeries.setData(sq.hist);
+        squeezeZeroSeries.setData(sq.dots);
+        const lastH = sq.hist[sq.hist.length - 1].value;
+        const mv = $("squeeze-val");
+        if (mv) {
+          mv.textContent = `Mom: ${lastH >= 0 ? "+" : ""}${lastH.toFixed(0)}`;
+          mv.className = `osc-pill ${lastH >= 0 ? "oversold" : "overbought"}`;
+        }
+        const sv = $("squeeze-state-val");
+        if (sv) {
+          sv.textContent = sq.lastSqueeze ? "● Сжатие (Squeeze)" : "● Выход импульса";
+          sv.className = `osc-pill ${sq.lastSqueeze ? "overbought" : "oversold"}`;
+        }
+      }
+    }
+
+    scheduleOverlayDraw();
+  }
+
+  let lastIndLiveTs = 0;
+  function scheduleIndicatorsLiveRefresh() {
+    const now = Date.now();
+    if (now - lastIndLiveTs < 1800) return;
+    lastIndLiveTs = now;
+    recomputeAllIndicators();
+  }
+
+  function openIndicatorsDrawer(open) {
+    $("indicators-backdrop")?.classList.toggle("is-open", open);
+    $("indicators-drawer")?.classList.toggle("is-open", open);
+    if (open) {
+      openThemeDrawer(false);
+      openAlertsDrawer(false);
+      const s = $("ind-search");
+      if (s) s.value = "";
+      document.querySelectorAll(".ind-row").forEach((r) => r.classList.remove("search-hidden"));
+    }
+  }
+
+  $("btn-indicators-open")?.addEventListener("click", () => openIndicatorsDrawer(true));
+  $("btn-indicators-close")?.addEventListener("click", () => openIndicatorsDrawer(false));
+  $("btn-indicators-done")?.addEventListener("click", () => openIndicatorsDrawer(false));
+  $("indicators-backdrop")?.addEventListener("click", () => openIndicatorsDrawer(false));
+
+  $("ind-search")?.addEventListener("input", (e) => {
+    const q = e.target.value.trim().toLowerCase();
+    document.querySelectorAll(".ind-row").forEach((row) => {
+      const txt = (row.dataset.indName || "") + " " + row.textContent.toLowerCase();
+      row.classList.toggle("search-hidden", Boolean(q) && !txt.includes(q));
+    });
+  });
+
+  $("indicators-drawer")?.addEventListener("change", (e) => {
+    const chk = e.target.closest('input[data-ind]');
+    if (!chk) return;
+    activeInds[chk.dataset.ind] = chk.checked;
+    saveIndicatorsState();
+    applyIndicatorVisibility();
+    recomputeAllIndicators();
+  });
+
+  $("ind-quick-sets")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-indset]");
+    if (!btn) return;
+    const setName = btn.dataset.indset;
+    Object.keys(activeInds).forEach((k) => { activeInds[k] = false; });
+    if (setName === "tv") {
+      activeInds.rsi = true;
+      activeInds.squeeze = true;
+    } else if (setName === "trend") {
+      activeInds.ema20 = true;
+      activeInds.ema50 = true;
+      activeInds.ema200 = true;
+      activeInds.vwap = true;
+    } else if (setName === "full") {
+      activeInds.ema20 = true;
+      activeInds.ema50 = true;
+      activeInds.rsi = true;
+      activeInds.cci = true;
+      activeInds.macd = true;
+      activeInds.stoch = true;
+      activeInds.squeeze = true;
+    }
+    saveIndicatorsState();
+    applyIndicatorVisibility();
+    recomputeAllIndicators();
+  });
+
+  $("btn-ind-clear-all")?.addEventListener("click", () => {
+    Object.keys(activeInds).forEach((k) => { activeInds[k] = false; });
+    saveIndicatorsState();
+    applyIndicatorVisibility();
+    recomputeAllIndicators();
+  });
+
+  document.querySelectorAll("[data-close-pane]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const pane = btn.dataset.closePane;
+      if (pane === "osc") {
+        activeInds.rsi = false;
+        activeInds.cci = false;
+      } else if (pane in activeInds) {
+        activeInds[pane] = false;
+      }
+      saveIndicatorsState();
+      applyIndicatorVisibility();
+      recomputeAllIndicators();
+    });
+  });
+
+  // ------------------------------------------------------------------
+  // TradingView-Style Smartphone Bottom Bar & Floating Drawing Strip
+  // ------------------------------------------------------------------
+  function syncTvMobileBar() {
+    const mLbl = $("tvb-market-label");
+    if (mLbl) mLbl.textContent = state.market === "spot" ? "BTC Спот" : "BTC Фьюч";
+    const tLbl = $("tvb-tf-label");
+    if (tLbl) tLbl.textContent = state.tf;
+    const mdb = $("mobile-draw-bar");
+    if (mdb) {
+      mdb.querySelectorAll("[data-mtool]").forEach((b) => {
+        b.classList.toggle("active", b.dataset.mtool === state.drawTool);
+      });
+      const cDot = $("mdb-color-dot");
+      if (cDot) cDot.style.background = state.drawColor;
+      const cInp = $("mdb-color-input");
+      if (cInp && /^#[0-9a-f]{6}$/i.test(state.drawColor)) cInp.value = state.drawColor.toLowerCase();
+      if ($("mdb-clone")) $("mdb-clone").disabled = !state.selectedDrawId;
+      if ($("mdb-undo")) $("mdb-undo").disabled = state.drawings.length === 0;
+      if ($("mdb-del")) $("mdb-del").disabled = !state.selectedDrawId;
+    }
+    $("tvb-draw")?.classList.toggle("active", state.drawTool !== "cursor" || $("mobile-draw-bar")?.classList.contains("is-open"));
+  }
+
+  function openMobileMenuAboveTvBar(menuEl) {
+    if (!menuEl) return;
+    const wasHidden = menuEl.classList.contains("hidden");
+    closeAllDropdowns();
+    if (!wasHidden) return;
+    menuEl.classList.remove("hidden");
+    menuEl.style.top = "auto";
+    menuEl.style.bottom = "calc(108px + env(safe-area-inset-bottom, 0px))";
+  }
+
+  $("tvb-market")?.addEventListener("click", () => {
+    state.market = state.market === "futures" ? "spot" : "futures";
+    $("market-group")?.querySelectorAll("button").forEach((b) => {
+      b.classList.toggle("active", b.dataset.market === state.market);
+    });
+    syncTvMobileBar();
+    sendConfig();
+  });
+
+  $("tvb-tf")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    openMobileMenuAboveTvBar($("tf-group"));
+  });
+
+  $("tvb-draw")?.addEventListener("click", () => {
+    const mdb = $("mobile-draw-bar");
+    if (!mdb) return;
+    const nextOpen = !mdb.classList.contains("is-open");
+    mdb.classList.toggle("is-open", nextOpen);
+    if (!nextOpen && state.drawTool !== "cursor") setDrawTool("cursor");
+    syncTvMobileBar();
+  });
+
+  $("tvb-ind")?.addEventListener("click", () => openIndicatorsDrawer(true));
+  $("tvb-alerts")?.addEventListener("click", () => openAlertsDrawer(true, state.market));
+
+  $("tvb-more")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    openMobileMenuAboveTvBar($("dd-layers")?.querySelector(".dd-menu"));
+  });
+
+  $("mobile-draw-bar")?.addEventListener("click", (e) => {
+    const tBtn = e.target.closest("button[data-mtool]");
+    if (tBtn) {
+      const tool = tBtn.dataset.mtool;
+      setDrawTool(state.drawTool === tool ? "cursor" : tool);
+      syncTvMobileBar();
+      return;
+    }
+    if (e.target.closest("#mdb-clone")) {
+      $("btn-draw-clone")?.click();
+      syncTvMobileBar();
+    } else if (e.target.closest("#mdb-undo")) {
+      $("btn-draw-undo")?.click();
+      syncTvMobileBar();
+    } else if (e.target.closest("#mdb-del")) {
+      $("btn-draw-del")?.click();
+      syncTvMobileBar();
+    } else if (e.target.closest("#mdb-close")) {
+      setDrawTool("cursor");
+      $("mobile-draw-bar").classList.remove("is-open");
+      syncTvMobileBar();
+    }
+  });
+
+  $("mdb-color-input")?.addEventListener("input", (e) => {
+    applyDrawColor(e.target.value);
+    syncTvMobileBar();
+  });
+
+  // Keep TV mobile bar labels synced on TF/market/tool/selection updates
+  $("tf-group")?.addEventListener("click", () => setTimeout(syncTvMobileBar, 10));
+  $("market-group")?.addEventListener("click", () => setTimeout(syncTvMobileBar, 10));
+  const origUpdateDrawButtons = updateDrawButtons;
+  updateDrawButtons = function () {
+    origUpdateDrawButtons();
+    syncTvMobileBar();
+    if (window.innerWidth <= 768 && state.selectedDrawId) {
+      $("mobile-draw-bar")?.classList.add("is-open");
+    }
+  };
+
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      openThemeDrawer(false);
+      openAlertsDrawer(false);
+      openIndicatorsDrawer(false);
+    }
+  });
+
+  applyIndicatorVisibility();
+  syncTvMobileBar();
 
   let deferredInstallPrompt = null;
   const installBtn = $("btn-pwa-install");
