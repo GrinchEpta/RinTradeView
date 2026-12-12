@@ -269,56 +269,115 @@
   };
 
   const IND_COLOR_DEFAULTS = {
-    rinsigBg: "#0c111b",
-    rinsigLine: "#9333ea",
-    rinsigLine70: "#e11d48",
-    rinsigLine30: "#22c55e",
-    rinsigFillHigh: "#dc2626",
-    rinsigFillLow: "#22c55e",
-    rinsigLong: "#22c55e",
-    rinsigShort: "#ef4444",
-    rsiLine70: "#ef4444",
-    rsiLine30: "#10b981",
-    rsiDivBull: "#22c55e",
-    rsiDivBear: "#ef4444",
-    cciLine100: "#ef4444",
-    cciLineM100: "#10b981",
-    ribbonBull: "#22d3ee",
-    ribbonBear: "#ec4899",
+    // MEXC Layers
+    liqBidColor: "#10b981",
+    liqAskColor: "#ef4444",
+    liqAlpha: 42,
+    zoneSupColor: "#10b981",
+    zoneResColor: "#ef4444",
+    zoneAlpha: 22,
+    zoneBorderStyle: 2,
+    zoneBorderW: 1,
+    pocColor: "#f59e0b",
+    pocW: 1.5,
+    pocStyle: 2,
+    msbBullColor: "#10b981",
+    msbBearColor: "#ef4444",
+    msbW: 1.5,
+    msbStyle: 0,
+    whaleBuyColor: "#10b981",
+    whaleSellColor: "#ef4444",
+    // Overlays
     ema20Color: "#38bdf8",
+    ema20W: 1.5,
+    ema20Style: 0,
     ema50Color: "#f59e0b",
+    ema50W: 1.6,
+    ema50Style: 0,
     ema200Color: "#a855f7",
+    ema200W: 1.8,
+    ema200Style: 0,
     bbOuterColor: "#0ea5e9",
+    bbUpperColor: "#0ea5e9",
     bbMidColor: "#38bdf8",
+    bbLowerColor: "#0ea5e9",
+    bbW: 1.2,
+    bbMidStyle: 2,
     vwapColor: "#ec4899",
+    vwapW: 1.6,
+    vwapStyle: 0,
+    ribbonBull: "#22d3ee",
+    ribbonBullCloud: "#22d3ee",
+    ribbonBear: "#ec4899",
+    ribbonBearCloud: "#ec4899",
+    ribbonAlpha: 22,
+    ribbonW: 1.4,
     stUpColor: "#10b981",
     stDownColor: "#ef4444",
+    stW: 2,
+    // Sub-Panes
+    rinsigBg: "#0c111b",
+    rinsigLine: "#9333ea",
+    rinsigW: 2,
+    rinsigLine70: "#e11d48",
+    rinsigLine70Style: 0,
+    rinsigLine30: "#22c55e",
+    rinsigLine30Style: 0,
+    rinsigFillHigh: "#dc2626",
+    rinsigFillLow: "#22c55e",
+    rinsigFillAlpha: 36,
+    rinsigLong: "#22c55e",
+    rinsigShort: "#ef4444",
+    rsiW: 2,
+    rsiLine70: "#ef4444",
+    rsiLine70Style: 2,
+    rsiLine30: "#10b981",
+    rsiLine30Style: 2,
+    rsiDivBull: "#22c55e",
+    rsiDivBear: "#ef4444",
+    cciW: 1.6,
+    cciLine100: "#ef4444",
+    cciLine100Style: 2,
+    cciLineM100: "#10b981",
+    cciLineM100Style: 2,
     macdBg: "#0c111b",
     macdLineColor: "#38bdf8",
+    macdLineW: 1.6,
     macdSigColor: "#f97316",
+    macdSigW: 1.4,
     macdHistUp: "#10b981",
     macdHistDown: "#ef4444",
     stochBg: "#0c111b",
     stochKColor: "#38bdf8",
+    stochKW: 1.7,
     stochDColor: "#f97316",
+    stochDW: 1.4,
     stochLine80: "#ef4444",
+    stochLine80Style: 2,
     stochLine20: "#10b981",
+    stochLine20Style: 2,
     squeezeBg: "#0c111b",
     sqzUpColor: "#22c55e",
     sqzDownColor: "#ef4444",
     sqzOnColor: "#ef4444",
     sqzOffColor: "#22c55e",
-    pocColor: "#f59e0b",
   };
 
+  function canvasDash(styleVal) {
+    const s = Number(styleVal);
+    if (s === 1) return [2, 2];
+    if (s === 2) return [5, 3];
+    return [];
+  }
+
   const IND_ACC_KEYS = {
-    rinsignal: ["rinsigBg", "rinsigLine", "rinsigLine70", "rinsigLine30", "rinsigFillHigh", "rinsigFillLow", "rinsigLong", "rinsigShort"],
-    osc: ["oscBg", "rsiColor", "rsiLine70", "rsiLine30", "rsiDivBull", "rsiDivBear", "cciColor", "cciLine100", "cciLineM100"],
-    overlays: ["ribbonBull", "ribbonBear", "ema20Color", "ema50Color", "ema200Color", "bbOuterColor", "bbMidColor", "vwapColor", "stUpColor", "stDownColor"],
-    macd: ["macdBg", "macdLineColor", "macdSigColor", "macdHistUp", "macdHistDown"],
-    stoch: ["stochBg", "stochKColor", "stochDColor", "stochLine80", "stochLine20"],
+    rinsignal: ["rinsigBg", "rinsigLine", "rinsigW", "rinsigLine70", "rinsigLine70Style", "rinsigLine30", "rinsigLine30Style", "rinsigFillHigh", "rinsigFillLow", "rinsigFillAlpha", "rinsigLong", "rinsigShort"],
+    osc: ["oscBg", "rsiColor", "rsiW", "rsiLine70", "rsiLine70Style", "rsiLine30", "rsiLine30Style", "rsiDivBull", "rsiDivBear", "cciColor", "cciW", "cciLine100", "cciLine100Style", "cciLineM100", "cciLineM100Style"],
+    overlays: ["ribbonBull", "ribbonBullCloud", "ribbonBear", "ribbonBearCloud", "ribbonAlpha", "ribbonW", "ema20Color", "ema20W", "ema20Style", "ema50Color", "ema50W", "ema50Style", "ema200Color", "ema200W", "ema200Style", "bbOuterColor", "bbUpperColor", "bbLowerColor", "bbMidColor", "bbW", "bbMidStyle", "vwapColor", "vwapW", "vwapStyle", "stUpColor", "stDownColor", "stW"],
+    macd: ["macdBg", "macdLineColor", "macdLineW", "macdSigColor", "macdSigW", "macdHistUp", "macdHistDown"],
+    stoch: ["stochBg", "stochKColor", "stochKW", "stochDColor", "stochDW", "stochLine80", "stochLine80Style", "stochLine20", "stochLine20Style"],
     squeeze: ["squeezeBg", "sqzUpColor", "sqzDownColor", "sqzOnColor", "sqzOffColor"],
-    layers: ["pocColor", "bull", "bear"],
+    layers: ["pocColor", "pocW", "pocStyle", "bull", "bear", "liqBidColor", "liqAskColor", "liqAlpha", "zoneSupColor", "zoneResColor", "zoneAlpha", "zoneBorderStyle", "zoneBorderW", "msbBullColor", "msbBearColor", "msbW", "msbStyle", "whaleBuyColor", "whaleSellColor"],
   };
 
   const IND_RECOMPUTE_KEYS = new Set([
@@ -1433,9 +1492,10 @@
         overlayCtx.lineTo(x2, y2S);
         overlayCtx.lineTo(x1, y1S);
         overlayCtx.closePath();
+        const rbAlpha = Math.max(0, Math.min(0.75, (Number(theme.ribbonAlpha ?? 22)) / 100));
         overlayCtx.fillStyle = b.bull
-          ? hexToRgba(theme.ribbonBull || "#22d3ee", 0.22)
-          : hexToRgba(theme.ribbonBear || "#ec4899", 0.24);
+          ? hexToRgba(theme.ribbonBullCloud || theme.ribbonBull || "#22d3ee", rbAlpha)
+          : hexToRgba(theme.ribbonBearCloud || theme.ribbonBear || "#ec4899", Math.min(0.8, rbAlpha * 1.08));
         overlayCtx.fill();
       }
     }
@@ -1458,10 +1518,14 @@
         const barW = Math.max(4, cl.intensity * maxBarW);
         const barH = isCompactPlot ? (cl.is_wall ? 3.5 : 2) : (cl.is_wall ? 4.5 : 2.5);
         const isBid = cl.side === "bid";
+        const liqBid = theme.liqBidColor || theme.bull;
+        const liqAsk = theme.liqAskColor || theme.bear;
+        const liqWallAlpha = Math.max(0.08, Math.min(1, Number(theme.liqAlpha ?? 42) / 100));
+        const liqNormAlpha = Math.max(0.04, liqWallAlpha * 0.48);
 
         overlayCtx.fillStyle = isBid
-          ? hexToRgba(theme.bull, cl.is_wall ? 0.42 : 0.2)
-          : hexToRgba(theme.bear, cl.is_wall ? 0.42 : 0.2);
+          ? hexToRgba(liqBid, cl.is_wall ? liqWallAlpha : liqNormAlpha)
+          : hexToRgba(liqAsk, cl.is_wall ? liqWallAlpha : liqNormAlpha);
         overlayCtx.fillRect(plotW - barW, y - barH / 2, barW, barH);
 
         // Hide floating USD text on smartphones so candles stay 100% unobstructed
@@ -1479,7 +1543,7 @@
           const lx = plotW - barW - 4;
           overlayCtx.fillStyle = hexToRgba(theme.btcBg, 0.82);
           overlayCtx.fillRect(lx - tw - 4, y - 6.5, tw + 6, 13);
-          overlayCtx.fillStyle = isBid ? theme.bull : theme.bear;
+          overlayCtx.fillStyle = isBid ? (theme.liqBidColor || theme.bull) : (theme.liqAskColor || theme.bear);
           overlayCtx.textAlign = "right";
           overlayCtx.textBaseline = "middle";
           overlayCtx.fillText(lbl, lx, y);
@@ -1494,9 +1558,9 @@
       if (yPoc !== null && yPoc >= 8 && yPoc <= plotH - 8) {
         pocLineY = yPoc;
         overlayCtx.save();
-        overlayCtx.strokeStyle = hexToRgba(theme.pocColor || "#f59e0b", 0.78);
-        overlayCtx.lineWidth = 1.3;
-        overlayCtx.setLineDash([6, 4]);
+        overlayCtx.strokeStyle = hexToRgba(theme.pocColor || "#f59e0b", 0.82);
+        overlayCtx.lineWidth = Number(theme.pocW || 1.5);
+        overlayCtx.setLineDash(canvasDash(theme.pocStyle ?? 2));
         overlayCtx.beginPath();
         overlayCtx.moveTo(0, yPoc);
         overlayCtx.lineTo(plotW, yPoc);
@@ -1539,21 +1603,25 @@
         if (xStart > xEnd - 12) continue;
 
         const isSup = z.type === "support";
-        const baseCol = isSup ? theme.bull : theme.bear;
-        const fillAlpha = isCompactZones ? (z.in_zone ? 0.14 : 0.065) : (z.in_zone ? 0.22 : 0.12);
+        const baseCol = isSup ? (theme.zoneSupColor || theme.bull) : (theme.zoneResColor || theme.bear);
+        const baseZoneAlpha = Math.max(0.03, Math.min(0.65, Number(theme.zoneAlpha ?? 22) / 100));
+        const fillAlpha = isCompactZones
+          ? (z.in_zone ? baseZoneAlpha * 0.65 : baseZoneAlpha * 0.3)
+          : (z.in_zone ? baseZoneAlpha : baseZoneAlpha * 0.55);
         const fill = hexToRgba(baseCol, fillAlpha);
-        const stroke = hexToRgba(baseCol, isCompactZones ? 0.42 : 0.58);
+        const stroke = hexToRgba(baseCol, isCompactZones ? 0.42 : 0.62);
         const textCol = baseCol;
 
         // Shaded rectangle
         overlayCtx.fillStyle = fill;
         overlayCtx.fillRect(xStart, top, xEnd - xStart, height);
 
-        // Dashed border
+        // Border (customizable style & width)
         overlayCtx.save();
         overlayCtx.strokeStyle = stroke;
-        overlayCtx.lineWidth = isCompactZones ? 0.85 : (z.in_zone ? 1.5 : 1);
-        overlayCtx.setLineDash([4, 3]);
+        const zbW = Number(theme.zoneBorderW || 1);
+        overlayCtx.lineWidth = isCompactZones ? Math.max(0.85, zbW * 0.85) : (z.in_zone ? zbW + 0.5 : zbW);
+        overlayCtx.setLineDash(canvasDash(theme.zoneBorderStyle ?? 2));
         overlayCtx.strokeRect(xStart + 0.5, top + 0.5, xEnd - xStart - 1, height - 1);
 
         // Faint midline (skip in compact mode to keep candles clean)
@@ -1702,14 +1770,17 @@
         if (x2 < 0 || x1 > plotW) continue;
 
         const isBull = m.type === "bullish";
-        const col = isBull ? theme.bull : theme.bear;
+        const col = isBull ? (theme.msbBullColor || theme.bull) : (theme.msbBearColor || theme.bear);
 
+        overlayCtx.save();
         overlayCtx.strokeStyle = col;
-        overlayCtx.lineWidth = 1.5;
+        overlayCtx.lineWidth = Number(theme.msbW || 1.5);
+        overlayCtx.setLineDash(canvasDash(theme.msbStyle ?? 0));
         overlayCtx.beginPath();
         overlayCtx.moveTo(x1, y);
         overlayCtx.lineTo(x2, y);
         overlayCtx.stroke();
+        overlayCtx.restore();
 
         const cx = (Math.max(0, x1) + Math.min(plotW, x2)) / 2;
         overlayCtx.fillStyle = col;
@@ -2465,6 +2536,8 @@
     rinsigOverlayCtx.rect(0, 0, plotW, plotH);
     rinsigOverlayCtx.clip();
 
+    const rsFillAlpha = Math.max(0, Math.min(0.8, Number(theme.rinsigFillAlpha ?? 36) / 100));
+
     // 1. Overbought shaded fill strictly ABOVE 70
     rinsigOverlayCtx.save();
     rinsigOverlayCtx.beginPath();
@@ -2475,7 +2548,7 @@
     for (const p of visPts) rinsigOverlayCtx.lineTo(p.x, p.y);
     rinsigOverlayCtx.lineTo(visPts[visPts.length - 1].x, y70);
     rinsigOverlayCtx.closePath();
-    rinsigOverlayCtx.fillStyle = hexToRgba(theme.rinsigFillHigh || "#dc2626", 0.36);
+    rinsigOverlayCtx.fillStyle = hexToRgba(theme.rinsigFillHigh || "#dc2626", rsFillAlpha);
     rinsigOverlayCtx.fill();
     rinsigOverlayCtx.restore();
 
@@ -2489,7 +2562,7 @@
     for (const p of visPts) rinsigOverlayCtx.lineTo(p.x, p.y);
     rinsigOverlayCtx.lineTo(visPts[visPts.length - 1].x, y30);
     rinsigOverlayCtx.closePath();
-    rinsigOverlayCtx.fillStyle = hexToRgba(theme.rinsigFillLow || "#22c55e", 0.34);
+    rinsigOverlayCtx.fillStyle = hexToRgba(theme.rinsigFillLow || "#22c55e", Math.max(0, rsFillAlpha * 0.94));
     rinsigOverlayCtx.fill();
     rinsigOverlayCtx.restore();
 
@@ -3269,7 +3342,9 @@
       }
       return;
     }
-    const hash = `${chartMarkers.length}-${chartMarkers[chartMarkers.length - 1]?.time}-${state.candles[state.candles.length - 1]?.time}`;
+    const wBuyCol = theme.whaleBuyColor || "#10b981";
+    const wSellCol = theme.whaleSellColor || "#ef4444";
+    const hash = `${chartMarkers.length}-${chartMarkers[chartMarkers.length - 1]?.time}-${state.candles[state.candles.length - 1]?.time}-${wBuyCol}-${wSellCol}`;
     if (hash === state.lastMarkersHash) return;
     state.lastMarkersHash = hash;
 
@@ -3290,7 +3365,7 @@
       markers.push({
         time: bestT,
         position: m.side === "buy" ? "belowBar" : "aboveBar",
-        color: m.side === "buy" ? "#10b981" : "#ef4444",
+        color: m.side === "buy" ? wBuyCol : wSellCol,
         shape: m.side === "buy" ? "arrowUp" : "arrowDown",
         text: `${m.side === "buy" ? "+" : "-"}${m.usd_fmt}${m.in_zone ? " ★" : ""}`,
       });
@@ -4940,14 +5015,21 @@
       wickUpColor: theme.candleUp,
       wickDownColor: theme.candleDown,
     });
-    ema20Series.applyOptions({ color: theme.ema20Color });
-    ema50Series.applyOptions({ color: theme.ema50Color });
-    ema200Series.applyOptions({ color: theme.ema200Color });
-    bbUpperSeries.applyOptions({ color: hexToRgba(theme.bbOuterColor, 0.78) });
-    bbLowerSeries.applyOptions({ color: hexToRgba(theme.bbOuterColor, 0.78) });
-    bbMidSeries.applyOptions({ color: hexToRgba(theme.bbMidColor, 0.65) });
-    vwapSeries.applyOptions({ color: theme.vwapColor });
-    supertrendSeries.applyOptions({ color: theme.stUpColor });
+    ema20Series.applyOptions({ color: theme.ema20Color, lineWidth: Number(theme.ema20W || 1.5), lineStyle: Number(theme.ema20Style ?? 0) });
+    ema50Series.applyOptions({ color: theme.ema50Color, lineWidth: Number(theme.ema50W || 1.6), lineStyle: Number(theme.ema50Style ?? 0) });
+    ema200Series.applyOptions({ color: theme.ema200Color, lineWidth: Number(theme.ema200W || 1.8), lineStyle: Number(theme.ema200Style ?? 0) });
+    const bbUpCol = theme.bbUpperColor || theme.bbOuterColor || "#0ea5e9";
+    const bbLoCol = theme.bbLowerColor || theme.bbOuterColor || "#0ea5e9";
+    const bbWidth = Number(theme.bbW || 1.2);
+    bbUpperSeries.applyOptions({ color: hexToRgba(bbUpCol, 0.82), lineWidth: bbWidth });
+    bbLowerSeries.applyOptions({ color: hexToRgba(bbLoCol, 0.82), lineWidth: bbWidth });
+    bbMidSeries.applyOptions({ color: hexToRgba(theme.bbMidColor || "#38bdf8", 0.72), lineWidth: Math.max(1, bbWidth * 0.85), lineStyle: Number(theme.bbMidStyle ?? 2) });
+    vwapSeries.applyOptions({ color: theme.vwapColor, lineWidth: Number(theme.vwapW || 1.6), lineStyle: Number(theme.vwapStyle ?? 0) });
+    supertrendSeries.applyOptions({ color: theme.stUpColor, lineWidth: Number(theme.stW || 2) });
+    const rbEdgeW = Number(theme.ribbonW || 1.4);
+    ribbonSeriesList.forEach((rs, idx) => {
+      rs.applyOptions({ lineWidth: idx === 0 || idx === ribbonSeriesList.length - 1 ? rbEdgeW : Math.max(1, rbEdgeW * 0.7) });
+    });
 
     if (state.candles.length) {
       withRangeSyncPaused(() => {
@@ -4994,24 +5076,24 @@
     if (stochWrap) stochWrap.style.background = stochBgCol;
     if (squeezeWrap) squeezeWrap.style.background = squeezeBgCol;
 
-    rsiSeries.applyOptions({ color: theme.rsiColor });
-    rsiPriceLine70.applyOptions({ color: hexToRgba(theme.rsiLine70, 0.65) });
-    rsiPriceLine30.applyOptions({ color: hexToRgba(theme.rsiLine30, 0.65) });
-    cciSeries.applyOptions({ color: theme.cciColor });
-    cciPriceLine100.applyOptions({ color: hexToRgba(theme.cciLine100, 0.55) });
-    cciPriceLineM100.applyOptions({ color: hexToRgba(theme.cciLineM100, 0.55) });
+    rsiSeries.applyOptions({ color: theme.rsiColor, lineWidth: Number(theme.rsiW || 2) });
+    rsiPriceLine70.applyOptions({ color: hexToRgba(theme.rsiLine70, 0.65), lineStyle: Number(theme.rsiLine70Style ?? 2) });
+    rsiPriceLine30.applyOptions({ color: hexToRgba(theme.rsiLine30, 0.65), lineStyle: Number(theme.rsiLine30Style ?? 2) });
+    cciSeries.applyOptions({ color: theme.cciColor, lineWidth: Number(theme.cciW || 1.6) });
+    cciPriceLine100.applyOptions({ color: hexToRgba(theme.cciLine100, 0.55), lineStyle: Number(theme.cciLine100Style ?? 2) });
+    cciPriceLineM100.applyOptions({ color: hexToRgba(theme.cciLineM100, 0.55), lineStyle: Number(theme.cciLineM100Style ?? 2) });
 
-    rinsigSeries.applyOptions({ color: theme.rinsigLine });
-    rinsigPriceLine70.applyOptions({ color: theme.rinsigLine70 });
-    rinsigPriceLine30.applyOptions({ color: theme.rinsigLine30 });
+    rinsigSeries.applyOptions({ color: theme.rinsigLine, lineWidth: Number(theme.rinsigW || 2) });
+    rinsigPriceLine70.applyOptions({ color: theme.rinsigLine70, lineStyle: Number(theme.rinsigLine70Style ?? 0) });
+    rinsigPriceLine30.applyOptions({ color: theme.rinsigLine30, lineStyle: Number(theme.rinsigLine30Style ?? 0) });
 
-    macdLineSeries.applyOptions({ color: theme.macdLineColor });
-    macdSigSeries.applyOptions({ color: theme.macdSigColor });
+    macdLineSeries.applyOptions({ color: theme.macdLineColor, lineWidth: Number(theme.macdLineW || 1.6) });
+    macdSigSeries.applyOptions({ color: theme.macdSigColor, lineWidth: Number(theme.macdSigW || 1.4) });
 
-    stochKSeries.applyOptions({ color: theme.stochKColor });
-    stochDSeries.applyOptions({ color: theme.stochDColor });
-    stochPriceLine80.applyOptions({ color: hexToRgba(theme.stochLine80, 0.6) });
-    stochPriceLine20.applyOptions({ color: hexToRgba(theme.stochLine20, 0.6) });
+    stochKSeries.applyOptions({ color: theme.stochKColor, lineWidth: Number(theme.stochKW || 1.7) });
+    stochDSeries.applyOptions({ color: theme.stochDColor, lineWidth: Number(theme.stochDW || 1.4) });
+    stochPriceLine80.applyOptions({ color: hexToRgba(theme.stochLine80, 0.6), lineStyle: Number(theme.stochLine80Style ?? 2) });
+    stochPriceLine20.applyOptions({ color: hexToRgba(theme.stochLine20, 0.6), lineStyle: Number(theme.stochLine20Style ?? 2) });
 
     squeezeZeroSeries.applyOptions({ color: theme.sqzOffColor });
 
@@ -5061,16 +5143,21 @@
     if (swPrice) swPrice.style.background = theme.oiPriceColor;
     if (swOi) swOi.style.background = theme.oiAreaColor;
 
-    // Sync color picker inputs
+    // Sync color picker inputs in theme drawer & per-indicator config panels
     document.querySelectorAll('#theme-drawer input[type="color"][data-ckey]').forEach((inp) => {
       const k = inp.dataset.ckey;
       if (theme[k]) inp.value = theme[k];
     });
+    if (typeof syncIndCfgInputs === "function") syncIndCfgInputs();
 
     if (persist) {
       try {
         localStorage.setItem(THEME_STORAGE_KEY, JSON.stringify(theme));
       } catch (_) {}
+    }
+
+    if ((changedKey === "__all__" || changedKey === "whaleBuyColor" || changedKey === "whaleSellColor") && state.snapshot?.chart_markers) {
+      updateMarkers(state.snapshot.chart_markers);
     }
 
     if ((changedKey === "__all__" || (changedKey && IND_RECOMPUTE_KEYS.has(changedKey))) && state.candles.length >= 15) {
@@ -5110,7 +5197,13 @@
   document.querySelectorAll("[data-open-ind-color]").forEach((btn) => {
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
-      openThemeDrawer(true, btn.dataset.openIndColor);
+      const targetId = btn.dataset.openIndColor;
+      const indMap = { osc: "rsi", rinsignal: "rinsignal", macd: "macd", stoch: "stoch", squeeze: "squeeze" };
+      if (indMap[targetId] && typeof openIndicatorsDrawer === "function") {
+        openIndicatorsDrawer(true, indMap[targetId]);
+      } else {
+        openThemeDrawer(true, targetId);
+      }
     });
   });
 
@@ -5126,6 +5219,14 @@
         macdBg: p.oscBg,
         stochBg: p.oscBg,
         squeezeBg: p.oscBg,
+        liqBidColor: p.bull,
+        liqAskColor: p.bear,
+        zoneSupColor: p.bull,
+        zoneResColor: p.bear,
+        msbBullColor: p.bull,
+        msbBearColor: p.bear,
+        whaleBuyColor: p.bull,
+        whaleSellColor: p.bear,
       }, true, "__all__");
     }
   });
@@ -5160,6 +5261,24 @@
     if (!inp) return;
     const ckey = inp.dataset.ckey;
     theme[ckey] = inp.value;
+    if (ckey === "bbOuterColor") {
+      theme.bbUpperColor = inp.value;
+      theme.bbLowerColor = inp.value;
+    } else if (ckey === "ribbonBull") {
+      theme.ribbonBullCloud = inp.value;
+    } else if (ckey === "ribbonBear") {
+      theme.ribbonBearCloud = inp.value;
+    } else if (ckey === "bull") {
+      theme.liqBidColor = inp.value;
+      theme.zoneSupColor = inp.value;
+      theme.msbBullColor = inp.value;
+      theme.whaleBuyColor = inp.value;
+    } else if (ckey === "bear") {
+      theme.liqAskColor = inp.value;
+      theme.zoneResColor = inp.value;
+      theme.msbBearColor = inp.value;
+      theme.whaleSellColor = inp.value;
+    }
     applyTheme(theme, true, ckey);
   });
 
@@ -6947,7 +7066,398 @@
     recomputeAllIndicators();
   }
 
-  function openIndicatorsDrawer(open) {
+  // ------------------------------------------------------------------
+  // Per-Indicator Element Customizer (ALL 18 indicators inside fx Индикаторы!)
+  // Every indicator gets its own ⚙ button -> inline panel for color, width, line style & fill opacity
+  // ------------------------------------------------------------------
+  const IND_CFG_SCHEMA = {
+    liq: {
+      dotKey: "liqBidColor",
+      fields: [
+        { type: "color", key: "liqBidColor", label: "Покупки (Bids)" },
+        { type: "color", key: "liqAskColor", label: "Продажи (Asks)" },
+        { type: "alpha", key: "liqAlpha", label: "Яркость полос", min: 10, max: 100 },
+      ],
+    },
+    zones: {
+      dotKey: "zoneSupColor",
+      fields: [
+        { type: "color", key: "zoneSupColor", label: "Зона поддержки" },
+        { type: "color", key: "zoneResColor", label: "Зона сопротивления" },
+        { type: "alpha", key: "zoneAlpha", label: "Прозрачность заливки", min: 5, max: 60 },
+        { type: "style", key: "zoneBorderStyle", label: "Стиль границ" },
+        { type: "width", key: "zoneBorderW", label: "Толщина границ", opts: [1, 1.5, 2, 3] },
+      ],
+    },
+    poc: {
+      dotKey: "pocColor",
+      fields: [
+        { type: "color", key: "pocColor", label: "Цвет линии и плашки" },
+        { type: "width", key: "pocW", label: "Толщина линии", opts: [1, 1.5, 2, 3, 4] },
+        { type: "style", key: "pocStyle", label: "Стиль линии" },
+      ],
+    },
+    msb: {
+      dotKey: "msbBullColor",
+      fields: [
+        { type: "color", key: "msbBullColor", label: "Бычий MSB ↑" },
+        { type: "color", key: "msbBearColor", label: "Медвежий MSB ↓" },
+        { type: "width", key: "msbW", label: "Толщина линии", opts: [1, 1.5, 2, 3] },
+        { type: "style", key: "msbStyle", label: "Стиль линии" },
+      ],
+    },
+    whales: {
+      dotKey: "whaleBuyColor",
+      fields: [
+        { type: "color", key: "whaleBuyColor", label: "Покупки китов ▲" },
+        { type: "color", key: "whaleSellColor", label: "Продажи китов ▼" },
+      ],
+    },
+    ema20: {
+      dotKey: "ema20Color",
+      fields: [
+        { type: "color", key: "ema20Color", label: "Цвет линии EMA 20" },
+        { type: "width", key: "ema20W", label: "Толщина линии", opts: [1, 1.5, 2, 3, 4] },
+        { type: "style", key: "ema20Style", label: "Стиль линии" },
+      ],
+    },
+    ema50: {
+      dotKey: "ema50Color",
+      fields: [
+        { type: "color", key: "ema50Color", label: "Цвет линии EMA 50" },
+        { type: "width", key: "ema50W", label: "Толщина линии", opts: [1, 1.6, 2, 3, 4] },
+        { type: "style", key: "ema50Style", label: "Стиль линии" },
+      ],
+    },
+    ema200: {
+      dotKey: "ema200Color",
+      fields: [
+        { type: "color", key: "ema200Color", label: "Цвет линии EMA 200" },
+        { type: "width", key: "ema200W", label: "Толщина линии", opts: [1, 1.8, 2.5, 3, 4] },
+        { type: "style", key: "ema200Style", label: "Стиль линии" },
+      ],
+    },
+    bb: {
+      dotKey: "bbUpperColor",
+      fields: [
+        { type: "color", key: "bbUpperColor", label: "Верхняя полоса" },
+        { type: "color", key: "bbMidColor", label: "Средняя линия" },
+        { type: "color", key: "bbLowerColor", label: "Нижняя полоса" },
+        { type: "width", key: "bbW", label: "Толщина полос", opts: [1, 1.2, 2, 3] },
+        { type: "style", key: "bbMidStyle", label: "Стиль средней" },
+      ],
+    },
+    vwap: {
+      dotKey: "vwapColor",
+      fields: [
+        { type: "color", key: "vwapColor", label: "Цвет линии VWAP" },
+        { type: "width", key: "vwapW", label: "Толщина линии", opts: [1, 1.6, 2, 3, 4] },
+        { type: "style", key: "vwapStyle", label: "Стиль линии" },
+      ],
+    },
+    ribbon: {
+      dotKey: null,
+      fields: [
+        { type: "color", key: "ribbonBull", label: "Бычьи линии" },
+        { type: "color", key: "ribbonBullCloud", label: "Бычье облако" },
+        { type: "color", key: "ribbonBear", label: "Медвежьи линии" },
+        { type: "color", key: "ribbonBearCloud", label: "Медвежье облако" },
+        { type: "alpha", key: "ribbonAlpha", label: "Прозрачность облака", min: 0, max: 65 },
+        { type: "width", key: "ribbonW", label: "Толщина краёв", opts: [1, 1.4, 2, 3] },
+      ],
+    },
+    supertrend: {
+      dotKey: "stUpColor",
+      fields: [
+        { type: "color", key: "stUpColor", label: "Линия роста (UP)" },
+        { type: "color", key: "stDownColor", label: "Линия падения (DOWN)" },
+        { type: "width", key: "stW", label: "Толщина линии", opts: [1, 2, 3, 4] },
+      ],
+    },
+    rinsignal: {
+      dotKey: null,
+      fields: [
+        { type: "color", key: "rinsigBg", label: "Фон панели" },
+        { type: "color", key: "rinsigLine", label: "Линия осциллятора" },
+        { type: "width", key: "rinsigW", label: "Толщина линии", opts: [1, 2, 3, 4] },
+        { type: "color", key: "rinsigLine70", label: "Уровень 70" },
+        { type: "style", key: "rinsigLine70Style", label: "Стиль уровня 70" },
+        { type: "color", key: "rinsigLine30", label: "Уровень 30" },
+        { type: "style", key: "rinsigLine30Style", label: "Стиль уровня 30" },
+        { type: "color", key: "rinsigFillHigh", label: "Заливка перекуп. (>70)" },
+        { type: "color", key: "rinsigFillLow", label: "Заливка перепрод. (<30)" },
+        { type: "alpha", key: "rinsigFillAlpha", label: "Прозрачность заливки", min: 0, max: 75 },
+        { type: "color", key: "rinsigLong", label: "Сигналы и кружки LONG" },
+        { type: "color", key: "rinsigShort", label: "Сигналы и кружки SHORT" },
+      ],
+    },
+    rsi: {
+      dotKey: "rsiColor",
+      fields: [
+        { type: "color", key: "oscBg", label: "Фон панели RSI / CCI" },
+        { type: "color", key: "rsiColor", label: "Линия RSI (14)" },
+        { type: "width", key: "rsiW", label: "Толщина линии", opts: [1, 2, 3, 4] },
+        { type: "color", key: "rsiLine70", label: "Уровень 70" },
+        { type: "style", key: "rsiLine70Style", label: "Стиль уровня 70" },
+        { type: "color", key: "rsiLine30", label: "Уровень 30" },
+        { type: "style", key: "rsiLine30Style", label: "Стиль уровня 30" },
+        { type: "color", key: "rsiDivBull", label: "Бычья дивергенция" },
+        { type: "color", key: "rsiDivBear", label: "Медвежья дивергенция" },
+      ],
+    },
+    cci: {
+      dotKey: "cciColor",
+      fields: [
+        { type: "color", key: "oscBg", label: "Фон панели RSI / CCI" },
+        { type: "color", key: "cciColor", label: "Линия CCI (20)" },
+        { type: "width", key: "cciW", label: "Толщина линии", opts: [1, 1.6, 2, 3, 4] },
+        { type: "color", key: "cciLine100", label: "Уровень +100" },
+        { type: "style", key: "cciLine100Style", label: "Стиль +100" },
+        { type: "color", key: "cciLineM100", label: "Уровень -100" },
+        { type: "style", key: "cciLineM100Style", label: "Стиль -100" },
+      ],
+    },
+    macd: {
+      dotKey: "macdLineColor",
+      fields: [
+        { type: "color", key: "macdBg", label: "Фон панели MACD" },
+        { type: "color", key: "macdLineColor", label: "Линия MACD" },
+        { type: "width", key: "macdLineW", label: "Толщина MACD", opts: [1, 1.6, 2, 3] },
+        { type: "color", key: "macdSigColor", label: "Сигнальная линия" },
+        { type: "width", key: "macdSigW", label: "Толщина сигнальной", opts: [1, 1.4, 2, 3] },
+        { type: "color", key: "macdHistUp", label: "Гистограмма вверх" },
+        { type: "color", key: "macdHistDown", label: "Гистограмма вниз" },
+      ],
+    },
+    stoch: {
+      dotKey: "stochKColor",
+      fields: [
+        { type: "color", key: "stochBg", label: "Фон панели Stoch RSI" },
+        { type: "color", key: "stochKColor", label: "Линия %K" },
+        { type: "width", key: "stochKW", label: "Толщина %K", opts: [1, 1.7, 2.5, 3] },
+        { type: "color", key: "stochDColor", label: "Линия %D" },
+        { type: "width", key: "stochDW", label: "Толщина %D", opts: [1, 1.4, 2, 3] },
+        { type: "color", key: "stochLine80", label: "Уровень 80" },
+        { type: "style", key: "stochLine80Style", label: "Стиль уровня 80" },
+        { type: "color", key: "stochLine20", label: "Уровень 20" },
+        { type: "style", key: "stochLine20Style", label: "Стиль уровня 20" },
+      ],
+    },
+    squeeze: {
+      dotKey: "sqzUpColor",
+      fields: [
+        { type: "color", key: "squeezeBg", label: "Фон панели Squeeze" },
+        { type: "color", key: "sqzUpColor", label: "Импульс вверх" },
+        { type: "color", key: "sqzDownColor", label: "Импульс вниз" },
+        { type: "color", key: "sqzOnColor", label: "Точки сжатия (ON)" },
+        { type: "color", key: "sqzOffColor", label: "Точки выхода (OFF)" },
+      ],
+    },
+  };
+
+  function syncIndCfgInputs() {
+    document.querySelectorAll('#indicators-drawer input[type="color"][data-cfg-key]').forEach((inp) => {
+      const k = inp.dataset.cfgKey;
+      if (theme[k]) inp.value = theme[k];
+    });
+    document.querySelectorAll('#indicators-drawer input[type="range"][data-cfg-key]').forEach((rng) => {
+      const k = rng.dataset.cfgKey;
+      const v = theme[k] ?? IND_COLOR_DEFAULTS[k] ?? 30;
+      rng.value = String(v);
+      const valEl = rng.parentElement?.querySelector(".ind-cfg-range-val");
+      if (valEl) valEl.textContent = `${v}%`;
+    });
+    document.querySelectorAll('#indicators-drawer .ind-cfg-pill[data-cfg-key]').forEach((btn) => {
+      const k = btn.dataset.cfgKey;
+      const cur = Number(theme[k] ?? IND_COLOR_DEFAULTS[k] ?? 0);
+      btn.classList.toggle("active", Math.abs(cur - Number(btn.dataset.cfgVal)) < 0.05);
+    });
+    Object.entries(IND_CFG_SCHEMA).forEach(([id, cfg]) => {
+      if (!cfg.dotKey || !theme[cfg.dotKey]) return;
+      const dot = document.querySelector(`.ind-item-wrap[data-cfg-id="${id}"] .ind-dot`);
+      if (dot) dot.style.background = theme[cfg.dotKey];
+    });
+  }
+
+  function initIndicatorConfigPanels() {
+    const drawer = $("indicators-drawer");
+    if (!drawer || drawer.dataset.cfgInit === "1") return;
+    drawer.dataset.cfgInit = "1";
+
+    const STYLE_OPTS = [
+      { v: 0, txt: "───", title: "Сплошная" },
+      { v: 2, txt: "---", title: "Пунктир" },
+      { v: 1, txt: "···", title: "Точки" },
+    ];
+
+    drawer.querySelectorAll(".ind-row").forEach((row) => {
+      const sw = row.querySelector('input[data-ind], input[data-layer-ind]');
+      if (!sw) return;
+      const indId = sw.dataset.ind || sw.dataset.layerInd;
+      const schema = IND_CFG_SCHEMA[indId];
+      if (!schema) return;
+
+      const wrap = document.createElement("div");
+      wrap.className = "ind-item-wrap";
+      wrap.dataset.cfgId = indId;
+      wrap.dataset.indName = row.dataset.indName || "";
+      row.parentNode.insertBefore(wrap, row);
+      wrap.appendChild(row);
+
+      // Put ⚙ settings button neatly beside the toggle switch
+      const actions = document.createElement("div");
+      actions.className = "ind-row-actions";
+      const cfgBtn = document.createElement("button");
+      cfgBtn.type = "button";
+      cfgBtn.className = "btn-ind-cfg";
+      cfgBtn.dataset.toggleCfg = indId;
+      cfgBtn.title = "Настроить элементы индикатора (цвета, толщина, пунктир)";
+      cfgBtn.textContent = "⚙";
+      sw.parentNode.insertBefore(actions, sw);
+      actions.appendChild(cfgBtn);
+      actions.appendChild(sw);
+
+      // Build inline expandable settings panel for EVERY element of this indicator
+      const panel = document.createElement("div");
+      panel.className = "ind-cfg-panel";
+      panel.dataset.cfgPanel = indId;
+
+      const head = document.createElement("div");
+      head.className = "ind-cfg-head";
+      head.innerHTML = `<span class="ind-cfg-title">Элементы индикатора</span><button type="button" class="ind-cfg-reset" data-reset-ind-cfg="${indId}">↺ Сбросить</button>`;
+      panel.appendChild(head);
+
+      for (const f of schema.fields) {
+        const r = document.createElement("div");
+        r.className = "ind-cfg-row";
+        const lbl = document.createElement("span");
+        lbl.textContent = f.label;
+        r.appendChild(lbl);
+
+        if (f.type === "color") {
+          const inp = document.createElement("input");
+          inp.type = "color";
+          inp.dataset.cfgKey = f.key;
+          inp.value = theme[f.key] || IND_COLOR_DEFAULTS[f.key] || "#38bdf8";
+          r.appendChild(inp);
+        } else if (f.type === "width") {
+          const pills = document.createElement("div");
+          pills.className = "ind-cfg-pills";
+          for (const wv of f.opts) {
+            const b = document.createElement("button");
+            b.type = "button";
+            b.className = "ind-cfg-pill";
+            b.dataset.cfgKey = f.key;
+            b.dataset.cfgVal = String(wv);
+            b.textContent = `${wv}px`;
+            pills.appendChild(b);
+          }
+          r.appendChild(pills);
+        } else if (f.type === "style") {
+          const pills = document.createElement("div");
+          pills.className = "ind-cfg-pills";
+          for (const st of STYLE_OPTS) {
+            const b = document.createElement("button");
+            b.type = "button";
+            b.className = "ind-cfg-pill";
+            b.dataset.cfgKey = f.key;
+            b.dataset.cfgVal = String(st.v);
+            b.title = st.title;
+            b.textContent = st.txt;
+            pills.appendChild(b);
+          }
+          r.appendChild(pills);
+        } else if (f.type === "alpha") {
+          const rw = document.createElement("div");
+          rw.className = "ind-cfg-range-wrap";
+          const rng = document.createElement("input");
+          rng.type = "range";
+          rng.className = "ind-cfg-range";
+          rng.min = String(f.min);
+          rng.max = String(f.max);
+          rng.step = "1";
+          rng.dataset.cfgKey = f.key;
+          rng.value = String(theme[f.key] ?? IND_COLOR_DEFAULTS[f.key] ?? 30);
+          const valSpan = document.createElement("span");
+          valSpan.className = "ind-cfg-range-val";
+          valSpan.textContent = `${rng.value}%`;
+          rw.appendChild(rng);
+          rw.appendChild(valSpan);
+          r.appendChild(rw);
+        }
+        panel.appendChild(r);
+      }
+
+      wrap.appendChild(panel);
+    });
+
+    // Event delegation for ⚙ toggle, width/style pills, color pickers, sliders & per-indicator reset
+    drawer.addEventListener("click", (e) => {
+      const cfgToggle = e.target.closest("button[data-toggle-cfg]");
+      if (cfgToggle) {
+        e.preventDefault();
+        e.stopPropagation();
+        const wrap = cfgToggle.closest(".ind-item-wrap");
+        if (!wrap) return;
+        const willOpen = !wrap.classList.contains("cfg-open");
+        drawer.querySelectorAll(".ind-item-wrap.cfg-open").forEach((w) => {
+          if (w !== wrap) w.classList.remove("cfg-open");
+        });
+        wrap.classList.toggle("cfg-open", willOpen);
+        return;
+      }
+
+      const pill = e.target.closest("button.ind-cfg-pill[data-cfg-key]");
+      if (pill) {
+        e.preventDefault();
+        e.stopPropagation();
+        const k = pill.dataset.cfgKey;
+        theme[k] = Number(pill.dataset.cfgVal);
+        applyTheme(theme, true, k);
+        return;
+      }
+
+      const rstBtn = e.target.closest("button[data-reset-ind-cfg]");
+      if (rstBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        const id = rstBtn.dataset.resetIndCfg;
+        const schema = IND_CFG_SCHEMA[id];
+        if (!schema) return;
+        const isLight = isLightHex(theme.panelBg);
+        const basePreset = isLight ? THEME_PRESETS.light : THEME_PRESETS.dark;
+        const patch = {};
+        for (const f of schema.fields) {
+          const k = f.key;
+          if (k === "oscBg") patch[k] = theme.btcBg || basePreset.oscBg;
+          else if (k === "rinsigBg" || k === "macdBg" || k === "stochBg" || k === "squeezeBg") {
+            patch[k] = theme.oscBg || theme.btcBg || basePreset.oscBg;
+          } else if (k in basePreset) {
+            patch[k] = basePreset[k];
+          } else if (k in IND_COLOR_DEFAULTS) {
+            patch[k] = IND_COLOR_DEFAULTS[k];
+          }
+        }
+        applyTheme({ ...theme, ...patch }, true, "__all__");
+      }
+    });
+
+    drawer.addEventListener("input", (e) => {
+      const inp = e.target.closest('input[data-cfg-key]');
+      if (!inp) return;
+      const k = inp.dataset.cfgKey;
+      if (inp.type === "range") {
+        theme[k] = Number(inp.value);
+      } else {
+        theme[k] = inp.value;
+      }
+      applyTheme(theme, true, k);
+    });
+
+    syncIndCfgInputs();
+  }
+
+  function openIndicatorsDrawer(open, focusCfgId = null) {
     $("indicators-backdrop")?.classList.toggle("is-open", open);
     $("indicators-drawer")?.classList.toggle("is-open", open);
     if (open) {
@@ -6957,7 +7467,19 @@
       openCoinDrawer(false);
       const s = $("ind-search");
       if (s) s.value = "";
-      document.querySelectorAll(".ind-row").forEach((r) => r.classList.remove("search-hidden"));
+      document.querySelectorAll(".ind-row, .ind-item-wrap").forEach((r) => r.classList.remove("search-hidden"));
+      syncIndCfgInputs();
+      if (focusCfgId) {
+        document.querySelectorAll("#indicators-drawer .ind-item-wrap").forEach((w) => {
+          w.classList.toggle("cfg-open", w.dataset.cfgId === focusCfgId);
+        });
+        const targetW = document.querySelector(`#indicators-drawer .ind-item-wrap[data-cfg-id="${focusCfgId}"]`);
+        if (targetW) {
+          requestAnimationFrame(() => {
+            targetW.scrollIntoView({ behavior: "smooth", block: "center" });
+          });
+        }
+      }
     }
   }
 
@@ -6968,11 +7490,17 @@
 
   $("ind-search")?.addEventListener("input", (e) => {
     const q = e.target.value.trim().toLowerCase();
-    document.querySelectorAll(".ind-row").forEach((row) => {
+    document.querySelectorAll("#indicators-drawer .ind-item-wrap").forEach((wrap) => {
+      const txt = (wrap.dataset.indName || "") + " " + (wrap.querySelector(".ind-row")?.textContent.toLowerCase() || "");
+      wrap.classList.toggle("search-hidden", Boolean(q) && !txt.includes(q));
+    });
+    document.querySelectorAll("#indicators-drawer .ind-catalog-list > .ind-row").forEach((row) => {
       const txt = (row.dataset.indName || "") + " " + row.textContent.toLowerCase();
       row.classList.toggle("search-hidden", Boolean(q) && !txt.includes(q));
     });
   });
+
+  initIndicatorConfigPanels();
 
   // Dynamically distribute fixed 100dvh screen space on mobile Chart tab so there is NEVER any feed scrolling!
   function layoutMobileChartPanes() {
