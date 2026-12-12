@@ -2812,7 +2812,7 @@ body.resizing-chart {
   place-items: center;
 }
 
-/* Floating Mobile Drawing Strip (smooth pop above TV bar!) */
+/* Floating Mobile Drawing Strip (smooth pop above TV bar, horizontally scrollable for all 9 tools!) */
 .mobile-draw-bar {
   position: fixed;
   left: 50%;
@@ -2825,7 +2825,11 @@ body.resizing-chart {
   display: flex;
   align-items: center;
   gap: 5px;
-  padding: 6px 9px;
+  max-width: calc(100vw - 14px);
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  padding: 6px 8px;
   border-radius: 14px;
   background: var(--panel);
   border: 1px solid var(--border);
@@ -2834,6 +2838,56 @@ body.resizing-chart {
     transform 0.22s cubic-bezier(0.22, 1, 0.36, 1),
     opacity 0.18s ease,
     visibility 0.22s ease;
+}
+
+.mobile-draw-bar::-webkit-scrollbar {
+  display: none;
+}
+
+.mdb-btn,
+.mdb-color {
+  flex-shrink: 0;
+}
+
+.mdb-btn.mdb-long {
+  color: var(--bull-ink);
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.mdb-btn.mdb-short {
+  color: var(--bear-ink);
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.btn-draw-pencil {
+  padding-left: 8px;
+  padding-right: 7px;
+  gap: 4px;
+}
+
+.draw-tool-ico-wrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.draw-list-menu {
+  min-width: 235px;
+}
+
+.draw-item-long {
+  color: var(--bull-ink);
+  font-weight: 700;
+}
+
+.draw-item-short {
+  color: var(--bear-ink);
+  font-weight: 700;
 }
 
 .mobile-draw-bar.is-open {

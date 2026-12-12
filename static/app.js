@@ -1737,6 +1737,23 @@
         id: newId,
         value: roundDrawVal(src.chart, src.value + dVal),
       };
+    } else if (src.type === "brush" && Array.isArray(src.pts)) {
+      copy = {
+        ...src,
+        id: newId,
+        pts: src.pts.map((pt) => ({
+          time: pt.time,
+          value: roundDrawVal(src.chart, pt.value + dVal),
+        })),
+      };
+    } else if (src.type === "long" || src.type === "short") {
+      copy = {
+        ...src,
+        id: newId,
+        entry: roundDrawVal(src.chart, src.entry + dVal),
+        tp: roundDrawVal(src.chart, src.tp + dVal),
+        sl: roundDrawVal(src.chart, src.sl + dVal),
+      };
     } else {
       copy = {
         ...src,
@@ -1801,7 +1818,7 @@
         rightX: Math.max(50, rect.width + axisTrim - rightW),
         plotH: Math.max(50, rect.height - botH),
         getSeries: () => candleSeries,
-        fmtVal: (v) => "$" + Number(v).toLocaleString("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 }),
+        fmtVal: (v) => fmtPrice(v),
       };
     }
     const rect = oscWrap.getBoundingClientRect();
@@ -1909,6 +1926,40 @@
     return meta.leftX + x0 + frac * (x1 - x0);
   }
 
+  function fmtBarsRu(n) {
+    const abs = Math.abs(Math.round(n));
+    const mod10 = abs % 10;
+    const mod100 = abs % 100;
+    if (mod10 === 1 && mod100 !== 11) return `${abs} бар`;
+    if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return `${abs} бара`;
+    return `${abs} баров`;
+  }
+
+  function fmtDurationRu(sec) {
+    const s = Math.max(0, Math.round(Math.abs(sec)));
+    const days = Math.floor(s / 86400);
+    const hours = Math.floor((s % 86400) / 3600);
+    const mins = Math.floor((s % 3600) / 60);
+    if (days >= 14) {
+      const weeks = Math.floor(days / 7);
+      const remD = days % 7;
+      return remD ? `${weeks} нед. ${remD}д` : `${weeks} нед.`;
+    }
+    if (days >= 1) return hours ? `${days}д ${hours}ч` : `${days}д`;
+    if (hours >= 1) return mins ? `${hours}ч ${mins}м` : `${hours}ч`;
+    return `${Math.max(1, mins)}м`;
+  }
+
+  function fmtSignedDeltaPrice(diff, refPrice) {
+    const sign = diff >= 0 ? "+" : "-";
+    const absD = Math.abs(diff);
+    const dec = getPriceDecimals(refPrice || absD, false);
+    if (absD >= 1) {
+      return `${sign}$${absD.toLocaleString("en-US", { minimumFractionDigits: dec, maximumFractionDigits: dec })}`;
+    }
+    return `${sign}$${absD.toFixed(dec)}`;
+  }
+
   function getDrawingScreenGeom(meta, d) {
     const series = meta.getSeries(d.oscScale);
     if (d.type === "hline") {
@@ -1916,12 +1967,65 @@
       if (y === null || !Number.isFinite(y)) return null;
       return { type: "hline", y, x1: meta.leftX, x2: meta.rightX };
     }
+    if (d.type === "brush") {
+      if (!Array.isArray(d.pts) || d.pts.length < 2) return null;
+      const pts = [];
+      for (const pt of d.pts) {
+        const px = dataTimeToX(meta, pt.time);
+        const py = series.priceToCoordinate(pt.value);
+        if (px !== null && py !== null && Number.isFinite(px) && Number.isFinite(py)) {
+          pts.push([px, py]);
+        }
+      }
+      if (pts.length < 2) return null;
+      return { type: "brush", pts };
+    }
+    if (d.type === "long" || d.type === "short") {
+      const x1 = dataTimeToX(meta, d.t1);
+      const x2 = dataTimeToX(meta, d.t2);
+      const yEntry = series.priceToCoordinate(d.entry);
+      const yTp = series.priceToCoordinate(d.tp);
+      const ySl = series.priceToCoordinate(d.sl);
+      if (x1 === null || x2 === null || yEntry === null || yTp === null || ySl === null) return null;
+      return { type: d.type, x1, x2, yEntry, yTp, ySl };
+    }
+    if (!d.p1 || !d.p2) return null;
     const x1 = dataTimeToX(meta, d.p1.time);
     const y1 = series.priceToCoordinate(d.p1.value);
     const x2 = dataTimeToX(meta, d.p2.time);
     const y2 = series.priceToCoordinate(d.p2.value);
     if (x1 === null || y1 === null || x2 === null || y2 === null) return null;
     return { type: d.type, x1, y1, x2, y2 };
+  }
+
+  function drawHandleCircle(ctx, hx, hy, strokeCol, fillBg) {
+    ctx.beginPath();
+    ctx.arc(hx, hy, 5, 0, Math.PI * 2);
+    ctx.fillStyle = fillBg;
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = strokeCol;
+    ctx.stroke();
+  }
+
+  function drawPillCentered(ctx, cx, cy, text, bg, fg, font = "700 10px ui-monospace, Consolas, sans-serif") {
+    ctx.save();
+    ctx.font = font;
+    const tw = ctx.measureText(text).width;
+    const w = tw + 12;
+    const h = 17;
+    const x = cx - w / 2;
+    const y = cy - h / 2;
+    ctx.fillStyle = bg;
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(x, y, w, h, 4);
+    else ctx.rect(x, y, w, h);
+    ctx.fill();
+    ctx.fillStyle = fg;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(text, cx, cy + 0.5);
+    ctx.restore();
   }
 
   function drawUserDrawings(chartKey, ctx, leftX, rightX, plotH) {
@@ -1931,6 +2035,8 @@
       list.push(draftDrawing);
     }
     if (!list.length) return;
+
+    const handleBg = isLightHex(theme.btcBg) ? "#ffffff" : "#0c111b";
 
     for (const d of list) {
       // On RSI/CCI chart, hide drawings belonging to a hidden scale
@@ -1949,7 +2055,7 @@
       ctx.save();
       ctx.strokeStyle = col;
       ctx.lineWidth = isSel ? 2.6 : 1.9;
-      if (isDraft) ctx.setLineDash([5, 4]);
+      if (isDraft && g.type !== "brush") ctx.setLineDash([5, 4]);
 
       if (g.type === "hline") {
         ctx.beginPath();
@@ -1968,6 +2074,193 @@
         ctx.textAlign = "left";
         ctx.textBaseline = "middle";
         ctx.fillText(valTxt, bx + 5, g.y);
+      } else if (g.type === "brush") {
+        const pts = g.pts;
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        if (isSel) {
+          ctx.save();
+          ctx.strokeStyle = hexToRgba(col, 0.35);
+          ctx.lineWidth = 7;
+          ctx.beginPath();
+          ctx.moveTo(pts[0][0], pts[0][1]);
+          for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+          ctx.stroke();
+          ctx.restore();
+        }
+        ctx.beginPath();
+        ctx.moveTo(pts[0][0], pts[0][1]);
+        for (let i = 1; i < pts.length - 1; i++) {
+          const mx = (pts[i][0] + pts[i + 1][0]) * 0.5;
+          const my = (pts[i][1] + pts[i + 1][1]) * 0.5;
+          ctx.quadraticCurveTo(pts[i][0], pts[i][1], mx, my);
+        }
+        ctx.lineTo(pts[pts.length - 1][0], pts[pts.length - 1][1]);
+        ctx.stroke();
+      } else if (g.type === "rect") {
+        const rx = Math.min(g.x1, g.x2);
+        const ry = Math.min(g.y1, g.y2);
+        const rw = Math.max(2, Math.abs(g.x2 - g.x1));
+        const rh = Math.max(2, Math.abs(g.y2 - g.y1));
+        ctx.fillStyle = hexToRgba(col, 0.16);
+        ctx.fillRect(rx, ry, rw, rh);
+        ctx.strokeRect(rx, ry, rw, rh);
+        if (isSel || isDraft) {
+          ctx.setLineDash([]);
+          drawHandleCircle(ctx, g.x1, g.y1, col, handleBg);
+          drawHandleCircle(ctx, g.x2, g.y2, col, handleBg);
+          drawHandleCircle(ctx, g.x1, g.y2, col, handleBg);
+          drawHandleCircle(ctx, g.x2, g.y1, col, handleBg);
+        }
+      } else if (g.type === "long" || g.type === "short") {
+        const xL = Math.min(g.x1, g.x2);
+        const xR = Math.max(g.x1, g.x2);
+        const w = Math.max(26, xR - xL);
+        const cx = xL + w / 2;
+
+        // Green Take Profit zone (between yEntry and yTp)
+        const tpTop = Math.min(g.yEntry, g.yTp);
+        const tpH = Math.abs(g.yTp - g.yEntry);
+        ctx.fillStyle = "rgba(16, 185, 129, 0.22)";
+        ctx.fillRect(xL, tpTop, w, tpH);
+        ctx.strokeStyle = "rgba(16, 185, 129, 0.85)";
+        ctx.lineWidth = isSel ? 1.8 : 1.2;
+        ctx.strokeRect(xL, tpTop, w, tpH);
+
+        // Red Stop Loss zone (between yEntry and ySl)
+        const slTop = Math.min(g.yEntry, g.ySl);
+        const slH = Math.abs(g.ySl - g.yEntry);
+        ctx.fillStyle = "rgba(239, 68, 68, 0.22)";
+        ctx.fillRect(xL, slTop, w, slH);
+        ctx.strokeStyle = "rgba(239, 68, 68, 0.85)";
+        ctx.strokeRect(xL, slTop, w, slH);
+
+        // Entry divider line
+        ctx.strokeStyle = isLightHex(theme.btcBg) ? "#334155" : "#e2e8f0";
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(xL, g.yEntry);
+        ctx.lineTo(xL + w, g.yEntry);
+        ctx.stroke();
+
+        // TradingView-style TP, R/R, and SL labels
+        const isLong = g.type === "long";
+        const rewDiff = isLong ? (d.tp - d.entry) : (d.entry - d.tp);
+        const riskDiff = isLong ? (d.entry - d.sl) : (d.sl - d.entry);
+        const rewPct = d.entry > 0 ? (rewDiff / d.entry) * 100 : 0;
+        const riskPct = d.entry > 0 ? (riskDiff / d.entry) * 100 : 0;
+        const rr = riskDiff > 1e-12 ? (rewDiff / riskDiff) : 0;
+
+        const tpTxt = chartKey === "btc"
+          ? `Цель: ${fmtSignedDeltaPrice(Math.abs(rewDiff), d.entry)} (+${Math.abs(rewPct).toFixed(2)}%)`
+          : `Цель: +${Math.abs(rewDiff).toFixed(1)}`;
+        const slTxt = chartKey === "btc"
+          ? `Стоп: -${fmtSignedDeltaPrice(Math.abs(riskDiff), d.entry).slice(1)} (-${Math.abs(riskPct).toFixed(2)}%)`
+          : `Стоп: -${Math.abs(riskDiff).toFixed(1)}`;
+        const rrTxt = `R/R: ${rr > 0 ? rr.toFixed(2) : "—"} • ${meta.fmtVal(d.entry)}`;
+
+        const tpLabelY = isLong ? Math.max(11, g.yTp - 11) : Math.min(plotH - 11, g.yTp + 11);
+        const slLabelY = isLong ? Math.min(plotH - 11, g.ySl + 11) : Math.max(11, g.ySl - 11);
+        drawPillCentered(ctx, cx, tpLabelY, tpTxt, "rgba(16, 185, 129, 0.92)", "#ffffff", "700 9.5px ui-monospace, Consolas, sans-serif");
+        drawPillCentered(ctx, cx, slLabelY, slTxt, "rgba(239, 68, 68, 0.92)", "#ffffff", "700 9.5px ui-monospace, Consolas, sans-serif");
+        drawPillCentered(ctx, cx, g.yEntry, rrTxt, "rgba(15, 23, 42, 0.92)", "#f8fafc", "700 9.5px ui-monospace, Consolas, sans-serif");
+
+        // 4 Draggable Handles when selected: TP, SL, Entry(left), Width(right)
+        if (isSel) {
+          ctx.setLineDash([]);
+          drawHandleCircle(ctx, xL, g.yTp, "#10b981", handleBg);
+          drawHandleCircle(ctx, xL, g.ySl, "#ef4444", handleBg);
+          drawHandleCircle(ctx, xL, g.yEntry, "#38bdf8", handleBg);
+          drawHandleCircle(ctx, xL + w, g.yEntry, "#38bdf8", handleBg);
+        }
+      } else if (g.type === "prange") {
+        const xL = Math.min(g.x1, g.x2);
+        const xR = Math.max(g.x1, g.x2);
+        const w = Math.max(16, xR - xL);
+        const cx = xL + w / 2;
+        const diff = d.p2.value - d.p1.value;
+        const isUp = diff >= 0;
+        const rCol = isUp ? "#10b981" : "#ef4444";
+
+        ctx.fillStyle = isUp ? "rgba(16, 185, 129, 0.16)" : "rgba(239, 68, 68, 0.16)";
+        ctx.fillRect(xL, Math.min(g.y1, g.y2), w, Math.abs(g.y2 - g.y1));
+
+        ctx.strokeStyle = rCol;
+        ctx.lineWidth = isSel ? 2 : 1.5;
+        // Top & bottom caps
+        ctx.beginPath();
+        ctx.moveTo(xL, g.y1);
+        ctx.lineTo(xL + w, g.y1);
+        ctx.moveTo(xL, g.y2);
+        ctx.lineTo(xL + w, g.y2);
+        // Vertical arrow shaft
+        ctx.moveTo(cx, g.y1);
+        ctx.lineTo(cx, g.y2);
+        ctx.stroke();
+
+        // Arrowhead at y2
+        const dirY = g.y2 >= g.y1 ? 1 : -1;
+        ctx.beginPath();
+        ctx.moveTo(cx - 5, g.y2 - dirY * 7);
+        ctx.lineTo(cx, g.y2);
+        ctx.lineTo(cx + 5, g.y2 - dirY * 7);
+        ctx.stroke();
+
+        const pct = d.p1.value !== 0 ? (diff / d.p1.value) * 100 : 0;
+        const pTxt = chartKey === "btc"
+          ? `${fmtSignedDeltaPrice(diff, d.p1.value)} (${pct >= 0 ? "+" : ""}${pct.toFixed(2)}%)`
+          : `${diff >= 0 ? "+" : ""}${diff.toFixed(1)}`;
+        const lblY = g.y2 >= g.y1 ? Math.min(plotH - 12, g.y2 + 13) : Math.max(12, g.y2 - 13);
+        drawPillCentered(ctx, cx, lblY, pTxt, rCol, "#ffffff");
+
+        if (isSel || isDraft) {
+          ctx.setLineDash([]);
+          drawHandleCircle(ctx, g.x1, g.y1, rCol, handleBg);
+          drawHandleCircle(ctx, g.x2, g.y2, rCol, handleBg);
+        }
+      } else if (g.type === "trange") {
+        const yT = Math.min(g.y1, g.y2);
+        const yB = Math.max(g.y1, g.y2);
+        const h = Math.max(18, yB - yT);
+        const cy = yT + h / 2;
+        const tCol = "#3b82f6";
+
+        ctx.fillStyle = "rgba(59, 130, 246, 0.16)";
+        ctx.fillRect(Math.min(g.x1, g.x2), yT, Math.abs(g.x2 - g.x1), h);
+
+        ctx.strokeStyle = tCol;
+        ctx.lineWidth = isSel ? 2 : 1.5;
+        // Left & right vertical caps
+        ctx.beginPath();
+        ctx.moveTo(g.x1, yT);
+        ctx.lineTo(g.x1, yT + h);
+        ctx.moveTo(g.x2, yT);
+        ctx.lineTo(g.x2, yT + h);
+        // Horizontal arrow shaft
+        ctx.moveTo(g.x1, cy);
+        ctx.lineTo(g.x2, cy);
+        ctx.stroke();
+
+        // Arrowhead at x2
+        const dirX = g.x2 >= g.x1 ? 1 : -1;
+        ctx.beginPath();
+        ctx.moveTo(g.x2 - dirX * 7, cy - 5);
+        ctx.lineTo(g.x2, cy);
+        ctx.lineTo(g.x2 - dirX * 7, cy + 5);
+        ctx.stroke();
+
+        const stepSec = TF_SEC_MAP[state.loadedTf || state.tf] || 3600;
+        const dtSec = Math.abs(d.p2.time - d.p1.time);
+        const bars = Math.max(1, Math.round(dtSec / stepSec));
+        const tTxt = `${fmtBarsRu(bars)}, ${fmtDurationRu(dtSec)}`;
+        const cx = (g.x1 + g.x2) / 2;
+        drawPillCentered(ctx, cx, Math.min(plotH - 12, yT + h + 13), tTxt, tCol, "#ffffff");
+
+        if (isSel || isDraft) {
+          ctx.setLineDash([]);
+          drawHandleCircle(ctx, g.x1, g.y1, tCol, handleBg);
+          drawHandleCircle(ctx, g.x2, g.y2, tCol, handleBg);
+        }
       } else {
         let ex = g.x2;
         let ey = g.y2;
@@ -1989,16 +2282,8 @@
         // Endpoint handles when selected or drafting
         if (isSel || isDraft) {
           ctx.setLineDash([]);
-          const handleBg = isLightHex(theme.btcBg) ? "#ffffff" : "#0c111b";
-          for (const [hx, hy] of [[g.x1, g.y1], [g.x2, g.y2]]) {
-            ctx.beginPath();
-            ctx.arc(hx, hy, 5, 0, Math.PI * 2);
-            ctx.fillStyle = handleBg;
-            ctx.fill();
-            ctx.lineWidth = 2;
-            ctx.strokeStyle = col;
-            ctx.stroke();
-          }
+          drawHandleCircle(ctx, g.x1, g.y1, col, handleBg);
+          drawHandleCircle(ctx, g.x2, g.y2, col, handleBg);
         }
       }
       ctx.restore();
@@ -2218,6 +2503,38 @@
       if (!g) continue;
       if (g.type === "hline") {
         if (Math.abs(y - g.y) <= lineRad) return { d, part: "hline" };
+      } else if (g.type === "brush") {
+        for (let k = 1; k < g.pts.length; k++) {
+          if (distPointToSeg(x, y, g.pts[k - 1][0], g.pts[k - 1][1], g.pts[k][0], g.pts[k][1]) <= lineRad) {
+            return { d, part: "body" };
+          }
+        }
+      } else if (g.type === "long" || g.type === "short") {
+        const xL = Math.min(g.x1, g.x2);
+        const xR = Math.max(g.x1, g.x2);
+        const w = Math.max(26, xR - xL);
+        if (Math.hypot(x - xL, y - g.yTp) <= handleRad) return { d, part: "tp" };
+        if (Math.hypot(x - xL, y - g.ySl) <= handleRad) return { d, part: "sl" };
+        if (Math.hypot(x - xL, y - g.yEntry) <= handleRad) return { d, part: "entry" };
+        if (Math.hypot(x - (xL + w), y - g.yEntry) <= handleRad) return { d, part: "width" };
+        // Also allow dragging TP or SL horizontal borders directly
+        if (x >= xL - 4 && x <= xL + w + 4) {
+          if (Math.abs(y - g.yTp) <= lineRad) return { d, part: "tp" };
+          if (Math.abs(y - g.ySl) <= lineRad) return { d, part: "sl" };
+          const yMin = Math.min(g.yTp, g.ySl, g.yEntry);
+          const yMax = Math.max(g.yTp, g.ySl, g.yEntry);
+          if (y >= yMin && y <= yMax) return { d, part: "body" };
+        }
+      } else if (g.type === "rect" || g.type === "prange" || g.type === "trange") {
+        if (Math.hypot(x - g.x1, y - g.y1) <= handleRad) return { d, part: "p1" };
+        if (Math.hypot(x - g.x2, y - g.y2) <= handleRad) return { d, part: "p2" };
+        const xMin = Math.min(g.x1, g.x2);
+        const xMax = Math.max(g.x1, g.x2);
+        const yMin = Math.min(g.y1, g.y2);
+        const yMax = Math.max(g.y1, g.y2);
+        if (x >= xMin - 6 && x <= xMax + 6 && y >= yMin - 6 && y <= yMax + 6) {
+          return { d, part: "body" };
+        }
       } else {
         if (Math.hypot(x - g.x1, y - g.y1) <= handleRad) return { d, part: "p1" };
         if (Math.hypot(x - g.x2, y - g.y2) <= handleRad) return { d, part: "p2" };
@@ -2266,14 +2583,24 @@
     $("draw-tool-group").querySelectorAll("button[data-tool]").forEach((b) => {
       b.classList.toggle("active", b.dataset.tool === tool);
     });
+    const PENCIL_SVG = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>`;
     const labels = {
-      cursor: "↖ Курсор",
+      cursor: PENCIL_SVG,
       trend: "╱ Тренд",
       ray: "↗ Луч",
       hline: "― Уровень",
+      brush: "🖌 Кисть",
+      rect: "▭ Прям.",
+      long: "⫴ Лонг",
+      short: "⫵ Шорт",
+      prange: "↕ Цена",
+      trange: "↔ Время",
     };
     const lblEl = $("draw-tool-label");
-    if (lblEl) lblEl.textContent = labels[tool] || "↖ Курсор";
+    if (lblEl) {
+      if (tool === "cursor") lblEl.innerHTML = PENCIL_SVG;
+      else lblEl.textContent = labels[tool] || "✏️";
+    }
     const trigEl = $("btn-draw-trigger");
     if (trigEl) trigEl.classList.toggle("active-tool", tool !== "cursor");
 
@@ -2290,6 +2617,12 @@
       trend: "Тренд: протяните или 2 клика (Esc — отмена)",
       ray: "Луч: протяните или 2 клика вправо (Esc — отмена)",
       hline: "Уровень: 1 клик по графику",
+      brush: "Кисть: зажмите и рисуйте свободно по графику",
+      rect: "Прямоугольник: протяните или 2 клика по углам",
+      long: "Длинная позиция: 1 клик по цене входа (потом тяните TP/SL)",
+      short: "Короткая позиция: 1 клик по цене входа (потом тяните TP/SL)",
+      prange: "Диапазон цены: протяните от точки до точки",
+      trange: "Диапазон времени: протяните слева направо",
     };
     const hintEl = $("draw-hint");
     if (hintEl) hintEl.textContent = hints[tool] || "";
@@ -2391,12 +2724,55 @@
 
       if (tSec === null) return;
 
+      // 1-click placement for Long / Short Risk-Reward Position boxes (smart ATR-scaled 2:1 R/R!)
+      if (state.drawTool === "long" || state.drawTool === "short") {
+        const isLong = state.drawTool === "long";
+        const stepSec = TF_SEC_MAP[state.loadedTf || state.tf] || 3600;
+        const atr = chartKey === "btc"
+          ? Number(state.snapshot?.structure?.atr || (val * 0.012))
+          : 6.0;
+        const risk = Math.max(atr * 1.15, Math.abs(val) * 0.01);
+        const reward = risk * 2.0;
+        const posObj = {
+          id: "d_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6),
+          chart: chartKey,
+          type: state.drawTool,
+          color: isLong ? "#10b981" : "#ef4444",
+          oscScale,
+          t1: tSec,
+          t2: tSec + stepSec * 16,
+          entry: roundDrawVal(chartKey, val),
+          tp: roundDrawVal(chartKey, isLong ? val + reward : val - reward),
+          sl: roundDrawVal(chartKey, isLong ? val - risk : val + risk),
+        };
+        state.drawings.push(posObj);
+        state.selectedDrawId = posObj.id;
+        saveDrawings();
+        setDrawTool("cursor");
+        return;
+      }
+
+      // Freehand Brush: starts collecting (time, value) stroke points immediately
+      if (state.drawTool === "brush") {
+        draftDownScreen = { x, y, lastX: x, lastY: y };
+        draftDrawing = {
+          id: "d_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6),
+          chart: chartKey,
+          type: "brush",
+          color: state.drawColor,
+          oscScale,
+          pts: [{ time: tSec, value: roundDrawVal(chartKey, val) }],
+        };
+        scheduleOverlayDraw();
+        return;
+      }
+
       if (!draftDrawing) {
         draftDownScreen = { x, y };
         draftDrawing = {
           id: "d_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6),
           chart: chartKey,
-          type: state.drawTool, // trend | ray
+          type: state.drawTool, // trend | ray | rect | prange | trange
           color: state.drawColor,
           oscScale,
           p1: { time: tSec, value: roundDrawVal(chartKey, val) },
@@ -2425,12 +2801,23 @@
       const val = series.coordinateToPrice(y);
       const tSec = xToDataTime(meta, x);
       if (val !== null && tSec !== null) {
-        draftDrawing.p2 = { time: tSec, value: roundDrawVal(chartKey, val) };
+        if (draftDrawing.type === "brush") {
+          if (draftDownScreen && Math.hypot(x - draftDownScreen.lastX, y - draftDownScreen.lastY) < 3.5) return;
+          if (draftDownScreen) {
+            draftDownScreen.lastX = x;
+            draftDownScreen.lastY = y;
+          }
+          if (draftDrawing.pts.length < 400) {
+            draftDrawing.pts.push({ time: tSec, value: roundDrawVal(chartKey, val) });
+          }
+        } else {
+          draftDrawing.p2 = { time: tSec, value: roundDrawVal(chartKey, val) };
+        }
         scheduleOverlayDraw();
       }
     });
 
-    // Touch-friendly press-and-drag completion: if dragged >= 18px, finish line on finger lift!
+    // Touch-friendly press-and-drag completion: finish brush immediately on lift, or finish 2-point tools if dragged >= 18px!
     canvas.addEventListener("pointerup", (e) => {
       if (!draftDrawing || draftDrawing.chart !== chartKey || !draftDownScreen) return;
       const rect = canvas.getBoundingClientRect();
@@ -2438,6 +2825,16 @@
       const y = e.clientY - rect.top;
       const dist = Math.hypot(x - draftDownScreen.x, y - draftDownScreen.y);
       draftDownScreen = null;
+      if (draftDrawing.type === "brush") {
+        if (draftDrawing.pts.length >= 2) {
+          state.drawings.push(draftDrawing);
+          state.selectedDrawId = draftDrawing.id;
+          saveDrawings();
+        }
+        draftDrawing = null;
+        setDrawTool("cursor");
+        return;
+      }
       if (dist >= 18) {
         state.drawings.push(draftDrawing);
         state.selectedDrawId = draftDrawing.id;
@@ -2476,6 +2873,10 @@
         startTime,
         origP1: targetDrawing.p1 ? { ...targetDrawing.p1 } : null,
         origP2: targetDrawing.p2 ? { ...targetDrawing.p2 } : null,
+        origPts: Array.isArray(targetDrawing.pts) ? targetDrawing.pts.map((pt) => ({ ...pt })) : null,
+        origPos: (targetDrawing.type === "long" || targetDrawing.type === "short")
+          ? { t1: targetDrawing.t1, t2: targetDrawing.t2, entry: targetDrawing.entry, tp: targetDrawing.tp, sl: targetDrawing.sl }
+          : null,
       };
 
       const onDragMove = (ev) => {
@@ -2490,11 +2891,42 @@
         const series = meta.getSeries(dObj.oscScale);
         const v = series.coordinateToPrice(my);
         if (v === null || !Number.isFinite(v)) return;
+        const t = xToDataTime(meta, mx);
 
         if (draggingHandle.part === "hline") {
           dObj.value = roundDrawVal(draggingHandle.chartKey, v);
+        } else if (dObj.type === "brush" && draggingHandle.origPts) {
+          const dVal = draggingHandle.startVal !== null ? (v - draggingHandle.startVal) : 0;
+          const dTime = (t !== null && draggingHandle.startTime !== null) ? (t - draggingHandle.startTime) : 0;
+          dObj.pts = draggingHandle.origPts.map((pt) => ({
+            time: pt.time + dTime,
+            value: roundDrawVal(draggingHandle.chartKey, pt.value + dVal),
+          }));
+        } else if ((dObj.type === "long" || dObj.type === "short") && draggingHandle.origPos) {
+          const op = draggingHandle.origPos;
+          const isLong = dObj.type === "long";
+          if (draggingHandle.part === "tp") {
+            dObj.tp = roundDrawVal(draggingHandle.chartKey, isLong ? Math.max(dObj.entry, v) : Math.min(dObj.entry, v));
+          } else if (draggingHandle.part === "sl") {
+            dObj.sl = roundDrawVal(draggingHandle.chartKey, isLong ? Math.min(dObj.entry, v) : Math.max(dObj.entry, v));
+          } else if (draggingHandle.part === "entry") {
+            const clamped = isLong
+              ? Math.max(dObj.sl, Math.min(dObj.tp, v))
+              : Math.max(dObj.tp, Math.min(dObj.sl, v));
+            dObj.entry = roundDrawVal(draggingHandle.chartKey, clamped);
+          } else if (draggingHandle.part === "width" && t !== null) {
+            const stepSec = TF_SEC_MAP[state.loadedTf || state.tf] || 3600;
+            dObj.t2 = Math.max(dObj.t1 + stepSec * 2, t);
+          } else if (draggingHandle.part === "body") {
+            const dVal = draggingHandle.startVal !== null ? (v - draggingHandle.startVal) : 0;
+            const dTime = (t !== null && draggingHandle.startTime !== null) ? (t - draggingHandle.startTime) : 0;
+            dObj.t1 = op.t1 + dTime;
+            dObj.t2 = op.t2 + dTime;
+            dObj.entry = roundDrawVal(draggingHandle.chartKey, op.entry + dVal);
+            dObj.tp = roundDrawVal(draggingHandle.chartKey, op.tp + dVal);
+            dObj.sl = roundDrawVal(draggingHandle.chartKey, op.sl + dVal);
+          }
         } else if (draggingHandle.part === "body" && draggingHandle.origP1 && draggingHandle.origP2) {
-          const t = xToDataTime(meta, mx);
           const dVal = draggingHandle.startVal !== null ? (v - draggingHandle.startVal) : 0;
           const dTime = (t !== null && draggingHandle.startTime !== null) ? (t - draggingHandle.startTime) : 0;
           dObj.p1 = {
@@ -2505,11 +2937,8 @@
             time: draggingHandle.origP2.time + dTime,
             value: roundDrawVal(draggingHandle.chartKey, draggingHandle.origP2.value + dVal),
           };
-        } else {
-          const t = xToDataTime(meta, mx);
-          if (t !== null) {
-            dObj[draggingHandle.part] = { time: t, value: roundDrawVal(draggingHandle.chartKey, v) };
-          }
+        } else if (t !== null) {
+          dObj[draggingHandle.part] = { time: t, value: roundDrawVal(draggingHandle.chartKey, v) };
         }
         scheduleOverlayDraw();
       };
@@ -4296,11 +4725,19 @@
         saveDrawings();
         scheduleOverlayDraw();
       }
+    } else if (e.altKey && e.shiftKey && e.key.toLowerCase() === "r") {
+      e.preventDefault();
+      setDrawTool("rect");
     } else if (!e.ctrlKey && !e.metaKey && !e.altKey) {
       const k = e.key.toLowerCase();
       if (k === "t") setDrawTool("trend");
       else if (k === "r") setDrawTool("ray");
       else if (k === "h") setDrawTool("hline");
+      else if (k === "b") setDrawTool("brush");
+      else if (k === "l") setDrawTool("long");
+      else if (k === "s") setDrawTool("short");
+      else if (k === "p") setDrawTool("prange");
+      else if (k === "d") setDrawTool("trange");
     }
   });
 
