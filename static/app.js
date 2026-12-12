@@ -696,17 +696,48 @@
   let overlayRaf = null;
   let lastMobileScaleMode = null;
 
-  function getUnlockedChartOpts() {
+  function getUnlockedChartOpts(allowVertDrag = false) {
     const isMobile = window.innerWidth <= 768;
     return {
       handleScroll: isMobile
-        ? { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false }
+        ? { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: Boolean(allowVertDrag) }
         : true,
       handleScale: isMobile
         ? { mouseWheel: true, pinch: true, axisPressedMouseMove: { time: true, price: true }, axisDoubleClickReset: { time: true, price: true } }
         : true,
     };
   }
+
+  // Lightweight Charts v4.2.1 quirk: PriceAxisWidget checks `!handleScroll.vertTouchDrag` to decide whether
+  // vertical touch drags on the side price scale are treated as page scroll!
+  // This capture-phase hook enables vertTouchDrag ONLY when the finger touches a side price axis (BTC/RSI/CCI/OI/Funding),
+  // while keeping smooth vertical page scrolling when swiping over the main chart plot!
+  function attachSmartMobileAxisTouch(wrapEl, chartObj, canLockForDraw = false) {
+    if (!wrapEl || !chartObj) return;
+    wrapEl.addEventListener(
+      "touchstart",
+      (e) => {
+        if (window.innerWidth > 768) return;
+        if (canLockForDraw && (state.drawTool !== "cursor" || draggingHandle)) return;
+        const t = e.touches && e.touches[0];
+        if (!t) return;
+        const rect = wrapEl.getBoundingClientRect();
+        const x = t.clientX - rect.left;
+        const trim = chartObj === chart ? getMobileAxisTrim() : 0;
+        const leftW = chartObj.priceScale("left")?.width?.() || 0;
+        const rightW = Math.max(0, (chartObj.priceScale("right")?.width?.() || 0) - trim);
+        const onLeftAxis = leftW > 8 && x <= leftW + 8;
+        const onRightAxis = rightW > 8 && x >= rect.width - rightW - 8;
+        chartObj.applyOptions(getUnlockedChartOpts(onLeftAxis || onRightAxis));
+      },
+      { capture: true, passive: true }
+    );
+  }
+
+  attachSmartMobileAxisTouch(chartWrap, chart, true);
+  attachSmartMobileAxisTouch(oscWrap, oscChart, true);
+  attachSmartMobileAxisTouch(oiWrap, oiChart, false);
+  attachSmartMobileAxisTouch(fundingWrap, fundingChart, false);
 
   function applyResponsiveChartScales(force = false) {
     const isMobile = window.innerWidth <= 768;

@@ -2097,14 +2097,21 @@ body.resizing-chart {
     touch-action: pan-y;
   }
 
-  /* Allow direct vertical pinch/drag zooming on Lightweight Charts side price scales! */
-  .chart-wrap table td:last-child,
-  .osc-wrap table td:first-child,
-  .osc-wrap table td:last-child,
-  .oi-wrap table td:first-child,
-  .oi-wrap table td:last-child,
-  .funding-wrap table td:first-child,
-  .funding-wrap table td:last-child {
+  /* Allow direct vertical touch-drag zooming on ALL Lightweight Charts side price scales (including inner divs & canvases!) */
+  .chart-wrap table tr:first-child > td:last-child,
+  .chart-wrap table tr:first-child > td:last-child *,
+  .osc-wrap table tr:first-child > td:first-child,
+  .osc-wrap table tr:first-child > td:first-child *,
+  .osc-wrap table tr:first-child > td:last-child,
+  .osc-wrap table tr:first-child > td:last-child *,
+  .oi-wrap table tr:first-child > td:first-child,
+  .oi-wrap table tr:first-child > td:first-child *,
+  .oi-wrap table tr:first-child > td:last-child,
+  .oi-wrap table tr:first-child > td:last-child *,
+  .funding-wrap table tr:first-child > td:first-child,
+  .funding-wrap table tr:first-child > td:first-child *,
+  .funding-wrap table tr:first-child > td:last-child,
+  .funding-wrap table tr:first-child > td:last-child * {
     touch-action: none !important;
   }
 
