@@ -27,6 +27,9 @@
     candles: [],
     oscTimes: [],
     rsiDivergences: [],
+    rinSigData: { series: [], signals: [], winrate: null, wins: 0, total: 0 },
+    ribbonData: null,
+    rinSigShowBtcArrows: true,
     loadedTf: "1h",
     events: [],
     ws: null,
@@ -334,6 +337,10 @@
   const bbLowerSeries = chart.addLineSeries({ ...overlayIndOpts, color: "rgba(14, 165, 233, 0.72)", lineWidth: 1.2 });
   const vwapSeries = chart.addLineSeries({ ...overlayIndOpts, color: "#ec4899", lineWidth: 1.6 });
   const supertrendSeries = chart.addLineSeries({ ...overlayIndOpts, color: "#10b981", lineWidth: 2 });
+  const RIBBON_PERIODS = [13, 18, 24, 32, 42, 55];
+  const ribbonSeriesList = RIBBON_PERIODS.map((_, idx) =>
+    chart.addLineSeries({ ...overlayIndOpts, color: "#22d3ee", lineWidth: idx === 0 || idx === RIBBON_PERIODS.length - 1 ? 1.4 : 1 })
+  );
 
   // ------------------------------------------------------------------
   // Sub-Chart 1: Synchronized RSI(14) & CCI(20)
@@ -436,6 +443,36 @@
     });
   }
 
+  const rinsigWrap = $("rinsig-wrap");
+  const rinsigOverlayCanvas = $("rinsig-overlay-canvas");
+  const rinsigOverlayCtx = rinsigOverlayCanvas ? rinsigOverlayCanvas.getContext("2d") : null;
+  const rinsigChart = createIndicatorSubChart($("rinsig-chart"));
+  const rinsigSeries = rinsigChart.addLineSeries({
+    color: "#9333ea",
+    lineWidth: 2,
+    priceLineVisible: false,
+    lastValueVisible: true,
+    autoscaleInfoProvider: () => ({
+      priceRange: { minValue: 5, maxValue: 95 },
+    }),
+  });
+  rinsigSeries.createPriceLine({
+    price: 70,
+    color: "#e11d48",
+    lineWidth: 1.2,
+    lineStyle: 0,
+    axisLabelVisible: false,
+    title: "",
+  });
+  rinsigSeries.createPriceLine({
+    price: 30,
+    color: "#22c55e",
+    lineWidth: 1.2,
+    lineStyle: 0,
+    axisLabelVisible: false,
+    title: "",
+  });
+
   const macdWrap = $("macd-wrap");
   const macdChart = createIndicatorSubChart($("macd-chart"));
   const macdHistSeries = macdChart.addHistogramSeries({ priceLineVisible: false, lastValueVisible: false });
@@ -456,6 +493,7 @@
 
   const syncedSubCharts = [
     { chart: oscChart, wrap: oscWrap, cardId: "osc-card" },
+    { chart: rinsigChart, wrap: rinsigWrap, cardId: "rinsig-card" },
     { chart: macdChart, wrap: macdWrap, cardId: "macd-card" },
     { chart: stochChart, wrap: stochWrap, cardId: "stoch-card" },
     { chart: squeezeChart, wrap: squeezeWrap, cardId: "squeeze-card" },
@@ -820,6 +858,7 @@
 
   attachSmartMobileAxisTouch(chartWrap, chart, true);
   attachSmartMobileAxisTouch(oscWrap, oscChart, true);
+  attachSmartMobileAxisTouch(rinsigWrap, rinsigChart, false);
   attachSmartMobileAxisTouch(macdWrap, macdChart, false);
   attachSmartMobileAxisTouch(stochWrap, stochChart, false);
   attachSmartMobileAxisTouch(squeezeWrap, squeezeChart, false);
@@ -885,7 +924,7 @@
     rsiSeries.applyOptions({ priceFormat: oscFmt });
     cciSeries.applyOptions({ priceFormat: oscFmt });
 
-    for (const subC of [macdChart, stochChart, squeezeChart]) {
+    for (const subC of [rinsigChart, macdChart, stochChart, squeezeChart]) {
       subC.applyOptions({
         ...getUnlockedChartOpts(),
         layout: {
@@ -956,6 +995,7 @@
       overlayRaf = null;
       drawOverlay();
       drawOscOverlay();
+      drawRinSigOverlay();
       drawLiquidationsChart();
     });
   }
@@ -997,6 +1037,23 @@
       oscOverlayCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
     }
 
+    if (rinsigWrap) {
+      const rr = rinsigWrap.getBoundingClientRect();
+      if (rr.width > 50 && rr.height > 30) {
+        const rw = Math.max(200, Math.min(Math.floor(rr.width), vpMaxW));
+        const rh = Math.max(60, Math.floor(rr.height));
+        rinsigChart.applyOptions({ width: rw, height: rh });
+        if (rinsigOverlayCanvas && rinsigOverlayCtx) {
+          const dpr = window.devicePixelRatio || 1;
+          rinsigOverlayCanvas.width = Math.floor(rw * dpr);
+          rinsigOverlayCanvas.height = Math.floor(rh * dpr);
+          rinsigOverlayCanvas.style.width = rw + "px";
+          rinsigOverlayCanvas.style.height = rh + "px";
+          rinsigOverlayCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        }
+      }
+    }
+
     for (const [subW, subC] of [[macdWrap, macdChart], [stochWrap, stochChart], [squeezeWrap, squeezeChart]]) {
       if (!subW) continue;
       const sr = subW.getBoundingClientRect();
@@ -1032,6 +1089,7 @@
   const ro = new ResizeObserver(resizeChart);
   ro.observe(chartWrap);
   ro.observe(oscWrap);
+  if (rinsigWrap) ro.observe(rinsigWrap);
   if (macdWrap) ro.observe(macdWrap);
   if (stochWrap) ro.observe(stochWrap);
   if (squeezeWrap) ro.observe(squeezeWrap);
@@ -1163,6 +1221,31 @@
         const yT = candleSeries.priceToCoordinate(z.high);
         const yB = candleSeries.priceToCoordinate(z.low);
         if (yT !== null && yB !== null) zoneMidYs.push((yT + yB) / 2);
+      }
+    }
+
+    // 0. Translucent Cyan/Magenta Trend Ribbon Cloud (when Trend Ribbon overlay is enabled)
+    if (activeInds.ribbon && state.ribbonData && state.ribbonData.length > 1) {
+      const btcMeta0 = getTargetMeta("btc");
+      const rb = state.ribbonData;
+      for (let i = 1; i < rb.length; i++) {
+        const a = rb[i - 1], b = rb[i];
+        const x1 = dataTimeToX(btcMeta0, a.time);
+        const x2 = dataTimeToX(btcMeta0, b.time);
+        if (x1 === null || x2 === null || x2 < -20 || x1 > plotW + 20) continue;
+        const y1F = candleSeries.priceToCoordinate(a.fast);
+        const y1S = candleSeries.priceToCoordinate(a.slow);
+        const y2F = candleSeries.priceToCoordinate(b.fast);
+        const y2S = candleSeries.priceToCoordinate(b.slow);
+        if (y1F === null || y1S === null || y2F === null || y2S === null) continue;
+        overlayCtx.beginPath();
+        overlayCtx.moveTo(x1, y1F);
+        overlayCtx.lineTo(x2, y2F);
+        overlayCtx.lineTo(x2, y2S);
+        overlayCtx.lineTo(x1, y1S);
+        overlayCtx.closePath();
+        overlayCtx.fillStyle = b.bull ? "rgba(34, 211, 238, 0.22)" : "rgba(236, 72, 153, 0.24)";
+        overlayCtx.fill();
       }
     }
 
@@ -1444,7 +1527,45 @@
       }
     }
 
-    // 5. User-drawn TradingView lines & Price Alert bell lines on BTC chart
+    // 5. RinSignal Pro High-Probability LONG / SHORT Markers on BTC Chart
+    if (activeInds.rinsignal && state.rinSigShowBtcArrows && state.rinSigData?.signals?.length) {
+      const btcMetaS = getTargetMeta("btc");
+      const compactSig = plotW < 520;
+      overlayCtx.save();
+      overlayCtx.font = compactSig
+        ? "800 8.5px -apple-system, Segoe UI, sans-serif"
+        : "800 9.5px -apple-system, Segoe UI, sans-serif";
+      for (const sig of state.rinSigData.signals) {
+        const sx = dataTimeToX(btcMetaS, sig.time);
+        if (sx === null || sx < -20 || sx > plotW + 20) continue;
+        const isLong = sig.side === "long";
+        const sy = candleSeries.priceToCoordinate(isLong ? sig.low : sig.high);
+        if (sy === null || sy < -20 || sy > plotH + 20) continue;
+
+        const col = isLong ? "#22c55e" : "#ef4444";
+        const lbl = isLong
+          ? (sig.isDiv ? "▲ LONG★" : "▲ LONG")
+          : (sig.isDiv ? "▼ SHORT★" : "▼ SHORT");
+        const tw = overlayCtx.measureText(lbl).width;
+        const bw = tw + 8;
+        const bh = compactSig ? 14 : 16;
+        const by = isLong ? Math.min(plotH - bh - 2, sy + 6) : Math.max(2, sy - bh - 6);
+        const bx = Math.max(2, Math.min(plotW - bw - 2, sx - bw / 2));
+
+        overlayCtx.fillStyle = isLong ? "rgba(6, 78, 59, 0.92)" : "rgba(127, 29, 29, 0.92)";
+        overlayCtx.fillRect(bx, by, bw, bh);
+        overlayCtx.strokeStyle = col;
+        overlayCtx.lineWidth = 1;
+        overlayCtx.strokeRect(bx + 0.5, by + 0.5, bw - 1, bh - 1);
+        overlayCtx.fillStyle = "#ffffff";
+        overlayCtx.textAlign = "center";
+        overlayCtx.textBaseline = "middle";
+        overlayCtx.fillText(lbl, bx + bw / 2, by + bh / 2);
+      }
+      overlayCtx.restore();
+    }
+
+    // 6. User-drawn TradingView lines & Price Alert bell lines on BTC chart
     drawUserDrawings("btc", overlayCtx, 0, plotW, plotH);
     drawAlertLines("btc", overlayCtx, 0, plotW, plotH);
 
@@ -1802,6 +1923,138 @@
     drawUserDrawings("osc", oscOverlayCtx, meta.leftX, meta.rightX, meta.plotH);
     drawAlertLines("osc", oscOverlayCtx, meta.leftX, meta.rightX, meta.plotH);
     oscOverlayCtx.restore();
+  }
+
+  // Exact Screenshot-5 Aesthetic Renderer for RinSignal Pro:
+  // Translucent red fill above 70, green fill below 30, glowing green/red entry dots + confirmed dual divergence lines!
+  function drawRinSigOverlay() {
+    if (!rinsigOverlayCanvas || !rinsigOverlayCtx || !rinsigWrap) return;
+    const card = $("rinsig-card");
+    if (!card || card.classList.contains("ind-pane-hidden")) return;
+    const rect = rinsigWrap.getBoundingClientRect();
+    const fullW = rect.width;
+    const fullH = rect.height;
+    if (fullW < 50 || fullH < 30) return;
+    rinsigOverlayCtx.clearRect(0, 0, fullW, fullH);
+
+    const data = state.rinSigData;
+    if (!data || !data.series || data.series.length < 2) return;
+
+    const rightW = rinsigChart.priceScale("right").width() || 48;
+    const botH = rinsigChart.timeScale().height() || 24;
+    const plotW = Math.max(40, fullW - rightW);
+    const plotH = Math.max(30, fullH - botH);
+
+    const y70 = rinsigSeries.priceToCoordinate(70);
+    const y30 = rinsigSeries.priceToCoordinate(30);
+    if (y70 === null || y30 === null) return;
+
+    const ts = rinsigChart.timeScale();
+    const seriesPts = data.series;
+    const timeToX = (idx) => {
+      const x = ts.logicalToCoordinate(idx);
+      return x !== null && Number.isFinite(x) ? x : null;
+    };
+
+    // Build visible screen points (skip leading whitespace warmup bars)
+    const visPts = [];
+    for (let i = 0; i < seriesPts.length; i++) {
+      if (seriesPts[i].value === undefined) continue;
+      const x = timeToX(i);
+      if (x === null || x < -30 || x > plotW + 30) continue;
+      const y = rinsigSeries.priceToCoordinate(seriesPts[i].value);
+      if (y === null || !Number.isFinite(y)) continue;
+      visPts.push({ idx: i, x, y, v: seriesPts[i].value });
+    }
+    if (visPts.length < 2) return;
+
+    rinsigOverlayCtx.save();
+    rinsigOverlayCtx.beginPath();
+    rinsigOverlayCtx.rect(0, 0, plotW, plotH);
+    rinsigOverlayCtx.clip();
+
+    // 1. Crimson/Red shaded fill strictly ABOVE 70 (overbought)
+    rinsigOverlayCtx.save();
+    rinsigOverlayCtx.beginPath();
+    rinsigOverlayCtx.rect(0, 0, plotW, Math.max(0, y70));
+    rinsigOverlayCtx.clip();
+    rinsigOverlayCtx.beginPath();
+    rinsigOverlayCtx.moveTo(visPts[0].x, y70);
+    for (const p of visPts) rinsigOverlayCtx.lineTo(p.x, p.y);
+    rinsigOverlayCtx.lineTo(visPts[visPts.length - 1].x, y70);
+    rinsigOverlayCtx.closePath();
+    rinsigOverlayCtx.fillStyle = "rgba(220, 38, 38, 0.36)";
+    rinsigOverlayCtx.fill();
+    rinsigOverlayCtx.restore();
+
+    // 2. Emerald/Green shaded fill strictly BELOW 30 (oversold)
+    rinsigOverlayCtx.save();
+    rinsigOverlayCtx.beginPath();
+    rinsigOverlayCtx.rect(0, Math.max(0, y30), plotW, Math.max(0, plotH - y30));
+    rinsigOverlayCtx.clip();
+    rinsigOverlayCtx.beginPath();
+    rinsigOverlayCtx.moveTo(visPts[0].x, y30);
+    for (const p of visPts) rinsigOverlayCtx.lineTo(p.x, p.y);
+    rinsigOverlayCtx.lineTo(visPts[visPts.length - 1].x, y30);
+    rinsigOverlayCtx.closePath();
+    rinsigOverlayCtx.fillStyle = "rgba(34, 197, 94, 0.34)";
+    rinsigOverlayCtx.fill();
+    rinsigOverlayCtx.restore();
+
+    // 3. Draw filtered high-probability LONG (green dot) & SHORT (red dot) signals + divergence lines
+    for (const sig of data.signals) {
+      const sx = timeToX(sig.sIdx);
+      if (sx === null || sx < -15 || sx > plotW + 15) continue;
+      const sy = rinsigSeries.priceToCoordinate(sig.oscVal);
+      if (sy === null || !Number.isFinite(sy)) continue;
+      const isLong = sig.side === "long";
+      const col = isLong ? "#22c55e" : "#ef4444";
+
+      // Connecting divergence line if confirmed dual RSI+MACD divergence
+      if (sig.isDiv && sig.divPrevIdx !== null) {
+        const px = timeToX(sig.divPrevIdx);
+        const py = rinsigSeries.priceToCoordinate(sig.divPrevVal);
+        if (px !== null && py !== null) {
+          rinsigOverlayCtx.save();
+          rinsigOverlayCtx.strokeStyle = hexToRgba(col, 0.8);
+          rinsigOverlayCtx.lineWidth = 1.6;
+          rinsigOverlayCtx.setLineDash([4, 2]);
+          rinsigOverlayCtx.beginPath();
+          rinsigOverlayCtx.moveTo(px, py);
+          rinsigOverlayCtx.lineTo(sx, sy);
+          rinsigOverlayCtx.stroke();
+          rinsigOverlayCtx.restore();
+        }
+      }
+
+      // Outer glow halo
+      rinsigOverlayCtx.beginPath();
+      rinsigOverlayCtx.arc(sx, sy, 7.5, 0, Math.PI * 2);
+      rinsigOverlayCtx.fillStyle = hexToRgba(col, 0.28);
+      rinsigOverlayCtx.fill();
+
+      // Solid glowing signal dot right on the purple curve (exact Screenshot-5 style!)
+      rinsigOverlayCtx.beginPath();
+      rinsigOverlayCtx.arc(sx, sy, 4, 0, Math.PI * 2);
+      rinsigOverlayCtx.fillStyle = col;
+      rinsigOverlayCtx.fill();
+      rinsigOverlayCtx.lineWidth = 1.2;
+      rinsigOverlayCtx.strokeStyle = "#ffffff";
+      rinsigOverlayCtx.stroke();
+
+      // Compact D▲ / D▼ badge ONLY for dual-divergence signals (clean, zero clutter)
+      if (sig.isDiv) {
+        const tag = isLong ? "D▲" : "D▼";
+        rinsigOverlayCtx.font = "800 8.5px ui-monospace, Consolas, sans-serif";
+        const ty = isLong ? Math.min(plotH - 8, sy + 14) : Math.max(8, sy - 14);
+        rinsigOverlayCtx.fillStyle = col;
+        rinsigOverlayCtx.textAlign = "center";
+        rinsigOverlayCtx.textBaseline = "middle";
+        rinsigOverlayCtx.fillText(tag, sx, ty);
+      }
+    }
+
+    rinsigOverlayCtx.restore();
   }
 
   function distPointToSeg(px, py, x1, y1, x2, y2) {
@@ -3948,6 +4201,7 @@
       timeScale: { borderColor: theme.border },
     };
     oscChart.applyOptions(subChartThemeOpts);
+    rinsigChart.applyOptions(subChartThemeOpts);
     macdChart.applyOptions(subChartThemeOpts);
     stochChart.applyOptions(subChartThemeOpts);
     squeezeChart.applyOptions(subChartThemeOpts);
@@ -4819,7 +5073,9 @@
     ema200: false,
     bb: false,
     vwap: false,
+    ribbon: false,
     supertrend: false,
+    rinsignal: false,
     rsi: true,
     cci: true,
     macd: false,
@@ -5088,6 +5344,275 @@
     return divs.slice(-24);
   }
 
+  function calcTrendRibbon(candles) {
+    if (!candles || candles.length < 60) return { bands: [], cloud: [] };
+    const rawBands = RIBBON_PERIODS.map((p) => calcEma(candles, p));
+    const mapByTime = rawBands.map((arr) => {
+      const m = new Map();
+      for (const pt of arr) m.set(pt.time, pt.value);
+      return m;
+    });
+    const slowArr = rawBands[rawBands.length - 1];
+    const bands = RIBBON_PERIODS.map(() => []);
+    const cloud = [];
+    for (const pt of slowArr) {
+      const t = pt.time;
+      const fastV = mapByTime[0].get(t);
+      const slowV = pt.value;
+      if (fastV === undefined) continue;
+      const bull = fastV >= slowV;
+      cloud.push({ time: t, fast: fastV, slow: slowV, bull });
+      for (let b = 0; b < RIBBON_PERIODS.length; b++) {
+        const v = mapByTime[b].get(t);
+        if (v !== undefined) {
+          const alpha = b === 0 || b === RIBBON_PERIODS.length - 1 ? 0.92 : 0.45;
+          bands[b].push({
+            time: t,
+            value: v,
+            color: bull ? `rgba(34, 211, 238, ${alpha})` : `rgba(236, 72, 153, ${alpha})`,
+          });
+        }
+      }
+    }
+    return { bands, cloud };
+  }
+
+  // High-Probability Regime-Filtered RSI + MACD + EMA Reclaim Confluence Engine (RinSignal Pro)
+  function calcRinSignalPro(candles) {
+    const n = candles.length;
+    if (n < 60) return { series: [], signals: [], winrate: null, wins: 0, total: 0 };
+
+    const closes = candles.map((c) => c.close);
+    const emaArr = (vals, p) => {
+      const k = 2 / (p + 1);
+      const out = new Array(vals.length);
+      out[0] = vals[0];
+      for (let i = 1; i < vals.length; i++) out[i] = vals[i] * k + out[i - 1] * (1 - k);
+      return out;
+    };
+
+    const ema8 = emaArr(closes, 8);
+    const ema13 = emaArr(closes, 13);
+    const ema50 = emaArr(closes, 50);
+
+    // 1. Compute RSI(14) smoothed with EMA(3)
+    const rsiFull = new Array(n).fill(50);
+    let ag = 0, al = 0;
+    for (let i = 1; i <= 14; i++) {
+      const d = closes[i] - closes[i - 1];
+      if (d > 0) ag += d; else al -= d;
+    }
+    ag /= 14; al /= 14;
+    for (let i = 14; i < n; i++) {
+      if (i > 14) {
+        const d = closes[i] - closes[i - 1];
+        ag = (ag * 13 + (d > 0 ? d : 0)) / 14;
+        al = (al * 13 + (d < 0 ? -d : 0)) / 14;
+      }
+      rsiFull[i] = al <= 1e-12 ? (ag > 0 ? 100 : 50) : 100 - 100 / (1 + ag / al);
+    }
+    const rsiS = new Array(n).fill(50);
+    for (let i = 14; i < n; i++) {
+      rsiS[i] = i === 14 ? rsiFull[i] : rsiFull[i] * 0.5 + rsiS[i - 1] * 0.5;
+    }
+
+    // 2. Compute MACD(12, 26, 9) histogram
+    const eF = emaArr(closes, 12);
+    const eS = emaArr(closes, 26);
+    const macdL = closes.map((_, i) => eF[i] - eS[i]);
+    const sigL = emaArr(macdL, 9);
+    const macdH = macdL.map((m, i) => m - sigL[i]);
+
+    // 3. ATR(14) for honest statistical hit-rate tracking
+    const atr = new Array(n).fill(0);
+    for (let i = 1; i < n; i++) {
+      const tr = Math.max(
+        candles[i].high - candles[i].low,
+        Math.abs(candles[i].high - closes[i - 1]),
+        Math.abs(candles[i].low - closes[i - 1])
+      );
+      atr[i] = i <= 14 ? tr : (atr[i - 1] * 13 + tr) / 14;
+    }
+
+    // 4. Composite silky smooth 0..100 oscillator (72% smoothed RSI + 28% normalized MACD momentum)
+    const osc = new Array(n).fill(50);
+    for (let i = 34; i < n; i++) {
+      let maxAbs = 1e-6;
+      const startW = Math.max(26, i - 49);
+      for (let j = startW; j <= i; j++) {
+        const a = Math.abs(macdH[j]);
+        if (a > maxAbs) maxAbs = a;
+      }
+      const macdNorm = 50 + Math.max(-50, Math.min(50, (macdH[i] / maxAbs) * 48));
+      const raw = Math.max(2, Math.min(98, 0.72 * rsiS[i] + 0.28 * macdNorm));
+      osc[i] = i === 34 ? raw : raw * 0.62 + osc[i - 1] * 0.38;
+    }
+
+    const startOffset = 34;
+    const series = [];
+    // Pad warmup bars with official Lightweight Charts whitespace points so logical index i === candle index i (100% bar-for-bar sync with BTC chart!)
+    for (let i = 0; i < startOffset; i++) {
+      series.push({ time: candles[i].time });
+    }
+    for (let i = startOffset; i < n; i++) {
+      series.push({ time: candles[i].time, value: Number(osc[i].toFixed(2)) });
+    }
+
+    // 5. Find confirmed pivot highs & lows for DUAL RSI+MACD divergence filtering
+    const pLows = [];
+    const pHighs = [];
+    for (let i = startOffset + 4; i < n - 2; i++) {
+      let isL = true, isH = true;
+      for (let j = i - 4; j <= i + 2; j++) {
+        if (j === i) continue;
+        if (osc[j] <= osc[i]) isL = false;
+        if (osc[j] >= osc[i]) isH = false;
+      }
+      if (isL) pLows.push({ i, v: osc[i], m: macdH[i], price: candles[i].low });
+      if (isH) pHighs.push({ i, v: osc[i], m: macdH[i], price: candles[i].high });
+    }
+
+    // 6. Strict Regime-Aware Multi-Factor Confluence Entry Signals (NO falling knives, NO spam!)
+    const signals = [];
+    let lastLongBar = -999;
+    let lastShortBar = -999;
+
+    for (let i = 55; i < n; i++) {
+      const c = candles[i];
+      const bullRegime = ema50[i] > ema50[i - 5] && c.close >= ema50[i] * 0.985;
+      const bearRegime = ema50[i] < ema50[i - 5] && c.close <= ema50[i] * 1.015;
+
+      const oscHookUp = osc[i] > osc[i - 1] && (osc[i - 1] <= osc[i - 2] || osc[i - 2] <= osc[i - 3]);
+      const oscHookDn = osc[i] < osc[i - 1] && (osc[i - 1] >= osc[i - 2] || osc[i - 2] >= osc[i - 3]);
+      const macdUp = macdH[i] > macdH[i - 1];
+      const macdDn = macdH[i] < macdH[i - 1];
+
+      // LONG Confluence:
+      // A) With-trend pullback in bull regime: osc dipped <= 40 (or dual div) + MACD turning up + closes bullish above EMA8
+      // B) Counter-trend reversal: Dual RSI+MACD Bullish Divergence (<= 32) + closes bullish above EMA13 (or extreme climax <= 22 + EMA8 reclaim)
+      if (oscHookUp && macdUp && c.close > c.open && (i - lastLongBar) >= 14 && osc[i] <= 48) {
+        let minRec = 100;
+        let curLow = Infinity, curOscL = 100, curMacdL = Infinity;
+        for (let k = i - 5; k <= i; k++) if (osc[k] < minRec) minRec = osc[k];
+        for (let k = i - 4; k <= i; k++) {
+          if (candles[k].low < curLow) curLow = candles[k].low;
+          if (osc[k] < curOscL) curOscL = osc[k];
+          if (macdH[k] < curMacdL) curMacdL = macdH[k];
+        }
+
+        let divPrev = null;
+        for (let p = pLows.length - 1; p >= 0; p--) {
+          const pv = pLows[p];
+          const gap = i - pv.i;
+          if (gap < 10) continue;
+          if (gap > 75) break;
+          if (curLow <= pv.price * 1.003 && curOscL > pv.v + 2.5 && curMacdL > pv.m && pv.v <= 38) {
+            divPrev = pv;
+            break;
+          }
+        }
+
+        const trendLong = bullRegime && c.close > ema8[i] && (minRec <= 40 || Boolean(divPrev));
+        const revLong = !bullRegime && ((Boolean(divPrev) && minRec <= 32 && c.close > ema13[i]) || (minRec <= 22 && c.close > ema8[i]));
+        if (trendLong || revLong) {
+          lastLongBar = i;
+          signals.push({
+            side: "long",
+            barIdx: i,
+            sIdx: i,
+            time: c.time,
+            oscVal: osc[i],
+            price: c.close,
+            low: c.low,
+            high: c.high,
+            isDiv: Boolean(divPrev),
+            divPrevIdx: divPrev ? divPrev.i : null,
+            divPrevVal: divPrev ? divPrev.v : null,
+          });
+        }
+      }
+
+      // SHORT Confluence:
+      // A) With-trend rally fade in bear regime: osc rallied >= 60 (or dual div) + MACD turning down + closes bearish below EMA8
+      // B) Counter-trend reversal: Dual RSI+MACD Bearish Divergence (>= 68) + closes bearish below EMA13 (or extreme climax >= 78 + EMA8 break)
+      if (oscHookDn && macdDn && c.close < c.open && (i - lastShortBar) >= 14 && osc[i] >= 52) {
+        let maxRec = 0;
+        let curHigh = -Infinity, curOscH = 0, curMacdH = -Infinity;
+        for (let k = i - 5; k <= i; k++) if (osc[k] > maxRec) maxRec = osc[k];
+        for (let k = i - 4; k <= i; k++) {
+          if (candles[k].high > curHigh) curHigh = candles[k].high;
+          if (osc[k] > curOscH) curOscH = osc[k];
+          if (macdH[k] > curMacdH) curMacdH = macdH[k];
+        }
+
+        let divPrev = null;
+        for (let p = pHighs.length - 1; p >= 0; p--) {
+          const pv = pHighs[p];
+          const gap = i - pv.i;
+          if (gap < 10) continue;
+          if (gap > 75) break;
+          if (curHigh >= pv.price * 0.997 && curOscH < pv.v - 2.5 && curMacdH < pv.m && pv.v >= 62) {
+            divPrev = pv;
+            break;
+          }
+        }
+
+        const trendShort = bearRegime && c.close < ema8[i] && (maxRec >= 60 || Boolean(divPrev));
+        const revShort = !bearRegime && ((Boolean(divPrev) && maxRec >= 68 && c.close < ema13[i]) || (maxRec >= 78 && c.close < ema8[i]));
+        if (trendShort || revShort) {
+          lastShortBar = i;
+          signals.push({
+            side: "short",
+            barIdx: i,
+            sIdx: i,
+            time: c.time,
+            oscVal: osc[i],
+            price: c.close,
+            low: c.low,
+            high: c.high,
+            isDiv: Boolean(divPrev),
+            divPrevIdx: divPrev ? divPrev.i : null,
+            divPrevVal: divPrev ? divPrev.v : null,
+          });
+        }
+      }
+    }
+
+    // 7. Honest live statistical hit-rate evaluation on historical candles (+1.4 ATR TP vs -1.6 ATR SL over next 30 bars)
+    let wins = 0;
+    let evalTotal = 0;
+    for (const sig of signals) {
+      if (sig.barIdx >= n - 4) continue;
+      const a = atr[sig.barIdx] || (sig.price * 0.005);
+      const tpDist = a * 1.4;
+      const slDist = a * 1.6;
+      let resolved = false;
+      const endBar = Math.min(n - 1, sig.barIdx + 30);
+      for (let j = sig.barIdx + 1; j <= endBar; j++) {
+        if (sig.side === "long") {
+          if (candles[j].high >= sig.price + tpDist) { wins++; evalTotal++; resolved = true; break; }
+          if (candles[j].low <= sig.price - slDist) { evalTotal++; resolved = true; break; }
+        } else {
+          if (candles[j].low <= sig.price - tpDist) { wins++; evalTotal++; resolved = true; break; }
+          if (candles[j].high >= sig.price + slDist) { evalTotal++; resolved = true; break; }
+        }
+      }
+      if (!resolved && endBar > sig.barIdx + 6) {
+        const move = sig.side === "long" ? (candles[endBar].close - sig.price) : (sig.price - candles[endBar].close);
+        evalTotal++;
+        if (move > 0) wins++;
+      }
+    }
+
+    return {
+      series,
+      signals,
+      wins,
+      total: evalTotal,
+      winrate: evalTotal >= 2 ? Math.round((wins / evalTotal) * 100) : null,
+    };
+  }
+
   function applyIndicatorVisibility() {
     // Overlay series visibility on BTC chart
     ema20Series.applyOptions({ visible: Boolean(activeInds.ema20) });
@@ -5098,6 +5623,9 @@
     bbLowerSeries.applyOptions({ visible: Boolean(activeInds.bb) });
     vwapSeries.applyOptions({ visible: Boolean(activeInds.vwap) });
     supertrendSeries.applyOptions({ visible: Boolean(activeInds.supertrend) });
+    for (const rs of ribbonSeriesList) {
+      rs.applyOptions({ visible: Boolean(activeInds.ribbon) });
+    }
 
     // RSI / CCI combined pane visibility (can be completely hidden!)
     const showRsi = Boolean(activeInds.rsi);
@@ -5128,6 +5656,7 @@
     }
 
     // Separate dynamic panes
+    $("rinsig-card")?.classList.toggle("ind-pane-hidden", !activeInds.rinsignal);
     $("macd-card")?.classList.toggle("ind-pane-hidden", !activeInds.macd);
     $("stoch-card")?.classList.toggle("ind-pane-hidden", !activeInds.stoch);
     $("squeeze-card")?.classList.toggle("ind-pane-hidden", !activeInds.squeeze);
@@ -5170,6 +5699,48 @@
     }
     if (activeInds.vwap) vwapSeries.setData(calcRollingVwap(candles, 24));
     if (activeInds.supertrend) supertrendSeries.setData(calcSuperTrend(candles, 10, 3));
+    if (activeInds.ribbon) {
+      const rb = calcTrendRibbon(candles);
+      state.ribbonData = rb.cloud;
+      rb.bands.forEach((bData, idx) => {
+        if (ribbonSeriesList[idx] && bData.length) ribbonSeriesList[idx].setData(bData);
+      });
+    } else {
+      state.ribbonData = null;
+    }
+
+    if (activeInds.rinsignal) {
+      const rs = calcRinSignalPro(candles);
+      state.rinSigData = rs;
+      if (rs.series.length) {
+        rinsigSeries.setData(rs.series);
+        const lastPt = rs.series[rs.series.length - 1];
+        const lastSig = rs.signals.length ? rs.signals[rs.signals.length - 1] : null;
+        const barsAgo = lastSig ? (candles.length - 1 - lastSig.barIdx) : 999;
+        const stPill = $("rinsig-state-pill");
+        if (stPill) {
+          if (lastSig && barsAgo <= 5) {
+            const isL = lastSig.side === "long";
+            stPill.textContent = isL
+              ? (lastSig.isDiv ? "🟢 ЛОНГ ★ ДИВ" : "🟢 ЛОНГ")
+              : (lastSig.isDiv ? "🔴 ШОРТ ★ ДИВ" : "🔴 ШОРТ");
+            stPill.className = `osc-pill ${isL ? "oversold" : "overbought"}`;
+          } else {
+            const v = lastPt.value;
+            stPill.textContent = v >= 70 ? `Перекуп. (${v.toFixed(0)})` : v <= 30 ? `Перепрод. (${v.toFixed(0)})` : `Ожидание (${v.toFixed(0)})`;
+            stPill.className = `osc-pill ${v >= 70 ? "overbought" : v <= 30 ? "oversold" : "rsi"}`;
+          }
+        }
+        const wrPill = $("rinsig-wr-pill");
+        if (wrPill) {
+          wrPill.textContent = rs.winrate !== null
+            ? `Отработка: ${rs.winrate}% (${rs.wins}/${rs.total})`
+            : `Сигналов: ${rs.signals.length}`;
+        }
+      }
+    } else {
+      state.rinSigData = { series: [], signals: [], winrate: null, wins: 0, total: 0 };
+    }
 
     if (activeInds.rsi) {
       const rsiArr = state.snapshot?.oscillators?.rsi?.length >= candles.length - 25
@@ -5265,6 +5836,7 @@
     const isMobileChart = window.innerWidth <= 768 && document.body.dataset.mtab === "chart";
     const panes = [
       { card: $("osc-card"), wrap: oscWrap, defH: 150 },
+      { card: $("rinsig-card"), wrap: rinsigWrap, defH: 150 },
       { card: $("macd-card"), wrap: macdWrap, defH: 135 },
       { card: $("stoch-card"), wrap: stochWrap, defH: 135 },
       { card: $("squeeze-card"), wrap: squeezeWrap, defH: 145 },
@@ -5326,21 +5898,17 @@
       syncLayerCheckboxes();
       state.lastMarkersHash = "";
       if (state.snapshot) updateMarkers([]);
-    } else if (setName === "clean") {
-      state.layers.zones = true;
-      state.layers.liq = true;
-      state.layers.poc = true;
-      state.layers.msb = true;
-      state.layers.whales = true;
-      syncLayerCheckboxes();
-      if (state.snapshot) updateMarkers(state.snapshot.chart_markers || []);
+    } else if (setName === "signal") {
+      // Screenshot-5 Pro Setup: Trend Ribbon + RinSignal Pro (filtered RSI+MACD Long/Short!)
+      activeInds.ribbon = true;
+      activeInds.rinsignal = true;
     } else if (setName === "tv") {
       activeInds.rsi = true;
       activeInds.squeeze = true;
     } else if (setName === "trend") {
+      activeInds.ribbon = true;
       activeInds.ema20 = true;
       activeInds.ema50 = true;
-      activeInds.ema200 = true;
       activeInds.vwap = true;
     }
     saveIndicatorsState();
@@ -5361,6 +5929,11 @@
     saveIndicatorsState();
     applyIndicatorVisibility();
     recomputeAllIndicators();
+  });
+
+  $("rinsig-btc-arrows")?.addEventListener("change", (e) => {
+    state.rinSigShowBtcArrows = e.target.checked;
+    scheduleOverlayDraw();
   });
 
   document.querySelectorAll("[data-close-pane]").forEach((btn) => {

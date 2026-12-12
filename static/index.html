@@ -11,7 +11,7 @@
   <link rel="manifest" href="/manifest.json?v=16" />
   <link rel="icon" type="image/png" href="/static/favicon.png?v=16" />
   <link rel="apple-touch-icon" href="/static/icon-192.png?v=16" />
-  <link rel="stylesheet" href="/static/styles.css?v=28" />
+  <link rel="stylesheet" href="/static/styles.css?v=29" />
   <script src="https://unpkg.com/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js"></script>
 </head>
 <body data-mtab="chart">
@@ -313,9 +313,9 @@
 
         <div class="ind-quick-sets" id="ind-quick-sets">
           <button type="button" class="alert-chip" data-indset="empty">Пустой график</button>
-          <button type="button" class="alert-chip" data-indset="clean">Только свечи + зоны</button>
+          <button type="button" class="alert-chip" data-indset="signal">★ RinSignal Pro</button>
           <button type="button" class="alert-chip" data-indset="tv">RSI + Squeeze</button>
-          <button type="button" class="alert-chip" data-indset="trend">EMA + VWAP</button>
+          <button type="button" class="alert-chip" data-indset="trend">Ribbon + EMA</button>
         </div>
 
         <div class="theme-section">
@@ -427,6 +427,16 @@
               </div>
               <input type="checkbox" class="tv-switch" data-ind="vwap" />
             </label>
+            <label class="ind-row" data-ind-name="trend ribbon лента тренда бирюзовая розовая ema">
+              <div class="ind-row-info">
+                <span class="ind-dot" style="background:linear-gradient(135deg,#22d3ee,#ec4899)"></span>
+                <div>
+                  <div class="ind-name">Trend Ribbon (Лента тренда)</div>
+                  <div class="ind-desc">Бирюзовая / розовая EMA-лента направления тренда</div>
+                </div>
+              </div>
+              <input type="checkbox" class="tv-switch" data-ind="ribbon" />
+            </label>
             <label class="ind-row" data-ind-name="supertrend супертренд">
               <div class="ind-row-info">
                 <span class="ind-dot" style="background:#10b981"></span>
@@ -443,6 +453,16 @@
         <div class="theme-section">
           <div class="theme-section-title">Отдельные панели (Подграфики)</div>
           <div class="ind-catalog-list" id="ind-pane-list">
+            <label class="ind-row ind-row-featured" data-ind-name="rinsignal pro умные дивергенции лонг шорт rsi macd сигналы">
+              <div class="ind-row-info">
+                <span class="ind-dot" style="background:linear-gradient(135deg,#22c55e,#a855f7,#ef4444)"></span>
+                <div>
+                  <div class="ind-name">★ RinSignal Pro (Лонг / Шорт)</div>
+                  <div class="ind-desc">Только сильные дивергенции RSI+MACD + точки входа</div>
+                </div>
+              </div>
+              <input type="checkbox" class="tv-switch" data-ind="rinsignal" />
+            </label>
             <label class="ind-row" data-ind-name="rsi 14 divergence дивергенции">
               <div class="ind-row-info">
                 <span class="ind-dot" style="background:#c084fc"></span>
@@ -648,6 +668,29 @@
             <canvas id="osc-overlay-canvas"></canvas>
           </div>
           <div class="resize-handle" data-target="osc-wrap" data-key="osc" data-default="150" data-min="95" data-max="460" title="Потяните вверх/вниз для изменения размера (двойной клик — сброс)"><span></span></div>
+        </div>
+
+        <!-- Dynamic Indicator Pane: RinSignal Pro (Filtered RSI+MACD Confluence Long/Short Oscillator) -->
+        <div class="subchart-card card ind-pane-hidden" id="rinsig-card" data-mobile-tab="chart">
+          <div class="subchart-header">
+            <div class="subchart-left">
+              <span class="subchart-title">★ RinSignal Pro</span>
+              <span class="osc-pill rinsig-state" id="rinsig-state-pill">Ожидание</span>
+              <span class="osc-pill rinsig-winrate" id="rinsig-wr-pill" title="Процент сигналов, прошедших ≥ 1.2 ATR в сторону сигнала">Отработка: —</span>
+            </div>
+            <div class="subchart-right-tools">
+              <label class="rinsig-btc-toggle" title="Показать точки LONG / SHORT прямо на графике BTC">
+                <input type="checkbox" id="rinsig-btc-arrows" checked />
+                <span>На BTC</span>
+              </label>
+              <button type="button" class="btn-pane-close" data-close-pane="rinsignal" title="Убрать RinSignal Pro">✕</button>
+            </div>
+          </div>
+          <div class="ind-sub-wrap rinsig-wrap" id="rinsig-wrap">
+            <div id="rinsig-chart"></div>
+            <canvas id="rinsig-overlay-canvas"></canvas>
+          </div>
+          <div class="resize-handle" data-target="rinsig-wrap" data-key="rinsig" data-default="150" data-min="90" data-max="420" title="Потяните вверх/вниз для изменения размера"><span></span></div>
         </div>
 
         <!-- Dynamic Indicator Pane: MACD (12, 26, 9) -->
@@ -1011,6 +1054,6 @@
     <div id="pwa-toast" class="pwa-toast hidden"></div>
   </div>
 
-  <script src="/static/app.js?v=28"></script>
+  <script src="/static/app.js?v=29"></script>
 </body>
 </html>

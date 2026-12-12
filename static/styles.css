@@ -1262,7 +1262,8 @@ body.resizing-chart {
 }
 
 #overlay-canvas,
-#osc-overlay-canvas {
+#osc-overlay-canvas,
+#rinsig-overlay-canvas {
   position: absolute;
   inset: 0;
   pointer-events: none;
@@ -2530,6 +2531,36 @@ body.resizing-chart {
   border: 1px solid var(--subtle-border);
   cursor: pointer;
   transition: border-color 0.15s ease, transform 0.12s ease;
+}
+
+.ind-row-featured {
+  border-color: rgba(168, 85, 247, 0.45);
+  background: linear-gradient(90deg, rgba(168, 85, 247, 0.1), var(--panel));
+}
+
+.rinsig-btc-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--body-sub);
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 2px 6px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.rinsig-btc-toggle input {
+  accent-color: var(--accent);
+}
+
+.osc-pill.rinsig-winrate {
+  background: var(--subtle-surface);
+  color: var(--body-sub);
+  border: 1px solid var(--subtle-border);
 }
 
 .ind-row:hover {
