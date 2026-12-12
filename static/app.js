@@ -1,7 +1,20 @@
 /* MEXC BTC Radar — Frontend Live Chart, Overlays & Order Flow UI */
 
 (() => {
+  const SYMBOL_STORAGE_KEY = "mexc_radar_symbol_v1";
+  const FAV_COINS_KEY = "mexc_radar_fav_coins_v1";
+  let savedSym = "BTC_USDT";
+  try {
+    const s = localStorage.getItem(SYMBOL_STORAGE_KEY);
+    if (s && /^[A-Z0-9]+_USDT$/i.test(s)) savedSym = s.toUpperCase();
+  } catch (_) {}
+
   const state = {
+    symbol: savedSym,
+    base: savedSym.replace(/_USDT$/i, ""),
+    loadedSymbol: savedSym,
+    hasSpot: true,
+    priceScale: 1,
     tf: "1h",
     market: "futures",
     hmRange: "7d",
@@ -48,12 +61,44 @@
   // DOM helpers
   const $ = (id) => document.getElementById(id);
 
+  function getPriceDecimals(p, compactMobile = false) {
+    const ap = Math.abs(Number(p) || 0);
+    if (ap <= 0) return state.priceScale > 0 ? Math.min(8, state.priceScale) : 2;
+    if (ap >= 1000) return compactMobile ? 0 : 1;
+    if (ap >= 100) return 2;
+    if (ap >= 1) return compactMobile ? 3 : 4;
+    if (ap >= 0.01) return compactMobile ? 4 : 5;
+    if (ap >= 0.0001) return compactMobile ? 6 : 7;
+    return compactMobile ? 7 : 8;
+  }
+
   function fmtPrice(p) {
-    if (!p || !Number.isFinite(p)) return "—";
-    return "$" + Number(p).toLocaleString("en-US", {
-      minimumFractionDigits: 1,
-      maximumFractionDigits: 1,
-    });
+    const num = Number(p);
+    if (!num || !Number.isFinite(num)) return "—";
+    const dec = getPriceDecimals(num, false);
+    if (Math.abs(num) >= 1) {
+      return "$" + num.toLocaleString("en-US", {
+        minimumFractionDigits: dec,
+        maximumFractionDigits: dec,
+      });
+    }
+    return "$" + num.toFixed(dec);
+  }
+
+  function fmtAxisPrice(v, isCompact = false) {
+    const num = Number(v);
+    if (!Number.isFinite(num)) return "";
+    const ap = Math.abs(num);
+    if (ap >= 10000) return isCompact ? `${(num / 1000).toFixed(1)}K` : `$${(num / 1000).toFixed(2)}K`;
+    if (ap >= 1000) return isCompact ? `${Math.round(num)}` : `$${Math.round(num).toLocaleString("en-US")}`;
+    const dec = getPriceDecimals(num, isCompact);
+    return (isCompact ? "" : "$") + num.toFixed(dec);
+  }
+
+  function roundDrawVal(chartKey, val) {
+    if (chartKey === "osc") return Number(Number(val).toFixed(2));
+    const dec = Math.max(2, getPriceDecimals(val, false) + 1);
+    return Number(Number(val).toFixed(Math.min(10, dec)));
   }
 
   function fmtTime(tsSec) {
@@ -639,17 +684,21 @@
 
   async function fetchFundingHistory(tf) {
     const targetTf = tf || state.frTf;
+    const targetSym = state.symbol;
     try {
-      const resp = await fetch(`/api/funding?tf=${targetTf}`);
+      const resp = await fetch(`/api/funding?symbol=${encodeURIComponent(targetSym)}&tf=${targetTf}`);
       if (!resp.ok) return;
       const data = await resp.json();
-      if (targetTf !== state.frTf) return;
+      if (targetTf !== state.frTf || targetSym !== state.symbol) return;
       const pts = Array.isArray(data.points) ? data.points : [];
       fundingPoints = pts;
       if (pts.length) {
         fundingBaselineSeries.setData(pts.map((p) => ({ time: p.time, value: p.funding })));
         fundingPriceSeries.setData(pts.map((p) => ({ time: p.time, value: p.price })));
         fundingChart.timeScale().fitContent();
+      } else {
+        fundingBaselineSeries.setData([]);
+        fundingPriceSeries.setData([]);
       }
       const curFr = Number(data.current_funding_pct ?? 0);
       const pill = $("fr-live-pill");
@@ -785,21 +834,26 @@
 
   async function loadOlderHistory() {
     if (state.loadingHistory || !state.hasMoreHistory || !state.candles.length) return;
-    const reqKey = `${state.market}-${state.tf}`;
+    const reqKey = `${state.symbol}-${state.market}-${state.tf}`;
     const oldestTime = state.candles[0].time;
     state.loadingHistory = true;
     const badge = $("hist-loading-badge");
-    if (badge) badge.classList.remove("hidden");
+    if (badge) {
+      badge.textContent = "⏳ Загрузка истории...";
+      badge.classList.remove("hidden");
+    }
 
     try {
-      const resp = await fetch(`/api/history?market=${state.market}&tf=${state.tf}&before=${oldestTime}`);
+      const resp = await fetch(
+        `/api/history?symbol=${encodeURIComponent(state.symbol)}&market=${state.market}&tf=${state.tf}&before=${oldestTime}`
+      );
       if (!resp.ok) {
         state.hasMoreHistory = false;
         return;
       }
       const data = await resp.json();
-      // Ignore stale response if user switched timeframe/market while fetching
-      if (`${state.market}-${state.tf}` !== reqKey) return;
+      // Ignore stale response if user switched coin/timeframe/market while fetching
+      if (`${state.symbol}-${state.market}-${state.tf}` !== reqKey) return;
 
       const older = Array.isArray(data.candles) ? data.candles : [];
       if (!older.length) {
@@ -921,6 +975,31 @@
   attachSmartMobileAxisTouch(oiWrap, oiChart, false);
   attachSmartMobileAxisTouch(fundingWrap, fundingChart, false);
 
+  let lastAppliedPricePrecKey = "";
+
+  function applyCoinPriceFormat(refPrice, force = false) {
+    const isMobile = window.innerWidth <= 768;
+    const p = Number(refPrice) || state.lastFutPrice || (state.candles.length ? state.candles[state.candles.length - 1].close : 0);
+    if (!p || !Number.isFinite(p)) return;
+    const prec = getPriceDecimals(p, isMobile);
+    const minMove = Number((10 ** (-prec)).toFixed(Math.min(10, prec + 1)));
+    const key = `${state.symbol}-${isMobile ? "m" : "d"}-${prec}`;
+    if (!force && key === lastAppliedPricePrecKey) return;
+    lastAppliedPricePrecKey = key;
+
+    const pf = { type: "price", precision: prec, minMove };
+    candleSeries.applyOptions({ priceFormat: pf });
+    for (const s of [ema20Series, ema50Series, ema200Series, bbUpperSeries, bbMidSeries, bbLowerSeries, vwapSeries, supertrendSeries, ...ribbonSeriesList]) {
+      try { s.applyOptions({ priceFormat: pf }); } catch (_) {}
+    }
+    oiPriceSeries.applyOptions({
+      priceFormat: { type: "custom", formatter: (v) => fmtAxisPrice(v, isMobile) },
+    });
+    fundingPriceSeries.applyOptions({
+      priceFormat: { type: "custom", formatter: (v) => fmtAxisPrice(v, isMobile) },
+    });
+  }
+
   function applyResponsiveChartScales(force = false) {
     const isMobile = window.innerWidth <= 768;
     if (!force && isMobile === lastMobileScaleMode) return;
@@ -947,11 +1026,7 @@
         rightOffset: isMobile ? 4 : 10,
       },
     });
-    candleSeries.applyOptions({
-      priceFormat: isMobile
-        ? { type: "price", precision: 0, minMove: 1 }
-        : { type: "price", precision: 2, minMove: 0.01 },
-    });
+    applyCoinPriceFormat(state.lastFutPrice, true);
     volumeSeries.applyOptions({
       lastValueVisible: !isMobile,
     });
@@ -1012,11 +1087,6 @@
         minimumWidth: 0,
       },
     });
-    oiPriceSeries.applyOptions({
-      priceFormat: isMobile
-        ? { type: "custom", formatter: (v) => (v >= 1000 ? `${(v / 1000).toFixed(1)}K` : `${Math.round(v)}`) }
-        : { type: "custom", formatter: (v) => "$" + Math.round(v).toLocaleString("en-US") },
-    });
 
     fundingChart.applyOptions({
       ...getUnlockedChartOpts(),
@@ -1037,11 +1107,6 @@
       priceFormat: isMobile
         ? { type: "custom", formatter: (v) => `${v >= 0 ? "+" : ""}${Number(v).toFixed(3)}%` }
         : { type: "custom", formatter: (v) => `${v >= 0 ? "+" : ""}${Number(v).toFixed(4)}%` },
-    });
-    fundingPriceSeries.applyOptions({
-      priceFormat: isMobile
-        ? { type: "custom", formatter: (v) => (v >= 1000 ? `${(v / 1000).toFixed(1)}K` : `${Math.round(v)}`) }
-        : { type: "custom", formatter: (v) => (v >= 1000 ? `$${(v / 1000).toFixed(2)}K` : `$${Math.round(v)}`) },
     });
   }
 
@@ -1530,10 +1595,10 @@
       }
     }
 
-    // 3b. Draw POC pill ON TOP of zones so it is always visible across all timeframes (1m..1w)
+    // 3b. Draw POC pill ON TOP of zones so it is always visible across all timeframes & coins (1m..1w)
     if (pocLineY !== null && struct.poc) {
       overlayCtx.save();
-      const pocTxt = isCompactZones
+      const pocTxt = isCompactZones && struct.poc >= 1000
         ? `POC $${(struct.poc / 1000).toFixed(2)}K`
         : `POC ${fmtPrice(struct.poc)}`;
       overlayCtx.font = isCompactZones
@@ -1629,9 +1694,10 @@
   }
 
   // ------------------------------------------------------------------
-  // TradingView-Style Drawing Engine (BTC + RSI/CCI, saved in localStorage)
+  // TradingView-Style Per-Coin Drawing Engine (Chart + RSI/CCI, saved in localStorage)
   // ------------------------------------------------------------------
-  const DRAWINGS_STORAGE_KEY = "mexc_radar_drawings_v1";
+  const DRAWINGS_LEGACY_KEY = "mexc_radar_drawings_v1";
+  const DRAWINGS_MAP_KEY = "mexc_radar_drawings_v2";
   const TF_SEC_MAP = {
     "1m": 60,
     "5m": 300,
@@ -1669,14 +1735,14 @@
       copy = {
         ...src,
         id: newId,
-        value: Number((src.value + dVal).toFixed(2)),
+        value: roundDrawVal(src.chart, src.value + dVal),
       };
     } else {
       copy = {
         ...src,
         id: newId,
-        p1: { time: src.p1.time, value: Number((src.p1.value + dVal).toFixed(2)) },
-        p2: { time: src.p2.time, value: Number((src.p2.value + dVal).toFixed(2)) },
+        p1: { time: src.p1.time, value: roundDrawVal(src.chart, src.p1.value + dVal) },
+        p2: { time: src.p2.time, value: roundDrawVal(src.chart, src.p2.value + dVal) },
       };
     }
 
@@ -1687,23 +1753,37 @@
     return copy;
   }
 
-  function loadDrawings() {
+  function loadAllDrawingsMap() {
     try {
-      const arr = JSON.parse(localStorage.getItem(DRAWINGS_STORAGE_KEY) || "[]");
-      return Array.isArray(arr) ? arr : [];
-    } catch (_) {
-      return [];
-    }
+      const m = JSON.parse(localStorage.getItem(DRAWINGS_MAP_KEY) || "null");
+      if (m && typeof m === "object" && !Array.isArray(m)) return m;
+      // Seamless one-time migration of legacy BTC drawings
+      const legacy = JSON.parse(localStorage.getItem(DRAWINGS_LEGACY_KEY) || "[]");
+      if (Array.isArray(legacy) && legacy.length) {
+        const migrated = { BTC_USDT: legacy };
+        localStorage.setItem(DRAWINGS_MAP_KEY, JSON.stringify(migrated));
+        return migrated;
+      }
+    } catch (_) {}
+    return {};
+  }
+
+  function loadDrawings(sym = state.symbol) {
+    const map = loadAllDrawingsMap();
+    const arr = map[sym];
+    return Array.isArray(arr) ? arr : [];
   }
 
   function saveDrawings() {
     try {
-      localStorage.setItem(DRAWINGS_STORAGE_KEY, JSON.stringify(state.drawings));
+      const map = loadAllDrawingsMap();
+      map[state.symbol] = state.drawings;
+      localStorage.setItem(DRAWINGS_MAP_KEY, JSON.stringify(map));
     } catch (_) {}
     updateDrawButtons();
   }
 
-  state.drawings = loadDrawings();
+  state.drawings = loadDrawings(state.symbol);
 
   function getTargetMeta(chartKey) {
     if (chartKey === "btc") {
@@ -2299,7 +2379,7 @@
           chart: chartKey,
           type: "hline",
           color: state.drawColor,
-          value: Number(val.toFixed(2)),
+          value: roundDrawVal(chartKey, val),
           oscScale,
         };
         state.drawings.push(newLine);
@@ -2319,11 +2399,11 @@
           type: state.drawTool, // trend | ray
           color: state.drawColor,
           oscScale,
-          p1: { time: tSec, value: Number(val.toFixed(2)) },
-          p2: { time: tSec, value: Number(val.toFixed(2)) },
+          p1: { time: tSec, value: roundDrawVal(chartKey, val) },
+          p2: { time: tSec, value: roundDrawVal(chartKey, val) },
         };
       } else if (draftDrawing.chart === chartKey) {
-        draftDrawing.p2 = { time: tSec, value: Number(val.toFixed(2)) };
+        draftDrawing.p2 = { time: tSec, value: roundDrawVal(chartKey, val) };
         state.drawings.push(draftDrawing);
         state.selectedDrawId = draftDrawing.id;
         draftDrawing = null;
@@ -2345,7 +2425,7 @@
       const val = series.coordinateToPrice(y);
       const tSec = xToDataTime(meta, x);
       if (val !== null && tSec !== null) {
-        draftDrawing.p2 = { time: tSec, value: Number(val.toFixed(2)) };
+        draftDrawing.p2 = { time: tSec, value: roundDrawVal(chartKey, val) };
         scheduleOverlayDraw();
       }
     });
@@ -2412,23 +2492,23 @@
         if (v === null || !Number.isFinite(v)) return;
 
         if (draggingHandle.part === "hline") {
-          dObj.value = Number(v.toFixed(2));
+          dObj.value = roundDrawVal(draggingHandle.chartKey, v);
         } else if (draggingHandle.part === "body" && draggingHandle.origP1 && draggingHandle.origP2) {
           const t = xToDataTime(meta, mx);
           const dVal = draggingHandle.startVal !== null ? (v - draggingHandle.startVal) : 0;
           const dTime = (t !== null && draggingHandle.startTime !== null) ? (t - draggingHandle.startTime) : 0;
           dObj.p1 = {
             time: draggingHandle.origP1.time + dTime,
-            value: Number((draggingHandle.origP1.value + dVal).toFixed(2)),
+            value: roundDrawVal(draggingHandle.chartKey, draggingHandle.origP1.value + dVal),
           };
           dObj.p2 = {
             time: draggingHandle.origP2.time + dTime,
-            value: Number((draggingHandle.origP2.value + dVal).toFixed(2)),
+            value: roundDrawVal(draggingHandle.chartKey, draggingHandle.origP2.value + dVal),
           };
         } else {
           const t = xToDataTime(meta, mx);
           if (t !== null) {
-            dObj[draggingHandle.part] = { time: t, value: Number(v.toFixed(2)) };
+            dObj[draggingHandle.part] = { time: t, value: roundDrawVal(draggingHandle.chartKey, v) };
           }
         }
         scheduleOverlayDraw();
@@ -2708,14 +2788,27 @@
     chgEl.className = `change-pill ${chg >= 0 ? "up" : "down"}`;
 
     const spotEl = $("spot-price");
-    spotEl.textContent = fmtPrice(spot.price);
-    flashPrice(spotEl, spot.price, state.lastSpotPrice);
-    state.lastSpotPrice = spot.price || state.lastSpotPrice;
+    if (state.hasSpot && spot.price > 0) {
+      spotEl.textContent = fmtPrice(spot.price);
+      flashPrice(spotEl, spot.price, state.lastSpotPrice);
+      state.lastSpotPrice = spot.price || state.lastSpotPrice;
+    } else {
+      spotEl.textContent = state.hasSpot ? "—" : "Нет спота";
+    }
 
     const basis = Number(metrics.basis_usd || 0);
+    const basisPct = Number(metrics.basis_pct || 0);
     const basisEl = $("basis-pill");
-    basisEl.textContent = `Базис: ${basis >= 0 ? "+" : ""}${basis.toFixed(1)}$`;
-    basisEl.style.color = basis >= 0 ? "var(--bull-ink)" : "var(--bear-ink)";
+    if (!state.hasSpot) {
+      basisEl.textContent = "Только фьюч";
+      basisEl.style.color = "var(--muted)";
+    } else if (Math.abs(fut.price || 0) >= 100) {
+      basisEl.textContent = `Базис: ${basis >= 0 ? "+" : ""}${basis.toFixed(1)}$`;
+      basisEl.style.color = basis >= 0 ? "var(--bull-ink)" : "var(--bear-ink)";
+    } else {
+      basisEl.textContent = `Базис: ${basisPct >= 0 ? "+" : ""}${basisPct.toFixed(2)}%`;
+      basisEl.style.color = basisPct >= 0 ? "var(--bull-ink)" : "var(--bear-ink)";
+    }
 
     const fr = Number(metrics.funding_rate_pct || 0);
     const frEl = $("funding-val");
@@ -2793,18 +2886,28 @@
     el.className = `oi-div-pill ${status || "neutral"}`;
   }
 
-  // Full snapshot (called on initial load or timeframe/market switch)
+  // Full snapshot (called on initial load or coin/timeframe/market switch)
   function renderSnapshot(snap) {
-    // Ignore stale/out-of-order snapshots from a previous timeframe or market!
+    // Ignore stale/out-of-order snapshots from a previous coin, timeframe, or market!
+    if (snap.symbol && snap.symbol !== state.symbol) return;
     if (snap.timeframe && snap.timeframe !== state.tf) return;
+    if (snap.has_spot !== undefined) state.hasSpot = Boolean(snap.has_spot);
+    if (!state.hasSpot && state.market === "spot") state.market = "futures";
     if (snap.market && snap.market !== state.market) return;
     if (state.cfgFallbackTimer) {
       clearTimeout(state.cfgFallbackTimer);
       state.cfgFallbackTimer = null;
     }
+    const badge = $("hist-loading-badge");
+    if (badge && !state.loadingHistory) badge.classList.add("hidden");
 
     state.snapshot = snap;
+    if (snap.symbol) state.loadedSymbol = snap.symbol;
+    if (snap.base) state.base = snap.base;
+    if (snap.price_scale) state.priceScale = Number(snap.price_scale) || state.priceScale;
     if (snap.timeframe) state.loadedTf = snap.timeframe;
+    syncCoinLabelsUi();
+
     if (Array.isArray(snap.events)) {
       state.events = snap.events;
       renderTape();
@@ -2813,13 +2916,16 @@
     const candles = snap.candles || [];
     state.candles = candles;
     if (candles.length) {
-      const setKey = `${snap.market}-${snap.timeframe}`;
+      const refPrice = snap.tickers?.futures?.price || candles[candles.length - 1].close;
+      applyCoinPriceFormat(refPrice, state.lastCandleSetKey === "");
+
+      const setKey = `${snap.symbol || state.symbol}-${snap.market}-${snap.timeframe}`;
       const isSwitch = !state.chartInitialized || state.lastCandleSetKey !== setKey;
       const prevRange = !isSwitch ? chart.timeScale().getVisibleLogicalRange() : null;
 
-      // Pause cross-chart range sync during ALL setData() updates so subcharts NEVER hijack the main BTC chart!
+      // Pause cross-chart range sync during ALL setData() updates so subcharts NEVER hijack the main chart!
       withRangeSyncPaused(() => {
-        // CRITICAL: On timeframe/market switch, flush ALL overlay series & markers BEFORE setting new candles
+        // CRITICAL: On coin/timeframe/market switch, flush ALL overlay series & markers BEFORE setting new candles
         // so hidden/disabled series can NEVER leave stale timestamps merged into Lightweight Charts' TimeScale!
         if (isSwitch) {
           clearOverlaySeries(true);
@@ -2842,7 +2948,7 @@
           }))
         );
 
-        // RSI(14) & CCI(20) — 1:1 padded to candles so logical indices match BTC bar-for-bar!
+        // RSI(14) & CCI(20) — 1:1 padded to candles so logical indices match bar-for-bar!
         const osc = snap.oscillators || {};
         if (Array.isArray(osc.rsi) && osc.rsi.length) {
           rsiSeries.setData(padSeriesToCandles(candles, osc.rsi));
@@ -2863,6 +2969,9 @@
           oiAreaSeries.setData(oic.points.map((p) => ({ time: p.time, value: p.oi })));
           oiPriceSeries.setData(oic.points.map((p) => ({ time: p.time, value: p.price })));
           oiChart.timeScale().fitContent();
+        } else {
+          oiAreaSeries.setData([]);
+          oiPriceSeries.setData([]);
         }
         updateOiBadge(oic.status, oic.label);
 
@@ -2893,7 +3002,7 @@
         state.chartInitialized = true;
         state.lastCandleSetKey = setKey;
 
-        // Ensure mobile viewport layout & canvases settle cleanly on the exact new TF range
+        // Ensure mobile viewport layout & canvases settle cleanly on the exact new range
         requestAnimationFrame(() => {
           layoutMobileChartPanes();
           resizeChart();
@@ -2912,13 +3021,15 @@
     renderTelemetryAndPanels(snap);
   }
 
-  // Fast 250ms incremental tick (updates ONLY the latest bar across all 3 charts!)
+  // Fast 250ms incremental tick (updates ONLY the latest bar across all charts!)
   function applyDeltaTick(tick) {
     if (!state.snapshot || !state.candles.length) {
       fetchStateFallback();
       return;
     }
-    // CRITICAL: Drop stale in-flight ticks from a previous timeframe or market during switches!
+    // CRITICAL: Drop stale in-flight ticks from a previous coin, timeframe, or market during switches!
+    if (tick.symbol && tick.symbol !== state.symbol) return;
+    if (tick.symbol && state.loadedSymbol && tick.symbol !== state.loadedSymbol) return;
     if (tick.timeframe && tick.timeframe !== state.tf) return;
     if (tick.timeframe && state.loadedTf && tick.timeframe !== state.loadedTf) return;
     if (tick.market && tick.market !== state.market) return;
@@ -3254,11 +3365,11 @@
       for (let i = 0; i <= pTicks; i++) {
         const tp = visMinP + (visSpanP / pTicks) * i;
         const ty = yForP(tp);
-        const lbl = isNarrow ? String(Math.round(tp)) : "$" + Math.round(tp).toLocaleString("en-US");
+        const lbl = fmtAxisPrice(tp, isNarrow);
         liqCtx.fillText(lbl, padL + pw + (isNarrow ? 4 : 6), ty);
       }
       if (curP > 0 && curY >= padT && curY <= padT + ph) {
-        const cpStr = isNarrow ? String(Math.round(curP)) : "$" + Math.round(curP).toLocaleString("en-US");
+        const cpStr = fmtAxisPrice(curP, isNarrow);
         liqCtx.fillStyle = theme.accent || "#3b82f6";
         liqCtx.fillRect(padL + pw + 2, curY - 7.5, padR - 4, 15);
         liqCtx.fillStyle = "#ffffff";
@@ -3847,23 +3958,24 @@
       clearTimeout(state.cfgFallbackTimer);
       state.cfgFallbackTimer = null;
     }
-    const wantKey = `${state.market}-${state.tf}`;
+    const wantKey = `${state.symbol}-${state.market}-${state.tf}`;
     if (state.ws && state.ws.readyState === WebSocket.OPEN) {
       state.ws.send(
         JSON.stringify({
           action: "config",
+          symbol: state.symbol,
           tf: state.tf,
           market: state.market,
           hm_range: state.hmRange,
           whale_usd: Number($("whale-threshold").value || 40000),
         })
       );
-      // Safety fallback on flaky mobile connections: if WS snapshot doesn't land in 2.5s, fetch via REST
+      // Safety fallback on flaky mobile connections: if WS snapshot doesn't land in 3.5s, fetch via REST
       state.cfgFallbackTimer = setTimeout(() => {
-        if (`${state.market}-${state.tf}` === wantKey && state.lastCandleSetKey !== wantKey) {
+        if (`${state.symbol}-${state.market}-${state.tf}` === wantKey && state.lastCandleSetKey !== wantKey) {
           fetchStateFallback();
         }
-      }, 2500);
+      }, 3500);
     } else {
       fetchStateFallback();
     }
@@ -3871,7 +3983,9 @@
 
   async function fetchStateFallback() {
     try {
-      const resp = await fetch(`/api/state?tf=${state.tf}&market=${state.market}&hm_range=${state.hmRange}`);
+      const resp = await fetch(
+        `/api/state?symbol=${encodeURIComponent(state.symbol)}&tf=${state.tf}&market=${state.market}&hm_range=${state.hmRange}`
+      );
       if (resp.ok) {
         const data = await resp.json();
         renderSnapshot(data);
@@ -3889,7 +4003,8 @@
 
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
     const cid = encodeURIComponent(getAlertClientId());
-    const url = `${proto}//${location.host}/ws?tf=${state.tf}&market=${state.market}&hm_range=${state.hmRange}&cid=${cid}`;
+    const sym = encodeURIComponent(state.symbol);
+    const url = `${proto}//${location.host}/ws?symbol=${sym}&tf=${state.tf}&market=${state.market}&hm_range=${state.hmRange}&cid=${cid}`;
     const ws = new WebSocket(url);
     state.ws = ws;
 
@@ -3909,6 +4024,7 @@
           applyDeltaTick(msg);
           refreshAlertsLiveUi();
         } else if (msg.type === "event" && msg.data) {
+          if (msg.symbol && msg.symbol !== state.symbol) return;
           state.events.unshift(msg.data);
           if (state.events.length > 50) state.events.pop();
           renderTape();
@@ -4371,6 +4487,7 @@
       openAlertsDrawer(false);
       openIndicatorsDrawer(false);
       openInstallDrawer(false);
+      openCoinDrawer(false);
     }
     $("theme-backdrop")?.classList.toggle("is-open", open);
     $("theme-drawer")?.classList.toggle("is-open", open);
@@ -4519,10 +4636,13 @@
     const num = Number(v);
     if (!Number.isFinite(num)) return "—";
     if (chartKey === "futures" || chartKey === "spot") {
-      return "$" + num.toLocaleString("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+      return fmtPrice(num);
     }
     if (chartKey === "funding") return `${num >= 0 ? "+" : ""}${num.toFixed(4)}%`;
-    if (chartKey === "oi") return Math.abs(num) >= 1000 ? `${(num / 1000).toFixed(1)}K` : `${Math.round(num)}`;
+    if (chartKey === "oi") {
+      if (Math.abs(num) >= 1_000_000) return `${(num / 1_000_000).toFixed(2)}M`;
+      return Math.abs(num) >= 1000 ? `${(num / 1000).toFixed(1)}K` : `${Math.round(num)}`;
+    }
     return num.toFixed(1);
   }
 
@@ -4565,6 +4685,8 @@
     if (!active.length) return;
 
     const matching = active.filter((a) => {
+      const aSym = (a.symbol || "BTC_USDT").toUpperCase();
+      if (aSym !== state.symbol) return false;
       if (targetChartKey === "btc") {
         return a.chart === state.market; // "futures" or "spot"
       }
@@ -4927,13 +5049,14 @@
           { lbl: "1h ★ Только ДИВ", tf: "1h", cond: "signal_div" },
         ];
       } else if ((ck === "futures" || ck === "spot") && cur) {
+        const dec = getPriceDecimals(cur, false);
         chips = [
-          { lbl: "-3%", val: +(cur * 0.97).toFixed(1), cond: "below" },
-          { lbl: "-1%", val: +(cur * 0.99).toFixed(1), cond: "below" },
-          { lbl: "-0.5%", val: +(cur * 0.995).toFixed(1), cond: "below" },
-          { lbl: "+0.5%", val: +(cur * 1.005).toFixed(1), cond: "above" },
-          { lbl: "+1%", val: +(cur * 1.01).toFixed(1), cond: "above" },
-          { lbl: "+3%", val: +(cur * 1.03).toFixed(1), cond: "above" },
+          { lbl: "-3%", val: +(cur * 0.97).toFixed(dec), cond: "below" },
+          { lbl: "-1%", val: +(cur * 0.99).toFixed(dec), cond: "below" },
+          { lbl: "-0.5%", val: +(cur * 0.995).toFixed(dec), cond: "below" },
+          { lbl: "+0.5%", val: +(cur * 1.005).toFixed(dec), cond: "above" },
+          { lbl: "+1%", val: +(cur * 1.01).toFixed(dec), cond: "above" },
+          { lbl: "+3%", val: +(cur * 1.03).toFixed(dec), cond: "above" },
         ];
       } else if (ck === "rsi") {
         chips = [
@@ -4993,9 +5116,12 @@
     listEl.innerHTML = filtered
       .map((al) => {
         const isRinSig = al.chart === "rinsignal";
-        const tag = (ALERT_CHART_SHORT[al.chart] || al.chart) + (isRinSig || al.chart === "rsi" || al.chart === "cci" ? ` ${al.tf}` : "");
+        const alSym = (al.symbol || "BTC_USDT").toUpperCase();
+        const alBase = alSym.replace(/_USDT$/i, "");
+        const chartBase = al.chart === "futures" ? `${alBase} ФЬЮЧ` : al.chart === "spot" ? `${alBase} СПОТ` : isRinSig ? `★ ${alBase} RinSignal` : `${alBase} ${ALERT_CHART_SHORT[al.chart] || al.chart}`;
+        const tag = chartBase + (isRinSig || al.chart === "rsi" || al.chart === "cci" ? ` ${al.tf}` : "");
         const condSym = al.condition === "above" ? "≥" : al.condition === "below" ? "≤" : "↕";
-        const cur = getLiveMetricForAlertChart(al.chart);
+        const cur = alSym === state.symbol ? getLiveMetricForAlertChart(al.chart) : null;
         let distHtml = "";
         if (!isRinSig && cur !== null && cur !== 0 && (al.chart === "futures" || al.chart === "spot" || al.chart === "oi")) {
           const pct = ((al.target - cur) / cur) * 100;
@@ -5063,6 +5189,8 @@
       openThemeDrawer(false);
       openIndicatorsDrawer(false);
       openInstallDrawer(false);
+      openCoinDrawer(false);
+      syncCoinLabelsUi();
       if (presetChart && $("alert-chart")) {
         $("alert-chart").value = presetChart;
       } else if ($("alert-chart") && !presetChart) {
@@ -5105,8 +5233,9 @@
     const ck = $("alert-chart").value;
     const cur = getLiveMetricForAlertChart(ck);
     if (cur !== null && $("alert-target")) {
+      const dec = getPriceDecimals(cur, false);
       $("alert-target").value =
-        ck === "funding" ? cur.toFixed(4) : ck === "oi" ? Math.round(cur) : Number(cur.toFixed(1));
+        ck === "funding" ? cur.toFixed(4) : ck === "oi" ? Math.round(cur) : (ck === "futures" || ck === "spot" ? cur.toFixed(dec) : Number(cur.toFixed(1)));
     }
   });
 
@@ -5173,6 +5302,7 @@
 
     const newAlert = {
       id: "al_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 6),
+      symbol: state.symbol,
       chart: chartKey,
       tf: tfVal,
       condition: cond,
@@ -5191,8 +5321,8 @@
     if ($("alert-target")) $("alert-target").value = "";
     if ($("alert-note")) $("alert-note").value = "";
     const toastMsg = isRinSig
-      ? `🔔 Пуш ★ RinSignal Pro (${tfVal}) добавлен! Ждём подтверждённый сигнал по закрытию свечи.`
-      : `🔔 Уведомление добавлено: ${ALERT_CHART_SHORT[chartKey]} ${fmtAlertVal(chartKey, targetNum)}`;
+      ? `🔔 Пуш ★ ${state.base} RinSignal Pro (${tfVal}) добавлен! Ждём подтверждённый сигнал по закрытию свечи.`
+      : `🔔 Уведомление добавлено: ${state.base} ${ALERT_CHART_SHORT[chartKey]} ${fmtAlertVal(chartKey, targetNum)}`;
     showPwaToast(toastMsg);
   });
 
@@ -6044,6 +6174,7 @@
       openThemeDrawer(false);
       openAlertsDrawer(false);
       openInstallDrawer(false);
+      openCoinDrawer(false);
       const s = $("ind-search");
       if (s) s.value = "";
       document.querySelectorAll(".ind-row").forEach((r) => r.classList.remove("search-hidden"));
@@ -6191,7 +6322,7 @@
   // ------------------------------------------------------------------
   function syncTvMobileBar() {
     const mLbl = $("tvb-market-label");
-    if (mLbl) mLbl.textContent = state.market === "spot" ? "BTC Спот" : "BTC Фьюч";
+    if (mLbl) mLbl.textContent = `${state.base} ${state.market === "spot" && state.hasSpot ? "Спот" : "Фьюч"}`;
     const tLbl = $("tvb-tf-label");
     if (tLbl) tLbl.textContent = state.tf;
     const mdb = $("mobile-draw-bar");
@@ -6220,13 +6351,9 @@
     menuEl.style.bottom = "calc(108px + env(safe-area-inset-bottom, 0px))";
   }
 
+  // On smartphones, tapping the coin pill ("BTC Фьюч ▾") opens the exchange-style Coin Selector (with Futures/Spot toggle inside!)
   $("tvb-market")?.addEventListener("click", () => {
-    state.market = state.market === "futures" ? "spot" : "futures";
-    $("market-group")?.querySelectorAll("button").forEach((b) => {
-      b.classList.toggle("active", b.dataset.market === state.market);
-    });
-    syncTvMobileBar();
-    sendConfig();
+    openCoinDrawer(true);
   });
 
   $("tvb-tf")?.addEventListener("click", (e) => {
@@ -6293,11 +6420,257 @@
       openAlertsDrawer(false);
       openIndicatorsDrawer(false);
       openInstallDrawer(false);
+      openCoinDrawer(false);
+    }
+  });
+
+  // ------------------------------------------------------------------
+  // Exchange-Style Multi-Coin Selector (1100+ MEXC USDT Perpetuals + Spot!)
+  // ------------------------------------------------------------------
+  let coinCatalog = [];
+  let coinTab = "top";
+  let favCoins = new Set(["BTC_USDT", "ETH_USDT", "SOL_USDT", "XRP_USDT", "DOGE_USDT", "PEPE_USDT"]);
+  try {
+    const savedFav = JSON.parse(localStorage.getItem(FAV_COINS_KEY) || "null");
+    if (Array.isArray(savedFav) && savedFav.length) favCoins = new Set(savedFav);
+  } catch (_) {}
+
+  function saveFavCoins() {
+    try {
+      localStorage.setItem(FAV_COINS_KEY, JSON.stringify(Array.from(favCoins)));
+    } catch (_) {}
+  }
+
+  function syncCoinLabelsUi() {
+    const sym = state.symbol;
+    const base = state.base || sym.replace(/_USDT$/i, "");
+    const spotSym = `${base}USDT`;
+
+    if ($("coin-current-label")) $("coin-current-label").textContent = `${base}/USDT`;
+    if ($("fut-ticker-label")) $("fut-ticker-label").textContent = `MEXC Фьючерсы (${sym})`;
+    if ($("spot-ticker-label")) $("spot-ticker-label").textContent = state.hasSpot ? `MEXC Спот (${spotSym})` : "MEXC Спот (нет)";
+    if ($("oi-price-lbl")) $("oi-price-lbl").textContent = `Цена ${base}`;
+    if ($("oi-unit-lbl")) $("oi-unit-lbl").textContent = `OI (${base})`;
+    if ($("fr-price-lbl")) $("fr-price-lbl").textContent = `Цена ${base}`;
+    if ($("flow-fut-lbl")) $("flow-fut-lbl").textContent = `Фьючерсы ${sym}`;
+    if ($("flow-spot-lbl")) $("flow-spot-lbl").textContent = state.hasSpot ? `Спот ${spotSym}` : "Спот (нет)";
+    document.title = `${base}/USDT • RinTradeView — Ликвидность, Зоны и Поток Ордеров`;
+
+    // Sync Futures/Spot segmented buttons (desktop + inside Coin Drawer) & disable Spot if coin is Futures-only
+    for (const grpId of ["market-group", "coin-market-group"]) {
+      const grp = $(grpId);
+      if (!grp) continue;
+      grp.querySelectorAll("button").forEach((b) => {
+        const mk = b.dataset.market || b.dataset.cmarket;
+        b.classList.toggle("active", mk === state.market);
+        if (mk === "spot") {
+          b.disabled = !state.hasSpot;
+          b.title = state.hasSpot ? `Спот ${spotSym}` : `${base} торгуется на MEXC только на фьючерсах`;
+        }
+      });
+    }
+
+    // Dynamically update alert chart select options with current coin ticker
+    const aSel = $("alert-chart");
+    if (aSel) {
+      const optMap = {
+        rinsignal: `★ ${base} RinSignal Pro (Точки входа)`,
+        futures: `${base} Фьючерсы`,
+        spot: `${base} Спот`,
+        rsi: `${base} RSI (14)`,
+        cci: `${base} CCI (20)`,
+        funding: `${base} Фандинг (%)`,
+        oi: `${base} Open Interest`,
+      };
+      Array.from(aSel.options).forEach((opt) => {
+        if (optMap[opt.value]) opt.textContent = optMap[opt.value];
+      });
+    }
+    syncTvMobileBar();
+  }
+
+  function fmtVolCompact(v) {
+    const n = Number(v || 0);
+    if (n >= 1_000_000_000) return `$${(n / 1_000_000_000).toFixed(2)}B`;
+    if (n >= 1_000_000) return `$${(n / 1_000_000).toFixed(1)}M`;
+    if (n >= 1_000) return `$${(n / 1_000).toFixed(0)}K`;
+    return `$${Math.round(n)}`;
+  }
+
+  function renderCoinList() {
+    const listEl = $("coin-list");
+    if (!listEl) return;
+    if (!coinCatalog.length) {
+      listEl.innerHTML = `<div class="empty-msg">Загрузка списка монет MEXC...</div>`;
+      return;
+    }
+
+    const q = ($("coin-search")?.value || "").trim().toUpperCase().replace("/", "_");
+    let items = coinCatalog;
+    if (q) {
+      items = coinCatalog.filter((c) => c.base.includes(q) || c.symbol.includes(q));
+    } else if (coinTab === "fav") {
+      items = coinCatalog.filter((c) => favCoins.has(c.symbol));
+    } else if (coinTab === "gainers") {
+      items = [...coinCatalog].filter((c) => c.volume_24h_usd >= 1_000_000).sort((a, b) => b.change_24h_pct - a.change_24h_pct);
+    } else if (coinTab === "losers") {
+      items = [...coinCatalog].filter((c) => c.volume_24h_usd >= 1_000_000).sort((a, b) => a.change_24h_pct - b.change_24h_pct);
+    }
+
+    if (!items.length) {
+      listEl.innerHTML = `<div class="empty-msg">${coinTab === "fav" && !q ? "Добавьте монеты звёздочкой ★ в избранное." : "Монета не найдена на MEXC."}</div>`;
+      return;
+    }
+
+    listEl.innerHTML = items
+      .slice(0, 120)
+      .map((c) => {
+        const isFav = favCoins.has(c.symbol);
+        const isActive = c.symbol === state.symbol;
+        const chgCls = c.change_24h_pct >= 0 ? "up" : "down";
+        const chgStr = `${c.change_24h_pct >= 0 ? "+" : ""}${c.change_24h_pct.toFixed(2)}%`;
+        return `
+          <div class="coin-row ${isActive ? "active" : ""}" data-csym="${escapeHtml(c.symbol)}">
+            <div class="coin-row-left">
+              <button type="button" class="coin-fav-btn ${isFav ? "fav" : ""}" data-cfav="${escapeHtml(c.symbol)}" title="В избранное">${isFav ? "★" : "☆"}</button>
+              <div class="coin-name-col">
+                <div class="coin-pair-line">
+                  <span>${escapeHtml(c.base)}</span>
+                  <span class="coin-pair-quote">/USDT</span>
+                  ${c.has_spot ? `<span class="coin-spot-badge">Спот</span>` : ""}
+                </div>
+                <div class="coin-vol-sub">Объём ${fmtVolCompact(c.volume_24h_usd)}</div>
+              </div>
+            </div>
+            <div class="coin-row-right">
+              <span class="coin-row-price">${escapeHtml(fmtPrice(c.price))}</span>
+              <span class="coin-row-chg ${chgCls}">${chgStr}</span>
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+  }
+
+  async function fetchCoinsCatalog() {
+    try {
+      const resp = await fetch("/api/symbols");
+      if (!resp.ok) return;
+      const data = await resp.json();
+      if (Array.isArray(data.symbols) && data.symbols.length) {
+        coinCatalog = data.symbols;
+        const sub = $("coin-catalog-sub");
+        if (sub) sub.textContent = `${coinCatalog.length} активных USDT-пар на MEXC`;
+        renderCoinList();
+      }
+    } catch (_) {}
+  }
+
+  function openCoinDrawer(open) {
+    $("coin-backdrop")?.classList.toggle("is-open", open);
+    $("coin-drawer")?.classList.toggle("is-open", open);
+    if (open) {
+      openThemeDrawer(false);
+      openAlertsDrawer(false);
+      openIndicatorsDrawer(false);
+      openInstallDrawer(false);
+      syncCoinLabelsUi();
+      if (!coinCatalog.length) {
+        fetchCoinsCatalog();
+      } else {
+        renderCoinList();
+      }
+      const s = $("coin-search");
+      if (s && window.innerWidth > 768) {
+        setTimeout(() => s.focus(), 120);
+      }
+    }
+  }
+
+  function selectSymbol(sym) {
+    const clean = String(sym || "BTC_USDT").trim().toUpperCase();
+    if (!clean) return;
+    openCoinDrawer(false);
+    if (clean === state.symbol && state.chartInitialized) return;
+
+    const meta = coinCatalog.find((c) => c.symbol === clean);
+    state.symbol = clean;
+    state.base = meta?.base || clean.replace(/_USDT$/i, "");
+    state.hasSpot = meta ? Boolean(meta.has_spot) : true;
+    state.priceScale = meta?.price_scale || 0;
+    if (!state.hasSpot && state.market === "spot") state.market = "futures";
+    try { localStorage.setItem(SYMBOL_STORAGE_KEY, state.symbol); } catch (_) {}
+
+    // Switch per-coin drawings & clear transient view state cleanly
+    state.drawings = loadDrawings(state.symbol);
+    state.selectedDrawId = null;
+    draftDrawing = null;
+    state.lastFutPrice = meta?.price || 0;
+    state.lastSpotPrice = 0;
+    state.lastCandleSetKey = "";
+    state.lastZonesHash = "";
+    state.lastBookHash = "";
+    state.lastMarkersHash = "";
+    state.events = [];
+    fundingPoints = [];
+    hmView = { x0: 0, x1: 1, y0: 0, y1: 1 };
+    lastAppliedPricePrecKey = "";
+    updateDrawButtons();
+    syncCoinLabelsUi();
+
+    const badge = $("hist-loading-badge");
+    if (badge) {
+      badge.textContent = `⏳ Загрузка ${state.base}/USDT...`;
+      badge.classList.remove("hidden");
+    }
+
+    sendConfig();
+    fetchFundingHistory(state.frTf);
+    renderCoinList();
+  }
+
+  $("btn-coin-open")?.addEventListener("click", () => openCoinDrawer(true));
+  $("btn-coin-close")?.addEventListener("click", () => openCoinDrawer(false));
+  $("coin-backdrop")?.addEventListener("click", () => openCoinDrawer(false));
+  $("coin-search")?.addEventListener("input", () => renderCoinList());
+
+  $("coin-tab-group")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-ctab]");
+    if (!btn) return;
+    coinTab = btn.dataset.ctab;
+    $("coin-tab-group").querySelectorAll("button").forEach((b) => b.classList.toggle("active", b === btn));
+    renderCoinList();
+  });
+
+  $("coin-market-group")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-cmarket]");
+    if (!btn || btn.disabled) return;
+    const mk = btn.dataset.cmarket;
+    if (mk === state.market) return;
+    state.market = mk;
+    syncCoinLabelsUi();
+    sendConfig();
+  });
+
+  $("coin-list")?.addEventListener("click", (e) => {
+    const favBtn = e.target.closest("button[data-cfav]");
+    if (favBtn) {
+      e.stopPropagation();
+      const s = favBtn.dataset.cfav;
+      if (favCoins.has(s)) favCoins.delete(s);
+      else favCoins.add(s);
+      saveFavCoins();
+      renderCoinList();
+      return;
+    }
+    const row = e.target.closest(".coin-row[data-csym]");
+    if (row) {
+      selectSymbol(row.dataset.csym);
     }
   });
 
   applyIndicatorVisibility();
-  syncTvMobileBar();
+  syncCoinLabelsUi();
 
   // Always-visible "📲 Установить" button whenever viewing in a browser (hides ONLY inside installed standalone PWA!)
   let deferredInstallPrompt = null;
@@ -6324,6 +6697,7 @@
       openThemeDrawer(false);
       openAlertsDrawer(false);
       openIndicatorsDrawer(false);
+      openCoinDrawer(false);
       $("install-native-box")?.classList.toggle("hidden", !deferredInstallPrompt);
       document.querySelectorAll(".install-platform-card").forEach((card) => {
         card.classList.toggle("recommended", card.dataset.platform === detectedPlatform);
@@ -6385,6 +6759,8 @@
   // Boot
   applyTheme(theme, false);
   resizeChart();
+  fetchCoinsCatalog();
+  setInterval(fetchCoinsCatalog, 90000);
   fetchStateFallback();
   fetchFundingHistory(state.frTf);
   setInterval(() => fetchFundingHistory(state.frTf), 35000);

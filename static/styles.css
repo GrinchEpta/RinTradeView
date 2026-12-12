@@ -2331,7 +2331,8 @@ body.resizing-chart {
   .theme-drawer,
   .alerts-drawer,
   .indicators-drawer,
-  .install-drawer {
+  .install-drawer,
+  .coin-drawer {
     top: auto;
     left: 0;
     right: 0;
@@ -2350,7 +2351,8 @@ body.resizing-chart {
   .theme-drawer.is-open,
   .alerts-drawer.is-open,
   .indicators-drawer.is-open,
-  .install-drawer.is-open {
+  .install-drawer.is-open,
+  .coin-drawer.is-open {
     transform: translate3d(0, 0, 0);
   }
 
@@ -2915,7 +2917,8 @@ body.resizing-chart {
   .theme-drawer,
   .alerts-drawer,
   .indicators-drawer,
-  .install-drawer {
+  .install-drawer,
+  .coin-drawer {
     width: 100% !important;
     max-width: 100% !important;
   }
@@ -3620,4 +3623,196 @@ html.theme-light .alert-item.rinsig .alert-chart-tag {
 @keyframes alertToastIn {
   from { opacity: 0; transform: translateY(10px); }
   to { opacity: 1; transform: translateY(0); }
+}
+
+/* ==================================================================
+   Exchange-Style Multi-Coin Selector Button & Drawer (All 1100+ MEXC Pairs)
+   ================================================================== */
+.btn-coin-select {
+  background: var(--info-soft) !important;
+  border-color: rgba(59, 130, 246, 0.45) !important;
+  color: var(--text) !important;
+  font-weight: 800;
+  gap: 5px;
+}
+
+.btn-coin-select:hover {
+  border-color: var(--accent) !important;
+}
+
+.coin-badge-dot {
+  color: var(--bull);
+  font-size: 9px;
+  line-height: 1;
+}
+
+.tvb-coin-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.tvb-caret {
+  font-size: 10px;
+  opacity: 0.7;
+}
+
+.coin-drawer {
+  width: 410px;
+  max-width: 95vw;
+}
+
+.coin-drawer-controls {
+  padding: 10px 14px 6px;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.coin-search-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.coin-tabs-bar {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+}
+
+.coin-list-cols {
+  display: flex;
+  justify-content: space-between;
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  padding: 2px 4px 0;
+}
+
+.coin-list-body {
+  padding: 6px 10px 14px !important;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.coin-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: var(--panel-2);
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease, transform 0.1s ease;
+}
+
+.coin-row:hover {
+  border-color: var(--accent);
+  background: var(--subtle-surface);
+}
+
+.coin-row.active {
+  border-color: var(--accent);
+  background: var(--info-soft);
+}
+
+.coin-row-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.coin-fav-btn {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 15px;
+  line-height: 1;
+  padding: 2px 3px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.coin-fav-btn.fav {
+  color: #f59e0b;
+}
+
+.coin-name-col {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.coin-pair-line {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--text);
+}
+
+.coin-pair-quote {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.coin-spot-badge {
+  font-size: 9px;
+  font-weight: 800;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--bull-soft);
+  color: var(--bull-ink);
+  text-transform: uppercase;
+}
+
+.coin-vol-sub {
+  font-size: 10.5px;
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+
+.coin-row-right {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.coin-row-price {
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+
+.coin-row-chg {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+
+.coin-row-chg.up {
+  background: var(--bull-soft);
+  color: var(--bull-ink);
+}
+
+.coin-row-chg.down {
+  background: var(--bear-soft);
+  color: var(--bear-ink);
 }

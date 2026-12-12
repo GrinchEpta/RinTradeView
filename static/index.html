@@ -11,7 +11,7 @@
   <link rel="manifest" href="/manifest.json?v=16" />
   <link rel="icon" type="image/png" href="/static/favicon.png?v=16" />
   <link rel="apple-touch-icon" href="/static/icon-192.png?v=16" />
-  <link rel="stylesheet" href="/static/styles.css?v=33" />
+  <link rel="stylesheet" href="/static/styles.css?v=34" />
   <script src="https://unpkg.com/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js"></script>
 </head>
 <body data-mtab="chart">
@@ -28,15 +28,15 @@
 
       <div class="price-strip">
         <div class="ticker-box">
-          <span class="ticker-label">MEXC Фьючерсы (BTC_USDT)</span>
+          <span class="ticker-label" id="fut-ticker-label">MEXC Фьючерсы (BTC_USDT)</span>
           <div class="ticker-row">
             <span id="fut-price" class="price-main">—</span>
             <span id="fut-change" class="change-pill">—</span>
           </div>
         </div>
 
-        <div class="ticker-box">
-          <span class="ticker-label">MEXC Спот (BTCUSDT)</span>
+        <div class="ticker-box" id="spot-ticker-box">
+          <span class="ticker-label" id="spot-ticker-label">MEXC Спот (BTCUSDT)</span>
           <div class="ticker-row">
             <span id="spot-price" class="price-sub">—</span>
             <span id="basis-pill" class="meta-pill" title="Разница цены Фьючерсы минус Спот">Базис: —</span>
@@ -617,13 +617,65 @@
       </div>
     </aside>
 
+    <!-- Exchange-Style Multi-Coin Selector Drawer (All 1100+ MEXC USDT Perpetuals + Spot!) -->
+    <div id="coin-backdrop" class="theme-backdrop"></div>
+    <aside id="coin-drawer" class="theme-drawer coin-drawer" aria-label="Выбор криптовалюты">
+      <div class="drawer-sheet-pill"><span></span></div>
+      <div class="theme-drawer-head">
+        <div class="drawer-title-wrap">
+          <span class="drawer-title-ico">🪙</span>
+          <div>
+            <h2>Выбор монеты</h2>
+            <div class="drawer-sub" id="coin-catalog-sub">Все USDT-пары биржи MEXC</div>
+          </div>
+        </div>
+        <button id="btn-coin-close" class="btn-icon" title="Закрыть">✕</button>
+      </div>
+
+      <div class="coin-drawer-controls">
+        <div class="coin-search-row">
+          <div class="ind-search-wrap" style="margin-bottom:0;flex:1">
+            <span>🔍</span>
+            <input type="text" id="coin-search" placeholder="Поиск: BTC, ETH, SOL, PEPE, DOGE..." autocomplete="off" />
+          </div>
+          <div class="btn-group tiny" id="coin-market-group" title="Переключить Фьючерсы / Спот">
+            <button type="button" class="btn-seg active" data-cmarket="futures">Фьюч</button>
+            <button type="button" class="btn-seg" data-cmarket="spot">Спот</button>
+          </div>
+        </div>
+
+        <div class="btn-group tiny coin-tabs-bar" id="coin-tab-group">
+          <button type="button" class="btn-seg active" data-ctab="top">Топ объём</button>
+          <button type="button" class="btn-seg" data-ctab="fav">★ Избранное</button>
+          <button type="button" class="btn-seg" data-ctab="gainers">Рост ↑</button>
+          <button type="button" class="btn-seg" data-ctab="losers">Падение ↓</button>
+        </div>
+
+        <div class="coin-list-cols">
+          <span>Монета / Объём 24ч</span>
+          <span>Цена / 24ч %</span>
+        </div>
+      </div>
+
+      <div class="theme-drawer-body coin-list-body" id="coin-list">
+        <div class="empty-msg">Загрузка списка монет MEXC...</div>
+      </div>
+    </aside>
+
     <!-- Main Dashboard Grid (2-col on 16:9, 3-col cockpit on 21:9 ultrawide, tabbed on mobile) -->
     <main class="main-grid">
-      <!-- Column 1: Toolbar + Main BTC Chart + RSI/CCI + Zones/Tape -->
+      <!-- Column 1: Toolbar + Main Chart + Sub-Panes -->
       <section class="primary-column">
         <!-- Minimalist Unified Chart & Drawing Toolbar -->
         <div class="toolbar unified card" data-mobile-tab="chart">
           <div class="toolbar-group">
+            <!-- Exchange Coin Selector Button -->
+            <button type="button" class="dd-trigger btn-coin-select" id="btn-coin-open" title="Выбрать любую монету на бирже MEXC (1100+ пар)">
+              <span class="coin-badge-dot">●</span>
+              <span id="coin-current-label">BTC/USDT</span>
+              <span class="dd-caret">▾</span>
+            </button>
+
             <!-- Timeframe Dropdown (1m -> 1w) -->
             <div class="dd-wrap" id="dd-tf">
               <button class="dd-trigger" id="btn-tf-trigger" title="Выбрать таймфрейм">
@@ -759,9 +811,9 @@
             </div>
             <div class="subchart-right-tools">
               <button type="button" class="btn-chart-alert" data-quick-alert="rinsignal" title="Добавить пуш-уведомление на сигналы RinSignal Pro">🔔</button>
-              <label class="rinsig-btc-toggle" title="Показать точки LONG / SHORT прямо на графике BTC">
+              <label class="rinsig-btc-toggle" title="Показать точки LONG / SHORT прямо на графике">
                 <input type="checkbox" id="rinsig-btc-arrows" checked />
-                <span>На BTC</span>
+                <span>На график</span>
               </label>
               <button type="button" class="btn-pane-close" data-close-pane="rinsignal" title="Убрать RinSignal Pro">✕</button>
             </div>
@@ -835,8 +887,8 @@
           <div class="subchart-header">
             <div class="subchart-left">
               <span class="subchart-title">Цена vs Открытый интерес (OI)</span>
-              <span class="oi-legend-item"><i class="line-swatch price"></i> Цена BTC</span>
-              <span class="oi-legend-item"><i class="line-swatch oi"></i> OI (BTC)</span>
+              <span class="oi-legend-item"><i class="line-swatch price"></i> <span id="oi-price-lbl">Цена BTC</span></span>
+              <span class="oi-legend-item"><i class="line-swatch oi"></i> <span id="oi-unit-lbl">OI (BTC)</span></span>
             </div>
             <div class="subchart-right-tools">
               <button type="button" class="btn-chart-alert" data-quick-alert="oi" title="Добавить уведомление по Открытому интересу (OI)">+ 🔔</button>
@@ -892,7 +944,7 @@
           <div class="subchart-header">
             <div class="subchart-left">
               <span class="subchart-title">Ставка финансирования (Funding)</span>
-              <span class="oi-legend-item"><i class="line-swatch price"></i> Цена BTC</span>
+              <span class="oi-legend-item"><i class="line-swatch price"></i> <span id="fr-price-lbl">Цена BTC</span></span>
               <span class="oi-legend-item"><i class="line-swatch fr"></i> Фандинг</span>
               <span id="fr-live-pill" class="fr-live-pill">—</span>
             </div>
@@ -990,7 +1042,7 @@
 
             <div class="flow-row">
               <div class="flow-row-top">
-                <span>Фьючерсы BTC_USDT</span>
+                <span id="flow-fut-lbl">Фьючерсы BTC_USDT</span>
                 <span id="fut-flow-delta" class="mono">—</span>
               </div>
               <div class="mini-bar">
@@ -1004,7 +1056,7 @@
 
             <div class="flow-row">
               <div class="flow-row-top">
-                <span>Спот BTCUSDT</span>
+                <span id="flow-spot-lbl">Спот BTCUSDT</span>
                 <span id="spot-flow-delta" class="mono">—</span>
               </div>
               <div class="mini-bar">
@@ -1088,8 +1140,9 @@
 
     <!-- TradingView-Style Smartphone Quick Bar (sits right above the 4-tab navigation!) -->
     <div class="tv-mobile-bar" id="tv-mobile-bar" aria-label="Панель инструментов TradingView">
-      <button type="button" class="tvb-pill" id="tvb-market" title="Переключить Фьючерсы / Спот">
+      <button type="button" class="tvb-pill tvb-coin-btn" id="tvb-market" title="Выбрать монету или переключить Фьючерсы / Спот">
         <span id="tvb-market-label">BTC Фьюч</span>
+        <span class="tvb-caret">▾</span>
       </button>
       <button type="button" class="tvb-pill" id="tvb-tf" title="Выбрать таймфрейм">
         <span id="tvb-tf-label">1h</span>
@@ -1131,6 +1184,6 @@
     <div id="pwa-toast" class="pwa-toast hidden"></div>
   </div>
 
-  <script src="/static/app.js?v=33"></script>
+  <script src="/static/app.js?v=34"></script>
 </body>
 </html>
