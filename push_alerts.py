@@ -31,14 +31,15 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 logger = logging.getLogger("push_alerts")
 
-VALID_CHARTS = {"futures", "spot", "rsi", "cci", "funding", "oi"}
-VALID_CONDITIONS = {"above", "below", "cross"}
+VALID_CHARTS = {"futures", "spot", "rinsignal", "rsi", "cci", "funding", "oi"}
+VALID_CONDITIONS = {"above", "below", "cross", "signal_both", "signal_long", "signal_short", "signal_div"}
 MAX_ALERTS_PER_CLIENT = 100
 REPEAT_COOLDOWN_SEC = 60.0
 
 CHART_LABELS_RU = {
     "futures": "BTC Фьючерсы",
     "spot": "BTC Спот",
+    "rinsignal": "★ RinSignal Pro",
     "rsi": "RSI (14)",
     "cci": "CCI (20)",
     "funding": "Фандинг",
@@ -289,15 +290,20 @@ class AlertManager:
         chart = str(raw.get("chart") or "futures").strip().lower()
         if chart not in VALID_CHARTS:
             return None
-        cond = str(raw.get("condition") or "cross").strip().lower()
-        if cond not in VALID_CONDITIONS:
-            cond = "cross"
-        try:
-            target = float(raw.get("target"))
-        except (TypeError, ValueError):
-            return None
-        if not (target == target):  # NaN check
-            return None
+        cond = str(raw.get("condition") or ("signal_both" if chart == "rinsignal" else "cross")).strip().lower()
+        if chart == "rinsignal":
+            if cond not in ("signal_both", "signal_long", "signal_short", "signal_div"):
+                cond = "signal_both"
+            target = 0.0
+        else:
+            if cond not in ("above", "below", "cross"):
+                cond = "cross"
+            try:
+                target = float(raw.get("target"))
+            except (TypeError, ValueError):
+                return None
+            if not (target == target):  # NaN check
+                return None
         aid = str(raw.get("id") or f"al_{int(time.time() * 1000)}").strip()[:64]
         tf = str(raw.get("tf") or "1h").strip()
         note = str(raw.get("note") or "").strip()[:80]
@@ -307,11 +313,12 @@ class AlertManager:
             "tf": tf,
             "condition": cond,
             "target": target,
-            "repeat": bool(raw.get("repeat", False)),
+            "repeat": bool(raw.get("repeat", chart == "rinsignal")),
             "note": note,
             "active": bool(raw.get("active", True)),
             "triggered_count": int(raw.get("triggered_count", 0) or 0),
             "last_triggered_ts": float(raw.get("last_triggered_ts", 0.0) or 0.0),
+            "last_signal_bar_ts": int(raw.get("last_signal_bar_ts", 0) or 0),
             "created_at": float(raw.get("created_at", time.time()) or time.time()),
         }
 
@@ -323,6 +330,8 @@ class AlertManager:
     ) -> dict[str, Any]:
         entry = self._ensure_client(client_id)
         if alerts is not None and isinstance(alerts, list):
+            # Preserve server-tracked last_signal_bar_ts across client syncs so closed bars never double-fire!
+            prev_by_id = {a["id"]: a for a in entry.get("alerts", []) if isinstance(a, dict) and "id" in a}
             cleaned: list[dict[str, Any]] = []
             seen_ids: set[str] = set()
             for item in alerts[:MAX_ALERTS_PER_CLIENT]:
@@ -330,6 +339,9 @@ class AlertManager:
                     continue
                 al = self._sanitize_alert(item)
                 if al and al["id"] not in seen_ids:
+                    prev = prev_by_id.get(al["id"])
+                    if prev and prev.get("last_signal_bar_ts") and not al.get("last_signal_bar_ts"):
+                        al["last_signal_bar_ts"] = int(prev["last_signal_bar_ts"])
                     seen_ids.add(al["id"])
                     cleaned.append(al)
             entry["alerts"] = cleaned
@@ -382,6 +394,14 @@ class AlertManager:
                     tfs.add(al.get("tf") or "1h")
         return tfs
 
+    def get_active_rinsignal_timeframes(self) -> set[str]:
+        tfs: set[str] = set()
+        for entry in self.clients.values():
+            for al in entry.get("alerts", []):
+                if al.get("active") and al.get("chart") == "rinsignal":
+                    tfs.add(al.get("tf") or "1h")
+        return tfs
+
     def has_active_alerts(self) -> bool:
         for entry in self.clients.values():
             for al in entry.get("alerts", []):
@@ -424,16 +444,19 @@ class AlertManager:
         self,
         metrics: dict[str, float],
         osc_metrics: dict[str, dict[str, float]],
+        rinsig_metrics: dict[str, dict[str, Any]] | None = None,
     ) -> list[dict[str, Any]]:
         """
         Evaluate all active alerts against live metrics.
         - metrics: {"futures": price, "spot": price, "funding": pct, "oi": btc}
         - osc_metrics: {tf: {"rsi": val, "cci": val}}
+        - rinsig_metrics: {tf: {"latest_closed_ts": int, "osc_last": float, "signal": dict | None}}
         Returns list of triggered event dicts to also notify open WebSocket clients.
         """
         if not self.clients:
             return []
 
+        rinsig_metrics = rinsig_metrics or {}
         now = time.time()
         triggered_events: list[dict[str, Any]] = []
         dirty = False
@@ -447,6 +470,93 @@ class AlertManager:
                     continue
 
                 chart = al["chart"]
+                aid = al["id"]
+
+                # Special branch: ★ RinSignal Pro confirmed closed-candle LONG / SHORT entry signals!
+                if chart == "rinsignal":
+                    tf = al.get("tf") or "1h"
+                    rs_info = rinsig_metrics.get(tf)
+                    if not rs_info or not rs_info.get("latest_closed_ts"):
+                        continue
+                    latest_closed_ts = int(rs_info["latest_closed_ts"])
+                    last_bar_ts = int(al.get("last_signal_bar_ts") or 0)
+                    # On first observation for a newly added alert, anchor to current closed bar (no backfill spam!)
+                    if last_bar_ts == 0:
+                        al["last_signal_bar_ts"] = latest_closed_ts
+                        dirty = True
+                        continue
+
+                    sig = rs_info.get("signal")
+                    if not sig:
+                        continue
+                    sig_ts = int(sig.get("time") or 0)
+                    sig_age = int(sig.get("bar_age", 99))
+                    if sig_ts <= last_bar_ts or sig_age > 1:
+                        continue
+
+                    cond = al.get("condition") or "signal_both"
+                    side = sig.get("side")
+                    is_div = bool(sig.get("is_div"))
+                    matched = (
+                        (cond == "signal_both")
+                        or (cond == "signal_long" and side == "long")
+                        or (cond == "signal_short" and side == "short")
+                        or (cond == "signal_div" and is_div)
+                    )
+                    if not matched:
+                        al["last_signal_bar_ts"] = sig_ts
+                        dirty = True
+                        continue
+
+                    al["last_signal_bar_ts"] = sig_ts
+                    al["triggered_count"] = int(al.get("triggered_count", 0)) + 1
+                    al["last_triggered_ts"] = now
+                    if not al.get("repeat", True):
+                        al["active"] = False
+                    dirty = True
+
+                    is_long = side == "long"
+                    side_icon = "🟢 ЛОНГ" if is_long else "🔴 ШОРТ"
+                    div_tag = " ★ ДИВ" if is_div else ""
+                    price_str = f"${float(sig['price']):,.1f}"
+                    osc_v = sig.get("osc_val", 50.0)
+                    div_desc = " • Двойная дивергенция RSI+MACD" if is_div else ""
+                    note_part = f" • {al['note']}" if al.get("note") else ""
+
+                    title = f"{side_icon}{div_tag} • RinSignal Pro ({tf})"
+                    body = f"Подтверждённый вход по закрытию свечи @ {price_str} (индикатор: {osc_v}){div_desc}{note_part}"
+
+                    ev = {
+                        "client_id": cid,
+                        "alert_id": aid,
+                        "chart": chart,
+                        "tf": tf,
+                        "target": float(sig["price"]),
+                        "value": float(sig["price"]),
+                        "condition": cond,
+                        "side": side,
+                        "is_div": is_div,
+                        "note": al.get("note", ""),
+                        "active": al["active"],
+                        "triggered_count": al["triggered_count"],
+                        "triggered_at": int(now),
+                        "title": title,
+                        "body": body,
+                    }
+                    triggered_events.append(ev)
+
+                    if subs:
+                        push_payload = {
+                            "title": title,
+                            "body": body,
+                            "tag": f"rtv-rinsig-{tf}-{sig_ts}",
+                            "alertId": aid,
+                            "url": "/",
+                        }
+                        for sub in subs:
+                            push_jobs.append((cid, sub, push_payload))
+                    continue
+
                 val: float | None = None
                 if chart in ("rsi", "cci"):
                     tf_map = osc_metrics.get(al.get("tf") or "1h")
@@ -458,7 +568,6 @@ class AlertManager:
                 if val is None or val == 0.0 and chart in ("futures", "spot"):
                     continue
 
-                aid = al["id"]
                 prev_val = self._last_values.get(aid)
                 self._last_values[aid] = val
 

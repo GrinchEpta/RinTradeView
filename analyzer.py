@@ -1570,3 +1570,174 @@ class MarketAnalyzer:
             },
             "cvd_history": list(self.cvd_history)[-90:],
         }
+
+    def compute_rinsignal_pro(self, candles: list[dict[str, Any]]) -> dict[str, Any]:
+        """
+        Server-side exact port of RinSignal Pro (regime-filtered RSI+MACD+EMA confluence).
+        Evaluates ONLY confirmed closed candles (`candles[:-1]`) so Web Push notifications
+        NEVER repaint or fire false mid-candle alerts.
+        """
+        if not candles or len(candles) < 62:
+            return {"latest_closed_ts": 0, "osc_last": None, "signal": None}
+
+        closed = candles[:-1]
+        n = len(closed)
+        closes = [float(c["close"]) for c in closed]
+
+        def _ema(vals: list[float], p: int) -> list[float]:
+            k = 2.0 / (p + 1)
+            out = [vals[0]] * len(vals)
+            for idx in range(1, len(vals)):
+                out[idx] = vals[idx] * k + out[idx - 1] * (1.0 - k)
+            return out
+
+        ema8 = _ema(closes, 8)
+        ema13 = _ema(closes, 13)
+        ema50 = _ema(closes, 50)
+
+        # 1. RSI(14) + 50/50 smoothing
+        rsi_full = [50.0] * n
+        ag = 0.0
+        al = 0.0
+        for i in range(1, 15):
+            d = closes[i] - closes[i - 1]
+            if d > 0:
+                ag += d
+            else:
+                al -= d
+        ag /= 14.0
+        al /= 14.0
+        for i in range(14, n):
+            if i > 14:
+                d = closes[i] - closes[i - 1]
+                ag = (ag * 13.0 + (d if d > 0 else 0.0)) / 14.0
+                al = (al * 13.0 + (-d if d < 0 else 0.0)) / 14.0
+            rsi_full[i] = (100.0 if ag > 0 else 50.0) if al <= 1e-12 else (100.0 - 100.0 / (1.0 + ag / al))
+
+        rsi_s = [50.0] * n
+        for i in range(14, n):
+            rsi_s[i] = rsi_full[i] if i == 14 else (rsi_full[i] * 0.5 + rsi_s[i - 1] * 0.5)
+
+        # 2. MACD(12, 26, 9) histogram
+        e_f = _ema(closes, 12)
+        e_s = _ema(closes, 26)
+        macd_l = [e_f[i] - e_s[i] for i in range(n)]
+        sig_l = _ema(macd_l, 9)
+        macd_h = [macd_l[i] - sig_l[i] for i in range(n)]
+
+        # 3. Composite silky smooth 0..100 oscillator
+        osc = [50.0] * n
+        for i in range(34, n):
+            max_abs = 1e-6
+            start_w = max(26, i - 49)
+            for j in range(start_w, i + 1):
+                a = abs(macd_h[j])
+                if a > max_abs:
+                    max_abs = a
+            macd_norm = 50.0 + max(-50.0, min(50.0, (macd_h[i] / max_abs) * 48.0))
+            raw = max(2.0, min(98.0, 0.72 * rsi_s[i] + 0.28 * macd_norm))
+            osc[i] = raw if i == 34 else (raw * 0.62 + osc[i - 1] * 0.38)
+
+        # 4. Confirmed pivot highs & lows for dual RSI+MACD divergence
+        p_lows: list[tuple[int, float, float, float]] = []
+        p_highs: list[tuple[int, float, float, float]] = []
+        for i in range(38, n - 2):
+            is_l = True
+            is_h = True
+            oi = osc[i]
+            for j in range(i - 4, i + 3):
+                if j == i:
+                    continue
+                if osc[j] <= oi:
+                    is_l = False
+                if osc[j] >= oi:
+                    is_h = False
+            if is_l:
+                p_lows.append((i, oi, macd_h[i], float(closed[i]["low"])))
+            if is_h:
+                p_highs.append((i, oi, macd_h[i], float(closed[i]["high"])))
+
+        # 5. Regime-aware multi-factor confluence entry signals (exact JS parity)
+        last_long_bar = -999
+        last_short_bar = -999
+        latest_sig: dict[str, Any] | None = None
+
+        for i in range(55, n):
+            c = closed[i]
+            c_open = float(c["open"])
+            c_close = float(c["close"])
+            bull_regime = ema50[i] > ema50[i - 5] and c_close >= ema50[i] * 0.985
+            bear_regime = ema50[i] < ema50[i - 5] and c_close <= ema50[i] * 1.015
+
+            osc_hook_up = osc[i] > osc[i - 1] and (osc[i - 1] <= osc[i - 2] or osc[i - 2] <= osc[i - 3])
+            osc_hook_dn = osc[i] < osc[i - 1] and (osc[i - 1] >= osc[i - 2] or osc[i - 2] >= osc[i - 3])
+            macd_up = macd_h[i] > macd_h[i - 1]
+            macd_dn = macd_h[i] < macd_h[i - 1]
+
+            if osc_hook_up and macd_up and c_close > c_open and (i - last_long_bar) >= 14 and osc[i] <= 48.0:
+                min_rec = min(osc[k] for k in range(i - 5, i + 1))
+                cur_low = min(float(closed[k]["low"]) for k in range(i - 4, i + 1))
+                cur_osc_l = min(osc[k] for k in range(i - 4, i + 1))
+                cur_macd_l = min(macd_h[k] for k in range(i - 4, i + 1))
+
+                has_div = False
+                for pi, pv, pm, p_price in reversed(p_lows):
+                    gap = i - pi
+                    if gap < 10:
+                        continue
+                    if gap > 75:
+                        break
+                    if cur_low <= p_price * 1.003 and cur_osc_l > pv + 2.5 and cur_macd_l > pm and pv <= 38.0:
+                        has_div = True
+                        break
+
+                trend_long = bull_regime and c_close > ema8[i] and (min_rec <= 40.0 or has_div)
+                rev_long = (not bull_regime) and ((has_div and min_rec <= 32.0 and c_close > ema13[i]) or (min_rec <= 22.0 and c_close > ema8[i]))
+                if trend_long or rev_long:
+                    last_long_bar = i
+                    latest_sig = {
+                        "side": "long",
+                        "bar_idx": i,
+                        "bar_age": (n - 1) - i,
+                        "time": int(c["time"]),
+                        "price": c_close,
+                        "osc_val": round(osc[i], 1),
+                        "is_div": has_div,
+                    }
+
+            if osc_hook_dn and macd_dn and c_close < c_open and (i - last_short_bar) >= 14 and osc[i] >= 52.0:
+                max_rec = max(osc[k] for k in range(i - 5, i + 1))
+                cur_high = max(float(closed[k]["high"]) for k in range(i - 4, i + 1))
+                cur_osc_h = max(osc[k] for k in range(i - 4, i + 1))
+                cur_macd_h = max(macd_h[k] for k in range(i - 4, i + 1))
+
+                has_div = False
+                for pi, pv, pm, p_price in reversed(p_highs):
+                    gap = i - pi
+                    if gap < 10:
+                        continue
+                    if gap > 75:
+                        break
+                    if cur_high >= p_price * 0.997 and cur_osc_h < pv - 2.5 and cur_macd_h < pm and pv >= 62.0:
+                        has_div = True
+                        break
+
+                trend_short = bear_regime and c_close < ema8[i] and (max_rec >= 60.0 or has_div)
+                rev_short = (not bear_regime) and ((has_div and max_rec >= 68.0 and c_close < ema13[i]) or (max_rec >= 78.0 and c_close < ema8[i]))
+                if trend_short or rev_short:
+                    last_short_bar = i
+                    latest_sig = {
+                        "side": "short",
+                        "bar_idx": i,
+                        "bar_age": (n - 1) - i,
+                        "time": int(c["time"]),
+                        "price": c_close,
+                        "osc_val": round(osc[i], 1),
+                        "is_div": has_div,
+                    }
+
+        return {
+            "latest_closed_ts": int(closed[-1]["time"]),
+            "osc_last": round(osc[-1], 1),
+            "signal": latest_sig,
+        }

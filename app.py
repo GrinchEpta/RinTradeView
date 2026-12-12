@@ -393,7 +393,29 @@ class RadarServer:
                             if entry_osc:
                                 osc_metrics[tf] = entry_osc
 
-                    triggered = await self.alerts.evaluate_and_dispatch(metrics, osc_metrics)
+                    # Compute confirmed closed-candle RinSignal Pro entries for active signal alert TFs
+                    rinsig_metrics: dict[str, dict[str, Any]] = {}
+                    rinsig_tfs = self.alerts.get_active_rinsignal_timeframes()
+                    if rinsig_tfs:
+                        now_rs = time.time()
+                        if not hasattr(self, "_rinsig_alert_cache"):
+                            self._rinsig_alert_cache: dict[str, tuple[float, int, dict[str, Any]]] = {}
+                        for tf in rinsig_tfs:
+                            if tf not in TF_SECONDS:
+                                continue
+                            candles = await self.feed.ensure_klines("futures", tf)
+                            if not candles or len(candles) < 62:
+                                continue
+                            closed_ts = int(candles[-2]["time"])
+                            cached = self._rinsig_alert_cache.get(tf)
+                            if cached and cached[1] == closed_ts and (now_rs - cached[0]) < 15.0:
+                                rinsig_metrics[tf] = cached[2]
+                            else:
+                                rs_res = self.analyzer.compute_rinsignal_pro(candles)
+                                self._rinsig_alert_cache[tf] = (now_rs, closed_ts, rs_res)
+                                rinsig_metrics[tf] = rs_res
+
+                    triggered = await self.alerts.evaluate_and_dispatch(metrics, osc_metrics, rinsig_metrics)
                     for ev in triggered:
                         payload = fast_dumps({"type": "alert_triggered", "data": ev})
                         cid = ev.get("client_id", "")
