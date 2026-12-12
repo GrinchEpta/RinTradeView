@@ -11,7 +11,7 @@
   <link rel="manifest" href="/manifest.json?v=16" />
   <link rel="icon" type="image/png" href="/static/favicon.png?v=16" />
   <link rel="apple-touch-icon" href="/static/icon-192.png?v=16" />
-  <link rel="stylesheet" href="/static/styles.css?v=31" />
+  <link rel="stylesheet" href="/static/styles.css?v=32" />
   <script src="https://unpkg.com/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js"></script>
 </head>
 <body data-mtab="chart">
@@ -282,6 +282,7 @@
             <label class="alert-field">
               <span>График</span>
               <select id="alert-chart">
+                <option value="rinsignal">★ RinSignal Pro (Точки входа)</option>
                 <option value="futures">BTC Фьючерсы</option>
                 <option value="spot">BTC Спот</option>
                 <option value="rsi">RSI (14)</option>
@@ -305,22 +306,26 @@
             </label>
           </div>
 
-          <div class="alert-form-row two-col">
+          <div class="alert-form-row two-col" id="alert-cond-target-row">
             <label class="alert-field">
-              <span>Условие</span>
+              <span id="alert-cond-label">Условие</span>
               <select id="alert-condition">
                 <option value="cross">Пересечение (↕)</option>
                 <option value="above">Выше или равно (≥)</option>
                 <option value="below">Ниже или равно (≤)</option>
               </select>
             </label>
-            <label class="alert-field">
+            <label class="alert-field" id="alert-target-field">
               <span>Отметка <small id="alert-live-hint" class="alert-live-hint"></small></span>
               <div class="alert-target-wrap">
                 <input type="number" id="alert-target" step="any" placeholder="Например 48500" required />
                 <button type="button" id="btn-alert-fill-cur" class="btn-fill-cur" title="Подставить текущее значение">Тек.</button>
               </div>
             </label>
+          </div>
+
+          <div id="alert-rinsig-hint" class="alert-rinsig-hint hidden">
+            ✓ Пуш придёт на телефон сразу по <strong>закрытию свечи</strong> (без перерисовки и ложных миганий). Можно добавить сразу на несколько ТФ (15m, 1h, 4h).
           </div>
 
           <div class="alert-quick-chips" id="alert-quick-chips"></div>
@@ -335,7 +340,7 @@
           <div class="alert-form-foot">
             <label class="alert-repeat-chk">
               <input type="checkbox" id="alert-repeat" />
-              <span>Повторять (раз в 60 сек)</span>
+              <span id="alert-repeat-label">Повторять (раз в 60 сек)</span>
             </label>
             <button type="submit" id="btn-alert-submit" class="btn-action primary">➕ Добавить уведомление</button>
           </div>
@@ -354,7 +359,7 @@
           <div class="btn-group tiny alerts-filter-bar" id="alerts-filter-group">
             <button type="button" class="btn-seg active" data-afilt="all">Все</button>
             <button type="button" class="btn-seg" data-afilt="btc">BTC</button>
-            <button type="button" class="btn-seg" data-afilt="osc">RSI/CCI</button>
+            <button type="button" class="btn-seg" data-afilt="osc">Сигналы/RSI</button>
             <button type="button" class="btn-seg" data-afilt="other">OI/FR</button>
           </div>
 
@@ -758,6 +763,7 @@
               <span class="osc-pill rinsig-winrate" id="rinsig-wr-pill" title="Процент сигналов, прошедших ≥ 1.2 ATR в сторону сигнала">Отработка: —</span>
             </div>
             <div class="subchart-right-tools">
+              <button type="button" class="btn-chart-alert" data-quick-alert="rinsignal" title="Добавить пуш-уведомление на сигналы RinSignal Pro">🔔</button>
               <label class="rinsig-btc-toggle" title="Показать точки LONG / SHORT прямо на графике BTC">
                 <input type="checkbox" id="rinsig-btc-arrows" checked />
                 <span>На BTC</span>
@@ -1133,6 +1139,6 @@
     <div id="pwa-toast" class="pwa-toast hidden"></div>
   </div>
 
-  <script src="/static/app.js?v=31"></script>
+  <script src="/static/app.js?v=32"></script>
 </body>
 </html>

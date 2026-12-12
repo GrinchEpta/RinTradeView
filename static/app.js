@@ -4482,12 +4482,20 @@
   const MAX_ALERTS = 100;
 
   const ALERT_CHART_SHORT = {
+    rinsignal: "★ RinSignal",
     futures: "BTC ФЬЮЧ",
     spot: "BTC СПОТ",
     rsi: "RSI",
     cci: "CCI",
     funding: "ФАНДИНГ",
     oi: "OI",
+  };
+
+  const RINSIG_COND_LABELS = {
+    signal_both: "🟢/🔴 ЛОНГ / ШОРТ",
+    signal_long: "🟢 Только ЛОНГ",
+    signal_short: "🔴 Только ШОРТ",
+    signal_div: "★ Только дивергенция",
   };
 
   function getAlertClientId() {
@@ -4564,6 +4572,12 @@
     if (chartKey === "cci") {
       const arr = snap?.oscillators?.cci;
       return arr && arr.length ? Number(arr[arr.length - 1].value) : null;
+    }
+    if (chartKey === "rinsignal") {
+      const ser = state.rinSigData?.series;
+      return ser && ser.length && ser[ser.length - 1]?.value !== undefined
+        ? Number(ser[ser.length - 1].value)
+        : null;
     }
     return null;
   }
@@ -4873,16 +4887,53 @@
     }
   }
 
+  let lastAlertFormMode = "";
+
   function updateAlertFormHelpers() {
     const chartSel = $("alert-chart");
     const tfField = $("alert-tf-field");
+    const targetField = $("alert-target-field");
+    const targetInp = $("alert-target");
+    const condRow = $("alert-cond-target-row");
+    const condSel = $("alert-condition");
+    const condLbl = $("alert-cond-label");
+    const rsHint = $("alert-rinsig-hint");
+    const repLbl = $("alert-repeat-label");
+    const repChk = $("alert-repeat");
     const hintEl = $("alert-live-hint");
     const chipsEl = $("alert-quick-chips");
     if (!chartSel) return;
 
     const ck = chartSel.value;
-    const isOsc = ck === "rsi" || ck === "cci";
-    if (tfField) tfField.classList.toggle("hidden-field", !isOsc);
+    const isRinSig = ck === "rinsignal";
+    const needsTf = ck === "rsi" || ck === "cci" || isRinSig;
+    if (tfField) tfField.classList.toggle("hidden-field", !needsTf);
+    if (targetField) targetField.classList.toggle("hidden-field", isRinSig);
+    if (targetInp) targetInp.required = !isRinSig;
+    if (condRow) condRow.classList.toggle("single-col", isRinSig);
+    if (rsHint) rsHint.classList.toggle("hidden", !isRinSig);
+    if (condLbl) condLbl.textContent = isRinSig ? "Какие сигналы присылать" : "Условие";
+    if (repLbl) repLbl.textContent = isRinSig ? "Повторять на каждом новом сигнале" : "Повторять (раз в 60 сек)";
+
+    const formMode = isRinSig ? "rinsignal" : "numeric";
+    if (condSel && lastAlertFormMode !== formMode) {
+      lastAlertFormMode = formMode;
+      if (isRinSig) {
+        condSel.innerHTML = `
+          <option value="signal_both">🟢/🔴 Любой сигнал (ЛОНГ / ШОРТ)</option>
+          <option value="signal_long">🟢 Только ЛОНГ</option>
+          <option value="signal_short">🔴 Только ШОРТ</option>
+          <option value="signal_div">★ Только двойная дивергенция (ДИВ)</option>
+        `;
+        if (repChk) repChk.checked = true;
+      } else {
+        condSel.innerHTML = `
+          <option value="cross">Пересечение (↕)</option>
+          <option value="above">Выше или равно (≥)</option>
+          <option value="below">Ниже или равно (≤)</option>
+        `;
+      }
+    }
 
     const cur = getLiveMetricForAlertChart(ck);
     if (hintEl) {
@@ -4891,7 +4942,14 @@
 
     if (chipsEl) {
       let chips = [];
-      if ((ck === "futures" || ck === "spot") && cur) {
+      if (isRinSig) {
+        chips = [
+          { lbl: "15m ЛОНГ/ШОРТ", tf: "15m", cond: "signal_both" },
+          { lbl: "1h ЛОНГ/ШОРТ", tf: "1h", cond: "signal_both" },
+          { lbl: "4h ЛОНГ/ШОРТ", tf: "4h", cond: "signal_both" },
+          { lbl: "1h ★ Только ДИВ", tf: "1h", cond: "signal_div" },
+        ];
+      } else if ((ck === "futures" || ck === "spot") && cur) {
         chips = [
           { lbl: "-3%", val: +(cur * 0.97).toFixed(1), cond: "below" },
           { lbl: "-1%", val: +(cur * 0.99).toFixed(1), cond: "below" },
@@ -4933,7 +4991,7 @@
       chipsEl.innerHTML = chips
         .map(
           (c) =>
-            `<button type="button" class="alert-chip" data-cval="${c.val}" data-ccond="${c.cond}">${escapeHtml(c.lbl)}</button>`
+            `<button type="button" class="alert-chip" data-cval="${c.val ?? ""}" data-ctf="${c.tf ?? ""}" data-ccond="${c.cond}">${escapeHtml(c.lbl)}</button>`
         )
         .join("");
     }
@@ -4945,7 +5003,7 @@
 
     const filtered = userAlerts.filter((a) => {
       if (alertFilter === "btc") return a.chart === "futures" || a.chart === "spot";
-      if (alertFilter === "osc") return a.chart === "rsi" || a.chart === "cci";
+      if (alertFilter === "osc") return a.chart === "rinsignal" || a.chart === "rsi" || a.chart === "cci";
       if (alertFilter === "other") return a.chart === "funding" || a.chart === "oi";
       return true;
     });
@@ -4957,14 +5015,18 @@
 
     listEl.innerHTML = filtered
       .map((al) => {
-        const tag = (ALERT_CHART_SHORT[al.chart] || al.chart) + (al.chart === "rsi" || al.chart === "cci" ? ` ${al.tf}` : "");
+        const isRinSig = al.chart === "rinsignal";
+        const tag = (ALERT_CHART_SHORT[al.chart] || al.chart) + (isRinSig || al.chart === "rsi" || al.chart === "cci" ? ` ${al.tf}` : "");
         const condSym = al.condition === "above" ? "≥" : al.condition === "below" ? "≤" : "↕";
         const cur = getLiveMetricForAlertChart(al.chart);
         let distHtml = "";
-        if (cur !== null && cur !== 0 && (al.chart === "futures" || al.chart === "spot" || al.chart === "oi")) {
+        if (!isRinSig && cur !== null && cur !== 0 && (al.chart === "futures" || al.chart === "spot" || al.chart === "oi")) {
           const pct = ((al.target - cur) / cur) * 100;
           distHtml = `<span class="alert-dist-pill">${pct >= 0 ? "+" : ""}${pct.toFixed(2)}%</span>`;
         }
+        const mainText = isRinSig
+          ? (RINSIG_COND_LABELS[al.condition] || RINSIG_COND_LABELS.signal_both)
+          : `${condSym} ${fmtAlertVal(al.chart, al.target)}`;
         const statusCls = al.active ? "active" : "done";
         const statusTxt = al.active
           ? al.repeat
@@ -4973,14 +5035,22 @@
           : al.triggered_count > 0
           ? `Сработало (${al.triggered_count})`
           : "Пауза";
-        const itemCls = al.active ? "" : al.triggered_count > 0 ? "triggered paused" : "paused";
+        const itemCls = [
+          isRinSig ? "rinsig" : "",
+          al.active ? "" : al.triggered_count > 0 ? "triggered paused" : "paused",
+        ].filter(Boolean).join(" ");
+        const subNote = al.note
+          ? escapeHtml(al.note)
+          : isRinSig
+          ? "По закрытию свечи (без перерисовки)"
+          : "Без заметки";
 
         return `
           <div class="alert-item ${itemCls}" data-aid="${escapeHtml(al.id)}">
             <div class="alert-item-top">
               <div class="alert-item-main">
                 <span class="alert-chart-tag">${escapeHtml(tag)}</span>
-                <span class="alert-target-txt">${condSym} ${escapeHtml(fmtAlertVal(al.chart, al.target))}</span>
+                <span class="alert-target-txt">${escapeHtml(mainText)}</span>
                 ${distHtml}
               </div>
               <div class="alert-item-actions">
@@ -4989,7 +5059,7 @@
               </div>
             </div>
             <div class="alert-item-sub">
-              <span class="alert-item-note">${al.note ? escapeHtml(al.note) : "Без заметки"}</span>
+              <span class="alert-item-note">${subNote}</span>
               <span class="alert-status-tag ${statusCls}">${escapeHtml(statusTxt)}</span>
             </div>
           </div>
@@ -5066,7 +5136,8 @@
   $("alert-quick-chips")?.addEventListener("click", (e) => {
     const chip = e.target.closest(".alert-chip");
     if (!chip) return;
-    if ($("alert-target")) $("alert-target").value = chip.dataset.cval;
+    if (chip.dataset.ctf && $("alert-tf")) $("alert-tf").value = chip.dataset.ctf;
+    if (chip.dataset.cval !== "" && $("alert-target")) $("alert-target").value = chip.dataset.cval;
     if ($("alert-condition") && chip.dataset.ccond) $("alert-condition").value = chip.dataset.ccond;
   });
 
@@ -5112,10 +5183,11 @@
       return;
     }
     const chartKey = $("alert-chart").value;
+    const isRinSig = chartKey === "rinsignal";
     const tfVal = $("alert-tf")?.value || state.tf;
     const cond = $("alert-condition").value;
-    const targetNum = Number($("alert-target").value);
-    if (!Number.isFinite(targetNum)) {
+    const targetNum = isRinSig ? 0 : Number($("alert-target").value);
+    if (!isRinSig && !Number.isFinite(targetNum)) {
       showPwaToast("Укажите корректное числовое значение отметки.");
       return;
     }
@@ -5139,9 +5211,12 @@
     saveAlertsLocal();
     syncAlertsToServer();
 
-    $("alert-target").value = "";
+    if ($("alert-target")) $("alert-target").value = "";
     if ($("alert-note")) $("alert-note").value = "";
-    showPwaToast(`🔔 Уведомление добавлено: ${ALERT_CHART_SHORT[chartKey]} ${fmtAlertVal(chartKey, targetNum)}`);
+    const toastMsg = isRinSig
+      ? `🔔 Пуш ★ RinSignal Pro (${tfVal}) добавлен! Ждём подтверждённый сигнал по закрытию свечи.`
+      : `🔔 Уведомление добавлено: ${ALERT_CHART_SHORT[chartKey]} ${fmtAlertVal(chartKey, targetNum)}`;
+    showPwaToast(toastMsg);
   });
 
   $("alerts-filter-group")?.addEventListener("click", (e) => {

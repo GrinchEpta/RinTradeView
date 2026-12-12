@@ -2985,6 +2985,11 @@ body.resizing-chart {
     white-space: nowrap;
   }
 
+  #rinsig-card .btn-chart-alert {
+    padding: 2px 5px;
+    font-size: 10px;
+  }
+
   /* ================================================================
      NATIVE TRADINGVIEW FULL-SCREEN LOCKED CHART VIEW (NO PAGE SCROLL!)
      Applies ONLY to the Chart tab (body[data-mtab="chart"]).
@@ -3288,6 +3293,34 @@ body.resizing-chart {
 
 .alert-field.hidden-field {
   display: none;
+}
+
+.alert-form-row.single-col {
+  grid-template-columns: 1fr !important;
+}
+
+.alert-rinsig-hint {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text);
+  background: rgba(168, 85, 247, 0.14);
+  border: 1px solid rgba(168, 85, 247, 0.35);
+  border-radius: 8px;
+  padding: 7px 9px;
+}
+
+.alert-item.rinsig {
+  border-left-color: #a855f7;
+}
+
+.alert-item.rinsig .alert-chart-tag {
+  background: rgba(168, 85, 247, 0.16);
+  border-color: rgba(168, 85, 247, 0.38);
+  color: #c084fc;
+}
+
+html.theme-light .alert-item.rinsig .alert-chart-tag {
+  color: #7e22ce;
 }
 
 .alert-field select,
