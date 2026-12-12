@@ -686,6 +686,22 @@
     return candles.map((c) => byTime.get(c.time) || { time: c.time });
   }
 
+  function clearOverlaySeries(forceAll = false) {
+    if (forceAll || !activeInds.ema20) ema20Series.setData([]);
+    if (forceAll || !activeInds.ema50) ema50Series.setData([]);
+    if (forceAll || !activeInds.ema200) ema200Series.setData([]);
+    if (forceAll || !activeInds.bb) {
+      bbUpperSeries.setData([]);
+      bbMidSeries.setData([]);
+      bbLowerSeries.setData([]);
+    }
+    if (forceAll || !activeInds.vwap) vwapSeries.setData([]);
+    if (forceAll || !activeInds.supertrend) supertrendSeries.setData([]);
+    if (forceAll || !activeInds.ribbon) {
+      for (const rs of ribbonSeriesList) rs.setData([]);
+    }
+  }
+
   function resetAllPriceScalesAuto() {
     try { chart.priceScale("right").applyOptions({ autoScale: true }); } catch (_) {}
     try { chart.clearCrosshairPosition(); } catch (_) {}
@@ -2803,6 +2819,12 @@
 
       // Pause cross-chart range sync during ALL setData() updates so subcharts NEVER hijack the main BTC chart!
       withRangeSyncPaused(() => {
+        // CRITICAL: On timeframe/market switch, flush ALL overlay series & markers BEFORE setting new candles
+        // so hidden/disabled series can NEVER leave stale timestamps merged into Lightweight Charts' TimeScale!
+        if (isSwitch) {
+          clearOverlaySeries(true);
+          candleSeries.setMarkers([]);
+        }
         candleSeries.setData(
           candles.map((c) => ({
             time: c.time,
@@ -4273,13 +4295,15 @@
       wickDownColor: theme.candleDown,
     });
     if (state.candles.length) {
-      volumeSeries.setData(
-        state.candles.map((c) => ({
-          time: c.time,
-          value: c.volume,
-          color: c.close >= c.open ? hexToRgba(theme.candleUp, 0.35) : hexToRgba(theme.candleDown, 0.35),
-        }))
-      );
+      withRangeSyncPaused(() => {
+        volumeSeries.setData(
+          state.candles.map((c) => ({
+            time: c.time,
+            value: c.volume,
+            color: c.close >= c.open ? hexToRgba(theme.candleUp, 0.35) : hexToRgba(theme.candleDown, 0.35),
+          }))
+        );
+      });
     }
 
     // 2. RSI / CCI chart + Dynamic Indicator Sub-Panes (MACD, Stoch RSI, Squeeze)
@@ -5724,6 +5748,10 @@
     for (const rs of ribbonSeriesList) {
       rs.applyOptions({ visible: Boolean(activeInds.ribbon) });
     }
+    // CRITICAL: Immediately clear data from any disabled overlay series so hidden timestamps never pollute chart.timeScale()!
+    withRangeSyncPaused(() => {
+      clearOverlaySeries(false);
+    });
 
     // RSI / CCI combined pane visibility (can be completely hidden!)
     const showRsi = Boolean(activeInds.rsi);
@@ -5784,12 +5812,28 @@
 
   function recomputeAllIndicators(skipRangeSync = false) {
     const candles = state.candles;
-    if (!candles || candles.length < 15) return;
+    if (!candles || candles.length < 15) {
+      withRangeSyncPaused(() => {
+        clearOverlaySeries(true);
+        rinsigSeries.setData([]);
+        macdHistSeries.setData([]);
+        macdLineSeries.setData([]);
+        macdSigSeries.setData([]);
+        stochKSeries.setData([]);
+        stochDSeries.setData([]);
+        squeezeHistSeries.setData([]);
+        squeezeZeroSeries.setData([]);
+      });
+      return;
+    }
 
     const prevRange = !skipRangeSync ? chart.timeScale().getVisibleLogicalRange() : null;
 
     // Wrap ALL indicator setData() calls so subchart data refreshes NEVER hijack the main BTC chart range!
     withRangeSyncPaused(() => {
+      // Clear every disabled overlay series so stale timestamps from another TF can NEVER remain on chart.timeScale()!
+      clearOverlaySeries(false);
+
       if (activeInds.ema20) ema20Series.setData(calcEma(candles, 20));
       if (activeInds.ema50) ema50Series.setData(calcEma(candles, 50));
       if (activeInds.ema200) ema200Series.setData(calcEma(candles, 200));
@@ -5804,8 +5848,9 @@
       if (activeInds.ribbon) {
         const rb = calcTrendRibbon(candles);
         state.ribbonData = rb.cloud;
-        rb.bands.forEach((bData, idx) => {
-          if (ribbonSeriesList[idx] && bData.length) ribbonSeriesList[idx].setData(bData);
+        ribbonSeriesList.forEach((rs, idx) => {
+          const bData = rb.bands[idx];
+          rs.setData(Array.isArray(bData) && bData.length ? bData : []);
         });
       } else {
         state.ribbonData = null;
@@ -5843,9 +5888,12 @@
               ? (isMob ? `${rs.winrate}% (${rs.wins}/${rs.total})` : `Отработка: ${rs.winrate}% (${rs.wins}/${rs.total})`)
               : (isMob ? `${rs.signals.length} сигн.` : `Сигналов: ${rs.signals.length}`);
           }
+        } else {
+          rinsigSeries.setData([]);
         }
       } else {
         state.rinSigData = { series: [], signals: [], winrate: null, wins: 0, total: 0 };
+        rinsigSeries.setData([]);
       }
 
       if (activeInds.rsi) {
@@ -5867,7 +5915,15 @@
           const ls = m.signal[m.signal.length - 1].value;
           if ($("macd-val")) $("macd-val").textContent = `MACD: ${lm >= 0 ? "+" : ""}${lm.toFixed(1)}`;
           if ($("macd-sig-val")) $("macd-sig-val").textContent = `Sig: ${ls >= 0 ? "+" : ""}${ls.toFixed(1)}`;
+        } else {
+          macdHistSeries.setData([]);
+          macdLineSeries.setData([]);
+          macdSigSeries.setData([]);
         }
+      } else {
+        macdHistSeries.setData([]);
+        macdLineSeries.setData([]);
+        macdSigSeries.setData([]);
       }
 
       if (activeInds.stoch) {
@@ -5879,7 +5935,13 @@
           const ld = st.d.length ? st.d[st.d.length - 1].value : lk;
           if ($("stoch-k-val")) $("stoch-k-val").textContent = `%K: ${lk.toFixed(1)}`;
           if ($("stoch-d-val")) $("stoch-d-val").textContent = `%D: ${ld.toFixed(1)}`;
+        } else {
+          stochKSeries.setData([]);
+          stochDSeries.setData([]);
         }
+      } else {
+        stochKSeries.setData([]);
+        stochDSeries.setData([]);
       }
 
       if (activeInds.squeeze) {
@@ -5898,7 +5960,13 @@
             sv.textContent = sq.lastSqueeze ? "● Сжатие (Squeeze)" : "● Выход импульса";
             sv.className = `osc-pill ${sq.lastSqueeze ? "overbought" : "oversold"}`;
           }
+        } else {
+          squeezeHistSeries.setData([]);
+          squeezeZeroSeries.setData([]);
         }
+      } else {
+        squeezeHistSeries.setData([]);
+        squeezeZeroSeries.setData([]);
       }
     });
 
