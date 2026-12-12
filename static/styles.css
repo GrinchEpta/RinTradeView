@@ -2792,6 +2792,136 @@ body.resizing-chart {
     width: 100% !important;
     max-width: 100% !important;
   }
+
+  /* ================================================================
+     NATIVE TRADINGVIEW FULL-SCREEN LOCKED CHART VIEW (NO PAGE SCROLL!)
+     Applies ONLY to the Chart tab (body[data-mtab="chart"]).
+     Maps (OI/Liq/Funding), Flow, and Order Book tabs remain freely scrollable!
+     ================================================================ */
+  html:has(body[data-mtab="chart"]),
+  body[data-mtab="chart"] {
+    height: 100dvh;
+    max-height: 100dvh;
+    overflow: hidden !important;
+    overscroll-behavior: none;
+  }
+
+  body[data-mtab="chart"] .app-shell {
+    height: 100dvh;
+    max-height: 100dvh;
+    overflow: hidden;
+    padding: 4px 4px calc(102px + env(safe-area-inset-bottom, 0px));
+    gap: 4px;
+  }
+
+  /* Ultra-compact top bar on the locked Chart screen to maximize candle area */
+  body[data-mtab="chart"] .topbar {
+    flex-shrink: 0;
+    padding: 5px 8px;
+    gap: 5px;
+    border-radius: 10px;
+  }
+
+  body[data-mtab="chart"] .brand-logo-img {
+    width: 24px;
+    height: 24px;
+  }
+
+  body[data-mtab="chart"] .brand h1 {
+    font-size: 13px;
+  }
+
+  body[data-mtab="chart"] .price-strip {
+    padding-top: 4px;
+    gap: 10px;
+  }
+
+  body[data-mtab="chart"] .ticker-label {
+    font-size: 9.5px;
+  }
+
+  body[data-mtab="chart"] .price-main {
+    font-size: 14.5px;
+  }
+
+  body[data-mtab="chart"] .price-sub {
+    font-size: 13px;
+  }
+
+  /* Main chart stage fills 100% of remaining viewport height (zero feed scrolling!) */
+  body[data-mtab="chart"] .main-grid {
+    flex: 1 1 0%;
+    min-height: 0;
+    overflow: hidden;
+    gap: 4px;
+  }
+
+  body[data-mtab="chart"] .primary-column {
+    flex: 1 1 0%;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    overflow: hidden;
+  }
+
+  body[data-mtab="chart"] .chart-card {
+    flex: 1 1 0%;
+    min-height: 150px;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    border-radius: 10px;
+  }
+
+  /* BTC chart auto-expands to 100% of available space (even overriding saved desktop px height!) */
+  body[data-mtab="chart"] .chart-wrap {
+    flex: 1 1 0% !important;
+    height: auto !important;
+    min-height: 130px;
+    touch-action: none;
+  }
+
+  /* Hide bottom resize strip on main BTC card in locked mobile screen (BTC auto-flexes!) */
+  body[data-mtab="chart"] .chart-card > .resize-handle {
+    display: none;
+  }
+
+  /* Active sub-pane indicators share the fixed screen cleanly below BTC chart */
+  body[data-mtab="chart"] .primary-column > .subchart-card {
+    flex: 0 0 auto;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    border-radius: 10px;
+  }
+
+  body[data-mtab="chart"] .primary-column > .subchart-card .subchart-header {
+    padding: 4px 8px;
+    gap: 4px;
+  }
+
+  body[data-mtab="chart"] .primary-column > .subchart-card .subchart-title {
+    font-size: 11px;
+  }
+
+  body[data-mtab="chart"] .primary-column > .subchart-card .osc-pill {
+    font-size: 10px;
+    padding: 1px 5px;
+  }
+
+  body[data-mtab="chart"] .primary-column > .subchart-card .osc-wrap,
+  body[data-mtab="chart"] .primary-column > .subchart-card .ind-sub-wrap {
+    touch-action: none;
+  }
+
+  body[data-mtab="chart"] .primary-column > .subchart-card .resize-handle {
+    height: 14px;
+  }
+
+  body[data-mtab="chart"] .primary-column > .subchart-card .resize-handle span {
+    height: 14px;
+  }
 }
 
 /* ==================================================================

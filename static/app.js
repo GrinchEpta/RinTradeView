@@ -781,9 +781,10 @@
 
   function getUnlockedChartOpts(allowVertDrag = false) {
     const isMobile = window.innerWidth <= 768;
+    const isLockedChartTab = isMobile && document.body.dataset.mtab === "chart";
     return {
       handleScroll: isMobile
-        ? { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: Boolean(allowVertDrag) }
+        ? { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: Boolean(allowVertDrag || isLockedChartTab) }
         : true,
       handleScale: isMobile
         ? { mouseWheel: true, pinch: true, axisPressedMouseMove: { time: true, price: true }, axisDoubleClickReset: { time: true, price: true } }
@@ -968,10 +969,10 @@
   function resizeChart() {
     applyResponsiveChartScales();
     const axisTrim = getMobileAxisTrim();
-    const vpMaxW = Math.max(240, document.documentElement.clientWidth - 18);
+    const vpMaxW = Math.max(240, document.documentElement.clientWidth - 10);
     const rect = chartWrap.getBoundingClientRect();
     const w = Math.max(200, Math.min(Math.floor(rect.width), vpMaxW));
-    const h = Math.max(200, Math.floor(rect.height));
+    const h = Math.max(130, Math.floor(rect.height));
     if (rect.width > 50) {
       chart.applyOptions({ width: w + axisTrim, height: h });
 
@@ -984,9 +985,9 @@
     }
 
     const oscRect = oscWrap.getBoundingClientRect();
-    if (oscRect.width > 50) {
+    if (oscRect.width > 50 && oscRect.height > 30) {
       const ow = Math.max(200, Math.min(Math.floor(oscRect.width), vpMaxW));
-      const oh = Math.max(90, Math.floor(oscRect.height));
+      const oh = Math.max(60, Math.floor(oscRect.height));
       oscChart.applyOptions({ width: ow, height: oh });
       const dpr = window.devicePixelRatio || 1;
       oscOverlayCanvas.width = Math.floor(ow * dpr);
@@ -1002,7 +1003,7 @@
       if (sr.width > 50 && sr.height > 30) {
         subC.applyOptions({
           width: Math.max(200, Math.min(Math.floor(sr.width), vpMaxW)),
-          height: Math.max(85, Math.floor(sr.height)),
+          height: Math.max(60, Math.floor(sr.height)),
         });
       }
     }
@@ -3817,8 +3818,25 @@
     }
   });
 
+  function syncLayerCheckboxes() {
+    const map = {
+      zones: "toggle-zones",
+      poc: "toggle-poc",
+      msb: "toggle-msb",
+      liq: "toggle-liq",
+      whales: "toggle-whales",
+    };
+    Object.entries(map).forEach(([k, id]) => {
+      const el = $(id);
+      if (el) el.checked = Boolean(state.layers[k]);
+      const fx = document.querySelector(`#indicators-drawer input[data-layer-ind="${k}"]`);
+      if (fx) fx.checked = Boolean(state.layers[k]);
+    });
+  }
+
   $("toggle-zones").addEventListener("change", (e) => {
     state.layers.zones = e.target.checked;
+    syncLayerCheckboxes();
     scheduleOverlayDraw();
   });
   $("toggle-compact-zones")?.addEventListener("change", (e) => {
@@ -3827,18 +3845,22 @@
   });
   $("toggle-poc").addEventListener("change", (e) => {
     state.layers.poc = e.target.checked;
+    syncLayerCheckboxes();
     scheduleOverlayDraw();
   });
   $("toggle-msb").addEventListener("change", (e) => {
     state.layers.msb = e.target.checked;
+    syncLayerCheckboxes();
     scheduleOverlayDraw();
   });
   $("toggle-liq").addEventListener("change", (e) => {
     state.layers.liq = e.target.checked;
+    syncLayerCheckboxes();
     scheduleOverlayDraw();
   });
   $("toggle-whales").addEventListener("change", (e) => {
     state.layers.whales = e.target.checked;
+    syncLayerCheckboxes();
     state.lastMarkersHash = "";
     if (state.snapshot) updateMarkers(state.snapshot.chart_markers || []);
   });
@@ -4059,7 +4081,9 @@
       mobileNav.querySelectorAll("button").forEach((b) => b.classList.toggle("active", b === btn));
       window.scrollTo({ top: 0, behavior: "instant" });
       // Resize charts cleanly after switching visible tab on smartphone
+      applyResponsiveChartScales(true);
       requestAnimationFrame(() => {
+        layoutMobileChartPanes();
         resizeChart();
         drawLiquidationsChart();
         if (state.snapshot?.dominance) drawCvdChart(state.snapshot.dominance.cvd_history || []);
@@ -5124,6 +5148,7 @@
     }
 
     requestAnimationFrame(() => {
+      layoutMobileChartPanes();
       resizeChart();
       const curRange = chart.timeScale().getVisibleLogicalRange();
       if (curRange) syncAllSubRanges(curRange, chart);
@@ -5235,7 +5260,49 @@
     });
   });
 
+  // Dynamically distribute fixed 100dvh screen space on mobile Chart tab so there is NEVER any feed scrolling!
+  function layoutMobileChartPanes() {
+    const isMobileChart = window.innerWidth <= 768 && document.body.dataset.mtab === "chart";
+    const panes = [
+      { card: $("osc-card"), wrap: oscWrap, defH: 150 },
+      { card: $("macd-card"), wrap: macdWrap, defH: 135 },
+      { card: $("stoch-card"), wrap: stochWrap, defH: 135 },
+      { card: $("squeeze-card"), wrap: squeezeWrap, defH: 145 },
+    ];
+    if (!isMobileChart) return;
+    const primary = document.querySelector(".primary-column");
+    const availH = primary ? primary.getBoundingClientRect().height : (window.innerHeight - 190);
+    if (availH < 220) return;
+
+    const visiblePanes = panes.filter((p) => p.card && p.wrap && !p.card.classList.contains("ind-pane-hidden"));
+    if (!visiblePanes.length) return;
+
+    // Reserve at least 48% (min 200px) for the main BTC chart; split the rest cleanly among active sub-panes
+    const maxSubBudget = Math.max(100, Math.min(availH * 0.48, availH - 210));
+    const chromePerPane = 46; // subchart header + thin resize handle + gap
+    const perPaneWrapH = Math.max(
+      64,
+      Math.min(145, Math.floor(maxSubBudget / visiblePanes.length) - chromePerPane)
+    );
+    for (const p of visiblePanes) {
+      p.wrap.style.height = `${perPaneWrapH}px`;
+    }
+  }
+
   $("indicators-drawer")?.addEventListener("change", (e) => {
+    const layerChk = e.target.closest('input[data-layer-ind]');
+    if (layerChk) {
+      const lk = layerChk.dataset.layerInd;
+      state.layers[lk] = layerChk.checked;
+      syncLayerCheckboxes();
+      if (lk === "whales") {
+        state.lastMarkersHash = "";
+        if (state.snapshot) updateMarkers(state.snapshot.chart_markers || []);
+      } else {
+        scheduleOverlayDraw();
+      }
+      return;
+    }
     const chk = e.target.closest('input[data-ind]');
     if (!chk) return;
     activeInds[chk.dataset.ind] = chk.checked;
@@ -5249,7 +5316,25 @@
     if (!btn) return;
     const setName = btn.dataset.indset;
     Object.keys(activeInds).forEach((k) => { activeInds[k] = false; });
-    if (setName === "tv") {
+    if (setName === "empty") {
+      // Pure empty TradingView candle chart (zero sub-panes, zero overlays, zero zones/liquidity)
+      state.layers.zones = false;
+      state.layers.liq = false;
+      state.layers.poc = false;
+      state.layers.msb = false;
+      state.layers.whales = false;
+      syncLayerCheckboxes();
+      state.lastMarkersHash = "";
+      if (state.snapshot) updateMarkers([]);
+    } else if (setName === "clean") {
+      state.layers.zones = true;
+      state.layers.liq = true;
+      state.layers.poc = true;
+      state.layers.msb = true;
+      state.layers.whales = true;
+      syncLayerCheckboxes();
+      if (state.snapshot) updateMarkers(state.snapshot.chart_markers || []);
+    } else if (setName === "tv") {
       activeInds.rsi = true;
       activeInds.squeeze = true;
     } else if (setName === "trend") {
@@ -5257,14 +5342,6 @@
       activeInds.ema50 = true;
       activeInds.ema200 = true;
       activeInds.vwap = true;
-    } else if (setName === "full") {
-      activeInds.ema20 = true;
-      activeInds.ema50 = true;
-      activeInds.rsi = true;
-      activeInds.cci = true;
-      activeInds.macd = true;
-      activeInds.stoch = true;
-      activeInds.squeeze = true;
     }
     saveIndicatorsState();
     applyIndicatorVisibility();
@@ -5273,6 +5350,14 @@
 
   $("btn-ind-clear-all")?.addEventListener("click", () => {
     Object.keys(activeInds).forEach((k) => { activeInds[k] = false; });
+    state.layers.zones = false;
+    state.layers.liq = false;
+    state.layers.poc = false;
+    state.layers.msb = false;
+    state.layers.whales = false;
+    syncLayerCheckboxes();
+    state.lastMarkersHash = "";
+    if (state.snapshot) updateMarkers([]);
     saveIndicatorsState();
     applyIndicatorVisibility();
     recomputeAllIndicators();

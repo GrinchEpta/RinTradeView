@@ -11,7 +11,7 @@
   <link rel="manifest" href="/manifest.json?v=16" />
   <link rel="icon" type="image/png" href="/static/favicon.png?v=16" />
   <link rel="apple-touch-icon" href="/static/icon-192.png?v=16" />
-  <link rel="stylesheet" href="/static/styles.css?v=27" />
+  <link rel="stylesheet" href="/static/styles.css?v=28" />
   <script src="https://unpkg.com/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js"></script>
 </head>
 <body data-mtab="chart">
@@ -312,10 +312,66 @@
         </div>
 
         <div class="ind-quick-sets" id="ind-quick-sets">
-          <button type="button" class="alert-chip" data-indset="clean">Чистый график</button>
+          <button type="button" class="alert-chip" data-indset="empty">Пустой график</button>
+          <button type="button" class="alert-chip" data-indset="clean">Только свечи + зоны</button>
           <button type="button" class="alert-chip" data-indset="tv">RSI + Squeeze</button>
           <button type="button" class="alert-chip" data-indset="trend">EMA + VWAP</button>
-          <button type="button" class="alert-chip" data-indset="full">Все подграфики</button>
+        </div>
+
+        <div class="theme-section">
+          <div class="theme-section-title">Плотности, Зоны и Структура (MEXC)</div>
+          <div class="ind-catalog-list" id="ind-smc-list">
+            <label class="ind-row" data-ind-name="плотности стакан ликвидность заявки стены">
+              <div class="ind-row-info">
+                <span class="ind-dot" style="background:#06b6d4"></span>
+                <div>
+                  <div class="ind-name">Плотности стакана (Ликвидность)</div>
+                  <div class="ind-desc">Крупные лимитные заявки и стены справа</div>
+                </div>
+              </div>
+              <input type="checkbox" class="tv-switch" data-layer-ind="liq" checked />
+            </label>
+            <label class="ind-row" data-ind-name="зоны поддержки сопротивления sr order block">
+              <div class="ind-row-info">
+                <span class="ind-dot" style="background:#10b981"></span>
+                <div>
+                  <div class="ind-name">Зоны поддержки / сопротивления (S/R)</div>
+                  <div class="ind-desc">Сильные зоны спроса и предложения (%)</div>
+                </div>
+              </div>
+              <input type="checkbox" class="tv-switch" data-layer-ind="zones" checked />
+            </label>
+            <label class="ind-row" data-ind-name="poc объем максимальный">
+              <div class="ind-row-info">
+                <span class="ind-dot" style="background:#f59e0b"></span>
+                <div>
+                  <div class="ind-name">POC (Уровень макс. объёма)</div>
+                  <div class="ind-desc">Ключевая точка контроля объёма</div>
+                </div>
+              </div>
+              <input type="checkbox" class="tv-switch" data-layer-ind="poc" checked />
+            </label>
+            <label class="ind-row" data-ind-name="msb структура слом">
+              <div class="ind-row-info">
+                <span class="ind-dot" style="background:#ef4444"></span>
+                <div>
+                  <div class="ind-name">MSB (Слом структуры)</div>
+                  <div class="ind-desc">Линии смены рыночной структуры</div>
+                </div>
+              </div>
+              <input type="checkbox" class="tv-switch" data-layer-ind="msb" checked />
+            </label>
+            <label class="ind-row" data-ind-name="киты маркеры крупные сделки покупки продажи">
+              <div class="ind-row-info">
+                <span class="ind-dot" style="background:#22c55e"></span>
+                <div>
+                  <div class="ind-name">Маркеры китов (Live)</div>
+                  <div class="ind-desc">Стрелки крупных рыночных сделок</div>
+                </div>
+              </div>
+              <input type="checkbox" class="tv-switch" data-layer-ind="whales" checked />
+            </label>
+          </div>
         </div>
 
         <div class="theme-section">
@@ -955,6 +1011,6 @@
     <div id="pwa-toast" class="pwa-toast hidden"></div>
   </div>
 
-  <script src="/static/app.js?v=27"></script>
+  <script src="/static/app.js?v=28"></script>
 </body>
 </html>
