@@ -4189,52 +4189,29 @@
     }
   });
 
+  const LAYERS_STORAGE_KEY = "mexc_radar_layers_v1";
+  try {
+    const savedLayers = JSON.parse(localStorage.getItem(LAYERS_STORAGE_KEY) || "null");
+    if (savedLayers && typeof savedLayers === "object") {
+      Object.keys(state.layers).forEach((k) => {
+        if (k in savedLayers) state.layers[k] = Boolean(savedLayers[k]);
+      });
+    }
+  } catch (_) {}
+
+  function saveLayersState() {
+    try {
+      localStorage.setItem(LAYERS_STORAGE_KEY, JSON.stringify(state.layers));
+    } catch (_) {}
+  }
+
   function syncLayerCheckboxes() {
-    const map = {
-      zones: "toggle-zones",
-      poc: "toggle-poc",
-      msb: "toggle-msb",
-      liq: "toggle-liq",
-      whales: "toggle-whales",
-    };
-    Object.entries(map).forEach(([k, id]) => {
-      const el = $(id);
-      if (el) el.checked = Boolean(state.layers[k]);
+    ["zones", "compactZones", "poc", "msb", "liq", "whales"].forEach((k) => {
       const fx = document.querySelector(`#indicators-drawer input[data-layer-ind="${k}"]`);
       if (fx) fx.checked = Boolean(state.layers[k]);
     });
   }
-
-  $("toggle-zones").addEventListener("change", (e) => {
-    state.layers.zones = e.target.checked;
-    syncLayerCheckboxes();
-    scheduleOverlayDraw();
-  });
-  $("toggle-compact-zones")?.addEventListener("change", (e) => {
-    state.layers.compactZones = e.target.checked;
-    scheduleOverlayDraw();
-  });
-  $("toggle-poc").addEventListener("change", (e) => {
-    state.layers.poc = e.target.checked;
-    syncLayerCheckboxes();
-    scheduleOverlayDraw();
-  });
-  $("toggle-msb").addEventListener("change", (e) => {
-    state.layers.msb = e.target.checked;
-    syncLayerCheckboxes();
-    scheduleOverlayDraw();
-  });
-  $("toggle-liq").addEventListener("change", (e) => {
-    state.layers.liq = e.target.checked;
-    syncLayerCheckboxes();
-    scheduleOverlayDraw();
-  });
-  $("toggle-whales").addEventListener("change", (e) => {
-    state.layers.whales = e.target.checked;
-    syncLayerCheckboxes();
-    state.lastMarkersHash = "";
-    if (state.snapshot) updateMarkers(state.snapshot.chart_markers || []);
-  });
+  syncLayerCheckboxes();
 
   $("only-zone-events").addEventListener("change", (e) => {
     state.onlyZoneEvents = e.target.checked;
@@ -6121,6 +6098,7 @@
     if (layerChk) {
       const lk = layerChk.dataset.layerInd;
       state.layers[lk] = layerChk.checked;
+      saveLayersState();
       syncLayerCheckboxes();
       if (lk === "whales") {
         state.lastMarkersHash = "";
@@ -6150,6 +6128,7 @@
       state.layers.poc = false;
       state.layers.msb = false;
       state.layers.whales = false;
+      saveLayersState();
       syncLayerCheckboxes();
       state.lastMarkersHash = "";
       if (state.snapshot) updateMarkers([]);
@@ -6178,6 +6157,7 @@
     state.layers.poc = false;
     state.layers.msb = false;
     state.layers.whales = false;
+    saveLayersState();
     syncLayerCheckboxes();
     state.lastMarkersHash = "";
     if (state.snapshot) updateMarkers([]);
@@ -6265,11 +6245,6 @@
 
   $("tvb-ind")?.addEventListener("click", () => openIndicatorsDrawer(true));
   $("tvb-alerts")?.addEventListener("click", () => openAlertsDrawer(true, state.market));
-
-  $("tvb-more")?.addEventListener("click", (e) => {
-    e.stopPropagation();
-    openMobileMenuAboveTvBar($("dd-layers")?.querySelector(".dd-menu"));
-  });
 
   $("mobile-draw-bar")?.addEventListener("click", (e) => {
     const tBtn = e.target.closest("button[data-mtool]");

@@ -11,7 +11,7 @@
   <link rel="manifest" href="/manifest.json?v=16" />
   <link rel="icon" type="image/png" href="/static/favicon.png?v=16" />
   <link rel="apple-touch-icon" href="/static/icon-192.png?v=16" />
-  <link rel="stylesheet" href="/static/styles.css?v=32" />
+  <link rel="stylesheet" href="/static/styles.css?v=33" />
   <script src="https://unpkg.com/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js"></script>
 </head>
 <body data-mtab="chart">
@@ -425,6 +425,16 @@
               </div>
               <input type="checkbox" class="tv-switch" data-layer-ind="zones" checked />
             </label>
+            <label class="ind-row" data-ind-name="компактные зоны sr компактно уменьшить">
+              <div class="ind-row-info">
+                <span class="ind-dot" style="background:#34d399"></span>
+                <div>
+                  <div class="ind-name">Компактные зоны S/R</div>
+                  <div class="ind-desc">Уменьшенные плашки зон — больше места для свечей</div>
+                </div>
+              </div>
+              <input type="checkbox" class="tv-switch" data-layer-ind="compactZones" />
+            </label>
             <label class="ind-row" data-ind-name="poc объем максимальный">
               <div class="ind-row-info">
                 <span class="ind-dot" style="background:#f59e0b"></span>
@@ -687,7 +697,7 @@
 
           <div class="toolbar-group">
             <span id="draw-hint" class="draw-hint compact"></span>
-            <button class="dd-trigger btn-ind-bar" id="btn-indicators-open" title="Добавить или убрать индикаторы (EMA, BB, VWAP, RSI+Div, MACD, Stoch, Squeeze)">
+            <button class="dd-trigger btn-ind-bar" id="btn-indicators-open" title="Индикаторы, зоны S/R, плотности стакана, POC, MSB и маркеры китов">
               <span class="fx-mini">fx</span>
               <span>Индикаторы</span>
               <span id="ind-count-badge" class="alerts-badge">2</span>
@@ -696,21 +706,6 @@
               <span>🔔</span>
               <span>+ Уведомление</span>
             </button>
-            <!-- Chart Layers Dropdown -->
-            <div class="dd-wrap right-aligned" id="dd-layers">
-              <button class="dd-trigger" id="btn-layers-trigger" title="Слои на графике">
-                <span>Слои</span>
-                <span class="dd-caret">▾</span>
-              </button>
-              <div class="dd-menu layers-pop-menu hidden">
-                <label class="dd-check"><input type="checkbox" id="toggle-zones" checked /><span>Зоны S/R</span></label>
-                <label class="dd-check"><input type="checkbox" id="toggle-compact-zones" /><span>Компактные зоны S/R</span></label>
-                <label class="dd-check"><input type="checkbox" id="toggle-poc" checked /><span>POC (макс. объём)</span></label>
-                <label class="dd-check"><input type="checkbox" id="toggle-msb" checked /><span>MSB (Структура)</span></label>
-                <label class="dd-check"><input type="checkbox" id="toggle-liq" checked /><span>Ликвидность стакана</span></label>
-                <label class="dd-check"><input type="checkbox" id="toggle-whales" checked /><span>Маркеры китов</span></label>
-              </div>
-            </div>
             <button class="dd-trigger desktop-only" id="btn-toggle-sidebar" title="Скрыть / показать правую панель (график на 100% ширины)">◧ Панель</button>
           </div>
         </div>
@@ -1110,9 +1105,6 @@
         <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
         <span id="tvb-alerts-badge" class="tvb-mini-badge hidden">0</span>
       </button>
-      <button type="button" class="tvb-ico-btn" id="tvb-more" title="Слои, Цвета и настройки">
-        <svg viewBox="0 0 24 24" width="19" height="19" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>
-      </button>
     </div>
 
     <!-- Smartphone Bottom Navigation Bar (shown on <=768px) -->
@@ -1139,6 +1131,6 @@
     <div id="pwa-toast" class="pwa-toast hidden"></div>
   </div>
 
-  <script src="/static/app.js?v=32"></script>
+  <script src="/static/app.js?v=33"></script>
 </body>
 </html>
