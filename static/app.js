@@ -703,7 +703,7 @@
         ? { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false }
         : true,
       handleScale: isMobile
-        ? { mouseWheel: true, pinch: true, axisPressedMouseMove: { time: true, price: false }, axisDoubleClickReset: { time: true, price: true } }
+        ? { mouseWheel: true, pinch: true, axisPressedMouseMove: { time: true, price: true }, axisDoubleClickReset: { time: true, price: true } }
         : true,
     };
   }
@@ -1258,8 +1258,9 @@
       }
     }
 
-    // 5. User-drawn TradingView lines on BTC chart
+    // 5. User-drawn TradingView lines & Price Alert bell lines on BTC chart
     drawUserDrawings("btc", overlayCtx, 0, plotW, plotH);
+    drawAlertLines("btc", overlayCtx, 0, plotW, plotH);
 
     overlayCtx.restore();
   }
@@ -1539,6 +1540,7 @@
     oscOverlayCtx.clip();
 
     drawUserDrawings("osc", oscOverlayCtx, meta.leftX, meta.rightX, meta.plotH);
+    drawAlertLines("osc", oscOverlayCtx, meta.leftX, meta.rightX, meta.plotH);
     oscOverlayCtx.restore();
   }
 
@@ -3042,13 +3044,15 @@
     }
 
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
-    const url = `${proto}//${location.host}/ws?tf=${state.tf}&market=${state.market}&hm_range=${state.hmRange}`;
+    const cid = encodeURIComponent(getAlertClientId());
+    const url = `${proto}//${location.host}/ws?tf=${state.tf}&market=${state.market}&hm_range=${state.hmRange}&cid=${cid}`;
     const ws = new WebSocket(url);
     state.ws = ws;
 
     ws.onopen = () => {
       $("conn-status").className = "conn-status live";
       $("conn-text").textContent = "MEXC LIVE";
+      syncAlertsToServer();
     };
 
     ws.onmessage = (ev) => {
@@ -3056,12 +3060,16 @@
         const msg = JSON.parse(ev.data);
         if (msg.type === "snapshot") {
           renderSnapshot(msg);
+          refreshAlertsLiveUi();
         } else if (msg.type === "tick") {
           applyDeltaTick(msg);
+          refreshAlertsLiveUi();
         } else if (msg.type === "event" && msg.data) {
           state.events.unshift(msg.data);
           if (state.events.length > 50) state.events.pop();
           renderTape();
+        } else if (msg.type === "alert_triggered" && msg.data) {
+          handleServerAlertTriggered(msg.data);
         }
       } catch (_) {}
     };
@@ -3574,12 +3582,720 @@
     });
   }
 
-  // Register Service Worker for PWA installability (PC, Android, iOS)
+  // Register Service Worker for PWA installability & Web Push notifications
+  let swRegPromise = null;
   if ("serviceWorker" in navigator) {
-    window.addEventListener("load", () => {
-      navigator.serviceWorker.register("/sw.js").catch(() => {});
+    swRegPromise = navigator.serviceWorker.register("/sw.js").catch(() => null);
+  }
+
+  // ------------------------------------------------------------------
+  // Multi-Chart Price & Indicator Alerts + Native Phone Web Push Engine
+  // (Supports up to 100 alerts across Futures, Spot, RSI, CCI, Funding, OI)
+  // ------------------------------------------------------------------
+  const ALERTS_STORAGE_KEY = "mexc_radar_alerts_v1";
+  const ALERT_CID_KEY = "mexc_radar_client_id_v1";
+  const ALERT_SOUND_KEY = "mexc_radar_alert_sound_v1";
+  const MAX_ALERTS = 100;
+
+  const ALERT_CHART_SHORT = {
+    futures: "BTC ФЬЮЧ",
+    spot: "BTC СПОТ",
+    rsi: "RSI",
+    cci: "CCI",
+    funding: "ФАНДИНГ",
+    oi: "OI",
+  };
+
+  function getAlertClientId() {
+    try {
+      let cid = localStorage.getItem(ALERT_CID_KEY);
+      if (!cid) {
+        cid = "rtv_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 10);
+        localStorage.setItem(ALERT_CID_KEY, cid);
+      }
+      return cid;
+    } catch (_) {
+      return "rtv_local";
+    }
+  }
+
+  function loadAlerts() {
+    try {
+      const arr = JSON.parse(localStorage.getItem(ALERTS_STORAGE_KEY) || "[]");
+      return Array.isArray(arr) ? arr.slice(0, MAX_ALERTS) : [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  let userAlerts = loadAlerts();
+  let alertFilter = "all";
+  let currentPushSub = null;
+  let alertSoundOn = true;
+  try {
+    const s = localStorage.getItem(ALERT_SOUND_KEY);
+    if (s !== null) alertSoundOn = s === "1";
+  } catch (_) {}
+
+  function saveAlertsLocal() {
+    try {
+      localStorage.setItem(ALERTS_STORAGE_KEY, JSON.stringify(userAlerts.slice(0, MAX_ALERTS)));
+    } catch (_) {}
+    updateAlertsBadge();
+    renderAlertsList();
+    scheduleOverlayDraw();
+  }
+
+  function fmtAlertVal(chartKey, v) {
+    const num = Number(v);
+    if (!Number.isFinite(num)) return "—";
+    if (chartKey === "futures" || chartKey === "spot") {
+      return "$" + num.toLocaleString("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+    }
+    if (chartKey === "funding") return `${num >= 0 ? "+" : ""}${num.toFixed(4)}%`;
+    if (chartKey === "oi") return Math.abs(num) >= 1000 ? `${(num / 1000).toFixed(1)}K` : `${Math.round(num)}`;
+    return num.toFixed(1);
+  }
+
+  function getLiveMetricForAlertChart(chartKey) {
+    const snap = state.snapshot;
+    if (chartKey === "futures") {
+      return state.lastFutPrice || Number(snap?.tickers?.futures?.price || 0) || null;
+    }
+    if (chartKey === "spot") {
+      return state.lastSpotPrice || Number(snap?.tickers?.spot?.price || 0) || null;
+    }
+    if (chartKey === "funding") {
+      const fr = snap?.tickers?.futures?.funding_rate;
+      return fr !== undefined && fr !== null ? Number(fr) * 100 : null;
+    }
+    if (chartKey === "oi") {
+      const oiLast = snap?.oi_chart?.oi_last_btc;
+      return oiLast ? Number(oiLast) : null;
+    }
+    if (chartKey === "rsi") {
+      const arr = snap?.oscillators?.rsi;
+      return arr && arr.length ? Number(arr[arr.length - 1].value) : null;
+    }
+    if (chartKey === "cci") {
+      const arr = snap?.oscillators?.cci;
+      return arr && arr.length ? Number(arr[arr.length - 1].value) : null;
+    }
+    return null;
+  }
+
+  function drawAlertLines(targetChartKey, ctx, leftX, rightX, plotH) {
+    if (!userAlerts.length) return;
+    const active = userAlerts.filter((a) => a.active);
+    if (!active.length) return;
+
+    const matching = active.filter((a) => {
+      if (targetChartKey === "btc") {
+        return a.chart === state.market; // "futures" or "spot"
+      }
+      if (targetChartKey === "osc") {
+        if (a.chart !== "rsi" && a.chart !== "cci") return false;
+        if (a.tf && a.tf !== state.tf) return false;
+        if (state.oscMode === "rsi" && a.chart === "cci") return false;
+        if (state.oscMode === "cci" && a.chart === "rsi") return false;
+        return true;
+      }
+      return false;
+    });
+    if (!matching.length) return;
+
+    const isLight = isLightHex(targetChartKey === "btc" ? theme.btcBg : theme.oscBg);
+    for (const al of matching) {
+      const series =
+        targetChartKey === "btc"
+          ? candleSeries
+          : al.chart === "cci"
+          ? cciSeries
+          : rsiSeries;
+      const y = series.priceToCoordinate(al.target);
+      if (y === null || !Number.isFinite(y) || y < 2 || y > plotH - 2) continue;
+
+      const lineCol = al.condition === "above" ? "#10b981" : al.condition === "below" ? "#ef4444" : "#f59e0b";
+      ctx.save();
+      ctx.strokeStyle = hexToRgba(lineCol, 0.85);
+      ctx.lineWidth = 1.3;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(leftX, y);
+      ctx.lineTo(rightX, y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      const condSym = al.condition === "above" ? "≥" : al.condition === "below" ? "≤" : "↕";
+      const valLabel =
+        targetChartKey === "btc"
+          ? `🔔 ${condSym} ${fmtAlertVal(al.chart, al.target)}`
+          : `🔔 ${al.chart.toUpperCase()} ${condSym} ${fmtAlertVal(al.chart, al.target)}`;
+      const fullTxt = al.note ? `${valLabel} • ${al.note.slice(0, 18)}` : valLabel;
+
+      ctx.font = "700 9.5px ui-monospace, Consolas, sans-serif";
+      const tw = ctx.measureText(fullTxt).width;
+      const pillW = tw + 10;
+      const bx = Math.max(leftX + 4, rightX - pillW - 6);
+      ctx.fillStyle = isLight ? "rgba(15, 23, 42, 0.9)" : hexToRgba(lineCol, 0.92);
+      ctx.fillRect(bx, y - 8, pillW, 16);
+      ctx.fillStyle = isLight ? "#ffffff" : "#0b0f17";
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillText(fullTxt, bx + 5, y);
+      ctx.restore();
+    }
+  }
+
+  function urlBase64ToUint8Array(base64String) {
+    const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+    const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+    const rawData = atob(base64);
+    const outputArray = new Uint8Array(rawData.length);
+    for (let i = 0; i < rawData.length; ++i) {
+      outputArray[i] = rawData.charCodeAt(i);
+    }
+    return outputArray;
+  }
+
+  function playAlertChime() {
+    if (!alertSoundOn) return;
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      const ctx = new AC();
+      const now = ctx.currentTime;
+      [880, 1174.66].forEach((freq, idx) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(freq, now + idx * 0.12);
+        gain.gain.setValueAtTime(0.0001, now + idx * 0.12);
+        gain.gain.exponentialRampToValueAtTime(0.18, now + idx * 0.12 + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.12 + 0.28);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now + idx * 0.12);
+        osc.stop(now + idx * 0.12 + 0.3);
+      });
+      setTimeout(() => ctx.close().catch(() => {}), 700);
+    } catch (_) {}
+  }
+
+  function showAlertToast(title, body) {
+    const stack = $("alert-toast-stack");
+    if (!stack) return;
+    const el = document.createElement("div");
+    el.className = "alert-toast";
+    el.innerHTML = `<div class="alert-toast-title">${escapeHtml(title)}</div><div class="alert-toast-body">${escapeHtml(body)}</div>`;
+    el.addEventListener("click", () => el.remove());
+    stack.appendChild(el);
+    while (stack.children.length > 4) stack.firstChild.remove();
+    setTimeout(() => el.remove(), 8000);
+  }
+
+  function handleServerAlertTriggered(ev) {
+    const idx = userAlerts.findIndex((a) => a.id === ev.alert_id);
+    if (idx !== -1) {
+      userAlerts[idx].active = Boolean(ev.active);
+      userAlerts[idx].triggered_count = Number(ev.triggered_count || (userAlerts[idx].triggered_count || 0) + 1);
+      userAlerts[idx].last_triggered_ts = Number(ev.triggered_at || Date.now() / 1000);
+      saveAlertsLocal();
+    }
+    playAlertChime();
+    showAlertToast(ev.title || "🔔 Уведомление RinTradeView", ev.body || "");
+
+    // Local notification fallback if push subscription isn't registered yet but Notification permission is granted
+    if (!currentPushSub && "Notification" in window && Notification.permission === "granted") {
+      try {
+        new Notification(ev.title || "🔔 RinTradeView", {
+          body: ev.body || "",
+          icon: "/static/icon-192.png",
+          tag: `rtv-alert-${ev.alert_id}`,
+        });
+      } catch (_) {}
+    }
+  }
+
+  async function syncAlertsToServer() {
+    try {
+      const body = {
+        client_id: getAlertClientId(),
+        alerts: userAlerts.slice(0, MAX_ALERTS),
+      };
+      if (currentPushSub) {
+        body.subscription = currentPushSub.toJSON ? currentPushSub.toJSON() : currentPushSub;
+      }
+      await fetch("/api/alerts/sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    } catch (_) {}
+  }
+
+  function updatePushStatusUi() {
+    const card = $("push-status-card");
+    const txt = $("push-status-text");
+    const btnEn = $("btn-push-enable");
+    const btnTest = $("btn-push-test");
+    const iosHint = $("push-ios-hint");
+    if (!card || !txt || !btnEn) return;
+
+    const isIosBrowser = /iphone|ipad|ipod/i.test(navigator.userAgent);
+    const isStandaloneApp = window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true;
+    if (iosHint) {
+      iosHint.classList.toggle("hidden", !(isIosBrowser && !isStandaloneApp));
+    }
+
+    const pushSupported = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+    if (currentPushSub) {
+      card.classList.add("enabled");
+      txt.textContent = "✅ Пуш на телефон подключён";
+      btnEn.textContent = "Переподключить пуш";
+      btnEn.classList.remove("primary");
+      if (btnTest) btnTest.classList.remove("hidden");
+    } else if (!pushSupported) {
+      card.classList.remove("enabled");
+      txt.textContent = "ℹ️ Пуш доступен после добавления на экран «Домой»";
+      btnEn.textContent = "🔔 Проверить разрешения";
+      if (btnTest) btnTest.classList.add("hidden");
+    } else if (Notification.permission === "denied") {
+      card.classList.remove("enabled");
+      txt.textContent = "⛔ Уведомления заблокированы в настройках браузера";
+      btnEn.textContent = "Как включить?";
+      if (btnTest) btnTest.classList.add("hidden");
+    } else {
+      card.classList.remove("enabled");
+      txt.textContent = "🔕 Пуш на телефон не подключён";
+      btnEn.textContent = "🔔 Включить пуш на телефон";
+      btnEn.classList.add("primary");
+      if (btnTest) btnTest.classList.add("hidden");
+    }
+  }
+
+  const ALERT_VAPID_KEY = "mexc_radar_vapid_pub_v1";
+
+  async function initExistingPushSubscription() {
+    if (!("serviceWorker" in navigator) || !("PushManager" in window)) {
+      updatePushStatusUi();
+      return;
+    }
+    try {
+      const reg = (await swRegPromise) || (await navigator.serviceWorker.ready);
+      if (reg && reg.pushManager) {
+        currentPushSub = await reg.pushManager.getSubscription();
+        // Self-healing VAPID check: if Render rotated VAPID keys after restart, auto-resubscribe silently!
+        if (currentPushSub && Notification.permission === "granted") {
+          try {
+            const kr = await fetch("/api/push/vapid-key");
+            if (kr.ok) {
+              const kd = await kr.json();
+              const prevKey = localStorage.getItem(ALERT_VAPID_KEY) || "";
+              if (kd.publicKey && prevKey && prevKey !== kd.publicKey) {
+                await currentPushSub.unsubscribe().catch(() => {});
+                currentPushSub = await reg.pushManager.subscribe({
+                  userVisibleOnly: true,
+                  applicationServerKey: urlBase64ToUint8Array(kd.publicKey),
+                });
+                localStorage.setItem(ALERT_VAPID_KEY, kd.publicKey);
+              } else if (kd.publicKey && !prevKey) {
+                localStorage.setItem(ALERT_VAPID_KEY, kd.publicKey);
+              }
+            }
+          } catch (_) {}
+        }
+      }
+    } catch (_) {}
+    updatePushStatusUi();
+    syncAlertsToServer();
+  }
+
+  async function enablePhonePush() {
+    if (!("Notification" in window)) {
+      showPwaToast("Уведомления не поддерживаются в этом браузере. Установите приложение через меню браузера.");
+      return;
+    }
+    if (Notification.permission === "denied") {
+      showPwaToast("Разрешите уведомления для сайта в настройках браузера/телефона, затем нажмите снова.");
+      return;
+    }
+    const perm = await Notification.requestPermission();
+    if (perm !== "granted") {
+      updatePushStatusUi();
+      showPwaToast("Без разрешения на уведомления телефон не сможет получать пуш-сигналы.");
+      return;
+    }
+
+    if (!("serviceWorker" in navigator) || !("PushManager" in window)) {
+      updatePushStatusUi();
+      showPwaToast("Разрешение получено (локальные уведомления активны). Для фонового пуша установите приложение.");
+      return;
+    }
+
+    try {
+      const reg = (await swRegPromise) || (await navigator.serviceWorker.ready);
+      const keyResp = await fetch("/api/push/vapid-key");
+      const keyData = await keyResp.json();
+      if (!keyData.publicKey) throw new Error("VAPID key missing");
+
+      const existing = await reg.pushManager.getSubscription();
+      const prevKey = localStorage.getItem(ALERT_VAPID_KEY) || "";
+      if (existing && prevKey && prevKey !== keyData.publicKey) {
+        await existing.unsubscribe().catch(() => {});
+        currentPushSub = await reg.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: urlBase64ToUint8Array(keyData.publicKey),
+        });
+      } else if (existing) {
+        currentPushSub = existing;
+      } else {
+        currentPushSub = await reg.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: urlBase64ToUint8Array(keyData.publicKey),
+        });
+      }
+      try { localStorage.setItem(ALERT_VAPID_KEY, keyData.publicKey); } catch (_) {}
+
+      await fetch("/api/push/subscribe", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          client_id: getAlertClientId(),
+          subscription: currentPushSub.toJSON(),
+        }),
+      });
+      await syncAlertsToServer();
+      updatePushStatusUi();
+      showPwaToast("✅ Пуш-уведомления на телефон подключены!");
+    } catch (err) {
+      updatePushStatusUi();
+      showPwaToast("Не удалось подключить Push: проверьте HTTPS и разрешения браузера.");
+    }
+  }
+
+  function updateAlertsBadge() {
+    const activeCount = userAlerts.filter((a) => a.active).length;
+    const badge = $("alerts-badge");
+    if (badge) {
+      badge.textContent = String(activeCount);
+      badge.classList.toggle("hidden", activeCount === 0);
+    }
+    const counter = $("alerts-list-counter");
+    if (counter) {
+      counter.textContent = `Мои уведомления (${activeCount} акт. / ${userAlerts.length})`;
+    }
+  }
+
+  function updateAlertFormHelpers() {
+    const chartSel = $("alert-chart");
+    const tfField = $("alert-tf-field");
+    const hintEl = $("alert-live-hint");
+    const chipsEl = $("alert-quick-chips");
+    if (!chartSel) return;
+
+    const ck = chartSel.value;
+    const isOsc = ck === "rsi" || ck === "cci";
+    if (tfField) tfField.classList.toggle("hidden-field", !isOsc);
+
+    const cur = getLiveMetricForAlertChart(ck);
+    if (hintEl) {
+      hintEl.textContent = cur !== null ? `(сейчас ${fmtAlertVal(ck, cur)})` : "";
+    }
+
+    if (chipsEl) {
+      let chips = [];
+      if ((ck === "futures" || ck === "spot") && cur) {
+        chips = [
+          { lbl: "-3%", val: +(cur * 0.97).toFixed(1), cond: "below" },
+          { lbl: "-1%", val: +(cur * 0.99).toFixed(1), cond: "below" },
+          { lbl: "-0.5%", val: +(cur * 0.995).toFixed(1), cond: "below" },
+          { lbl: "+0.5%", val: +(cur * 1.005).toFixed(1), cond: "above" },
+          { lbl: "+1%", val: +(cur * 1.01).toFixed(1), cond: "above" },
+          { lbl: "+3%", val: +(cur * 1.03).toFixed(1), cond: "above" },
+        ];
+      } else if (ck === "rsi") {
+        chips = [
+          { lbl: "RSI ≤ 25", val: 25, cond: "below" },
+          { lbl: "RSI ≤ 30", val: 30, cond: "below" },
+          { lbl: "RSI 50", val: 50, cond: "cross" },
+          { lbl: "RSI ≥ 70", val: 70, cond: "above" },
+          { lbl: "RSI ≥ 80", val: 80, cond: "above" },
+        ];
+      } else if (ck === "cci") {
+        chips = [
+          { lbl: "CCI ≤ -200", val: -200, cond: "below" },
+          { lbl: "CCI ≤ -100", val: -100, cond: "below" },
+          { lbl: "CCI 0", val: 0, cond: "cross" },
+          { lbl: "CCI ≥ +100", val: 100, cond: "above" },
+          { lbl: "CCI ≥ +200", val: 200, cond: "above" },
+        ];
+      } else if (ck === "funding") {
+        chips = [
+          { lbl: "-0.01%", val: -0.01, cond: "below" },
+          { lbl: "0.00%", val: 0, cond: "cross" },
+          { lbl: "+0.01%", val: 0.01, cond: "above" },
+          { lbl: "+0.03%", val: 0.03, cond: "above" },
+        ];
+      } else if (ck === "oi" && cur) {
+        chips = [
+          { lbl: "-2%", val: Math.round(cur * 0.98), cond: "below" },
+          { lbl: "+2%", val: Math.round(cur * 1.02), cond: "above" },
+          { lbl: "+5%", val: Math.round(cur * 1.05), cond: "above" },
+        ];
+      }
+      chipsEl.innerHTML = chips
+        .map(
+          (c) =>
+            `<button type="button" class="alert-chip" data-cval="${c.val}" data-ccond="${c.cond}">${escapeHtml(c.lbl)}</button>`
+        )
+        .join("");
+    }
+  }
+
+  function renderAlertsList() {
+    const listEl = $("alerts-list");
+    if (!listEl) return;
+
+    const filtered = userAlerts.filter((a) => {
+      if (alertFilter === "btc") return a.chart === "futures" || a.chart === "spot";
+      if (alertFilter === "osc") return a.chart === "rsi" || a.chart === "cci";
+      if (alertFilter === "other") return a.chart === "funding" || a.chart === "oi";
+      return true;
+    });
+
+    if (!filtered.length) {
+      listEl.innerHTML = `<div class="empty-msg">Уведомлений в этом разделе пока нет — добавьте отметку выше.</div>`;
+      return;
+    }
+
+    listEl.innerHTML = filtered
+      .map((al) => {
+        const tag = (ALERT_CHART_SHORT[al.chart] || al.chart) + (al.chart === "rsi" || al.chart === "cci" ? ` ${al.tf}` : "");
+        const condSym = al.condition === "above" ? "≥" : al.condition === "below" ? "≤" : "↕";
+        const cur = getLiveMetricForAlertChart(al.chart);
+        let distHtml = "";
+        if (cur !== null && cur !== 0 && (al.chart === "futures" || al.chart === "spot" || al.chart === "oi")) {
+          const pct = ((al.target - cur) / cur) * 100;
+          distHtml = `<span class="alert-dist-pill">${pct >= 0 ? "+" : ""}${pct.toFixed(2)}%</span>`;
+        }
+        const statusCls = al.active ? "active" : "done";
+        const statusTxt = al.active
+          ? al.repeat
+            ? `Активно ↻ (${al.triggered_count || 0})`
+            : "Активно"
+          : al.triggered_count > 0
+          ? `Сработало (${al.triggered_count})`
+          : "Пауза";
+        const itemCls = al.active ? "" : al.triggered_count > 0 ? "triggered paused" : "paused";
+
+        return `
+          <div class="alert-item ${itemCls}" data-aid="${escapeHtml(al.id)}">
+            <div class="alert-item-top">
+              <div class="alert-item-main">
+                <span class="alert-chart-tag">${escapeHtml(tag)}</span>
+                <span class="alert-target-txt">${condSym} ${escapeHtml(fmtAlertVal(al.chart, al.target))}</span>
+                ${distHtml}
+              </div>
+              <div class="alert-item-actions">
+                <button type="button" class="btn-mini-icon sm" data-aact="toggle" title="${al.active ? "Пауза" : "Включить снова"}">${al.active ? "⏸" : "▶"}</button>
+                <button type="button" class="btn-mini-icon sm danger" data-aact="del" title="Удалить">✕</button>
+              </div>
+            </div>
+            <div class="alert-item-sub">
+              <span class="alert-item-note">${al.note ? escapeHtml(al.note) : "Без заметки"}</span>
+              <span class="alert-status-tag ${statusCls}">${escapeHtml(statusTxt)}</span>
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+  }
+
+  let lastAlertsUiRefresh = 0;
+  function refreshAlertsLiveUi() {
+    const drawer = $("alerts-drawer");
+    if (!drawer || drawer.classList.contains("hidden")) return;
+    const now = Date.now();
+    if (now - lastAlertsUiRefresh < 1200) return;
+    lastAlertsUiRefresh = now;
+    updateAlertFormHelpers();
+    renderAlertsList();
+  }
+
+  function openAlertsDrawer(open, presetChart = null) {
+    $("alerts-backdrop")?.classList.toggle("hidden", !open);
+    $("alerts-drawer")?.classList.toggle("hidden", !open);
+    if (open) {
+      openThemeDrawer(false);
+      if (presetChart && $("alert-chart")) {
+        $("alert-chart").value = presetChart;
+      } else if ($("alert-chart") && !presetChart) {
+        // Default to active BTC market if currently on futures/spot
+        if ($("alert-chart").value === "futures" || $("alert-chart").value === "spot") {
+          $("alert-chart").value = state.market;
+        }
+      }
+      if ($("alert-tf")) $("alert-tf").value = state.tf;
+      updatePushStatusUi();
+      updateAlertFormHelpers();
+      renderAlertsList();
+      const inp = $("alert-target");
+      if (inp && !inp.value) {
+        const cur = getLiveMetricForAlertChart($("alert-chart").value);
+        if (cur !== null) {
+          inp.placeholder = `Сейчас ${fmtAlertVal($("alert-chart").value, cur)}`;
+        }
+      }
+    }
+  }
+
+  $("btn-alerts-open")?.addEventListener("click", () => openAlertsDrawer(true));
+  $("btn-toolbar-add-alert")?.addEventListener("click", () => openAlertsDrawer(true, state.market));
+  $("btn-alerts-close")?.addEventListener("click", () => openAlertsDrawer(false));
+  $("btn-alerts-done")?.addEventListener("click", () => openAlertsDrawer(false));
+  $("alerts-backdrop")?.addEventListener("click", () => openAlertsDrawer(false));
+
+  document.querySelectorAll("[data-quick-alert]").forEach((btn) => {
+    btn.addEventListener("click", () => openAlertsDrawer(true, btn.dataset.quickAlert));
+  });
+
+  $("alert-chart")?.addEventListener("change", () => {
+    const inp = $("alert-target");
+    if (inp) inp.value = "";
+    updateAlertFormHelpers();
+  });
+
+  $("btn-alert-fill-cur")?.addEventListener("click", () => {
+    const ck = $("alert-chart").value;
+    const cur = getLiveMetricForAlertChart(ck);
+    if (cur !== null && $("alert-target")) {
+      $("alert-target").value =
+        ck === "funding" ? cur.toFixed(4) : ck === "oi" ? Math.round(cur) : Number(cur.toFixed(1));
+    }
+  });
+
+  $("alert-quick-chips")?.addEventListener("click", (e) => {
+    const chip = e.target.closest(".alert-chip");
+    if (!chip) return;
+    if ($("alert-target")) $("alert-target").value = chip.dataset.cval;
+    if ($("alert-condition") && chip.dataset.ccond) $("alert-condition").value = chip.dataset.ccond;
+  });
+
+  const soundToggle = $("alert-sound-toggle");
+  if (soundToggle) {
+    soundToggle.checked = alertSoundOn;
+    soundToggle.addEventListener("change", (e) => {
+      alertSoundOn = e.target.checked;
+      try { localStorage.setItem(ALERT_SOUND_KEY, alertSoundOn ? "1" : "0"); } catch (_) {}
+      if (alertSoundOn) playAlertChime();
     });
   }
+
+  $("btn-push-enable")?.addEventListener("click", () => enablePhonePush());
+
+  $("btn-push-test")?.addEventListener("click", async () => {
+    const btn = $("btn-push-test");
+    if (btn) btn.disabled = true;
+    try {
+      const resp = await fetch("/api/push/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ client_id: getAlertClientId() }),
+      });
+      const data = await resp.json();
+      if (data.ok) {
+        playAlertChime();
+        showPwaToast("✅ Тестовый пуш отправлен на телефон!");
+      } else {
+        showPwaToast(data.error || "Не удалось отправить тест — попробуйте переподключить пуш.");
+      }
+    } catch (_) {
+      showPwaToast("Ошибка отправки теста — проверьте соединение.");
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+
+  $("alert-form")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    if (userAlerts.length >= MAX_ALERTS) {
+      showPwaToast(`Достигнут лимит ${MAX_ALERTS} уведомлений — удалите ненужные.`);
+      return;
+    }
+    const chartKey = $("alert-chart").value;
+    const tfVal = $("alert-tf")?.value || state.tf;
+    const cond = $("alert-condition").value;
+    const targetNum = Number($("alert-target").value);
+    if (!Number.isFinite(targetNum)) {
+      showPwaToast("Укажите корректное числовое значение отметки.");
+      return;
+    }
+    const note = ($("alert-note")?.value || "").trim().slice(0, 60);
+    const repeat = Boolean($("alert-repeat")?.checked);
+
+    const newAlert = {
+      id: "al_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 6),
+      chart: chartKey,
+      tf: tfVal,
+      condition: cond,
+      target: targetNum,
+      repeat,
+      note,
+      active: true,
+      triggered_count: 0,
+      last_triggered_ts: 0,
+      created_at: Math.floor(Date.now() / 1000),
+    };
+    userAlerts.unshift(newAlert);
+    saveAlertsLocal();
+    syncAlertsToServer();
+
+    $("alert-target").value = "";
+    if ($("alert-note")) $("alert-note").value = "";
+    showPwaToast(`🔔 Уведомление добавлено: ${ALERT_CHART_SHORT[chartKey]} ${fmtAlertVal(chartKey, targetNum)}`);
+  });
+
+  $("alerts-filter-group")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-afilt]");
+    if (!btn) return;
+    alertFilter = btn.dataset.afilt;
+    $("alerts-filter-group").querySelectorAll("button").forEach((b) => b.classList.toggle("active", b === btn));
+    renderAlertsList();
+  });
+
+  $("alerts-list")?.addEventListener("click", (e) => {
+    const actBtn = e.target.closest("button[data-aact]");
+    if (!actBtn) return;
+    const item = actBtn.closest(".alert-item");
+    if (!item) return;
+    const aid = item.dataset.aid;
+    const act = actBtn.dataset.aact;
+    if (act === "del") {
+      userAlerts = userAlerts.filter((a) => a.id !== aid);
+    } else if (act === "toggle") {
+      const found = userAlerts.find((a) => a.id === aid);
+      if (found) found.active = !found.active;
+    }
+    saveAlertsLocal();
+    syncAlertsToServer();
+  });
+
+  $("btn-alerts-clear-done")?.addEventListener("click", () => {
+    userAlerts = userAlerts.filter((a) => a.active);
+    saveAlertsLocal();
+    syncAlertsToServer();
+  });
+
+  $("btn-alerts-clear-all")?.addEventListener("click", () => {
+    if (!userAlerts.length) return;
+    userAlerts = [];
+    saveAlertsLocal();
+    syncAlertsToServer();
+  });
+
+  updateAlertsBadge();
+  initExistingPushSubscription();
 
   let deferredInstallPrompt = null;
   const installBtn = $("btn-pwa-install");

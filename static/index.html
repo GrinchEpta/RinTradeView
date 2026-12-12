@@ -11,7 +11,7 @@
   <link rel="manifest" href="/manifest.json?v=16" />
   <link rel="icon" type="image/png" href="/static/favicon.png?v=16" />
   <link rel="apple-touch-icon" href="/static/icon-192.png?v=16" />
-  <link rel="stylesheet" href="/static/styles.css?v=23" />
+  <link rel="stylesheet" href="/static/styles.css?v=24" />
   <script src="https://unpkg.com/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js"></script>
 </head>
 <body data-mtab="chart">
@@ -64,6 +64,11 @@
 
       <div class="topbar-actions">
         <button id="btn-pwa-install" class="btn-theme install-btn hidden" title="Установить как отдельное приложение на устройство">📲 Установить</button>
+        <button id="btn-alerts-open" class="btn-theme btn-alerts-top" title="Добавить и настроить уведомления по цене и индикаторам">
+          <span>🔔</span>
+          <span class="alerts-top-lbl">Уведомления</span>
+          <span id="alerts-badge" class="alerts-badge hidden">0</span>
+        </button>
         <button id="btn-theme-open" class="btn-theme" title="Настроить цвета интерфейса и всех графиков">🎨 Цвета</button>
         <div class="conn-status" id="conn-status">
           <span class="dot"></span>
@@ -131,6 +136,128 @@
       <div class="theme-drawer-foot">
         <button id="btn-theme-reset" class="btn-action danger">↺ Сбросить цвета</button>
         <button id="btn-theme-done" class="btn-action primary">Готово</button>
+      </div>
+    </aside>
+
+    <!-- Multi-Chart Price & Indicator Alerts Drawer (Web Push + Sound + Chart Bell Lines) -->
+    <div id="alerts-backdrop" class="theme-backdrop hidden"></div>
+    <aside id="alerts-drawer" class="theme-drawer alerts-drawer hidden" aria-label="Уведомления по графикам">
+      <div class="theme-drawer-head">
+        <h2>🔔 Уведомления по графикам</h2>
+        <button id="btn-alerts-close" class="btn-icon" title="Закрыть">✕</button>
+      </div>
+
+      <div class="theme-drawer-body alerts-body">
+        <!-- Push Notifications Status & Controls -->
+        <div class="push-status-card" id="push-status-card">
+          <div class="push-status-top">
+            <span id="push-status-text" class="push-status-text">🔕 Пуш на телефон не подключён</span>
+            <label class="push-sound-toggle" title="Звуковой сигнал в приложении">
+              <input type="checkbox" id="alert-sound-toggle" checked />
+              <span>🔊 Звук</span>
+            </label>
+          </div>
+          <div class="push-status-actions">
+            <button type="button" id="btn-push-enable" class="btn-action primary sm">🔔 Включить пуш на телефон</button>
+            <button type="button" id="btn-push-test" class="btn-action sm hidden">Тест пуша</button>
+          </div>
+          <div id="push-ios-hint" class="push-ios-hint hidden">
+            На iPhone добавьте RinTradeView на экран «Домой» (Поделиться → На экран «Домой»), чтобы получать фоновые пуш-уведомления.
+          </div>
+        </div>
+
+        <!-- Add New Alert Form (supports 20+ alerts per chart & multiple charts) -->
+        <form id="alert-form" class="alert-form">
+          <div class="theme-section-title">Добавить уведомление</div>
+          <div class="alert-form-row two-col">
+            <label class="alert-field">
+              <span>График</span>
+              <select id="alert-chart">
+                <option value="futures">BTC Фьючерсы</option>
+                <option value="spot">BTC Спот</option>
+                <option value="rsi">RSI (14)</option>
+                <option value="cci">CCI (20)</option>
+                <option value="funding">Фандинг (%)</option>
+                <option value="oi">Open Interest (BTC)</option>
+              </select>
+            </label>
+            <label class="alert-field" id="alert-tf-field">
+              <span>Таймфрейм</span>
+              <select id="alert-tf">
+                <option value="1m">1m</option>
+                <option value="5m">5m</option>
+                <option value="15m">15m</option>
+                <option value="30m">30m</option>
+                <option value="1h" selected>1h</option>
+                <option value="4h">4h</option>
+                <option value="1d">1d</option>
+                <option value="1w">1w</option>
+              </select>
+            </label>
+          </div>
+
+          <div class="alert-form-row two-col">
+            <label class="alert-field">
+              <span>Условие</span>
+              <select id="alert-condition">
+                <option value="cross">Пересечение (↕)</option>
+                <option value="above">Выше или равно (≥)</option>
+                <option value="below">Ниже или равно (≤)</option>
+              </select>
+            </label>
+            <label class="alert-field">
+              <span>Отметка <small id="alert-live-hint" class="alert-live-hint"></small></span>
+              <div class="alert-target-wrap">
+                <input type="number" id="alert-target" step="any" placeholder="Например 48500" required />
+                <button type="button" id="btn-alert-fill-cur" class="btn-fill-cur" title="Подставить текущее значение">Тек.</button>
+              </div>
+            </label>
+          </div>
+
+          <div class="alert-quick-chips" id="alert-quick-chips"></div>
+
+          <div class="alert-form-row">
+            <label class="alert-field">
+              <span>Заметка (необязательно)</span>
+              <input type="text" id="alert-note" maxlength="60" placeholder="Например: Лонг от поддержки / Тейк-профит" />
+            </label>
+          </div>
+
+          <div class="alert-form-foot">
+            <label class="alert-repeat-chk">
+              <input type="checkbox" id="alert-repeat" />
+              <span>Повторять (раз в 60 сек)</span>
+            </label>
+            <button type="submit" id="btn-alert-submit" class="btn-action primary">➕ Добавить уведомление</button>
+          </div>
+        </form>
+
+        <!-- Saved Alerts List (supports 20-100 alerts across all charts) -->
+        <div class="alerts-list-section">
+          <div class="alerts-list-head">
+            <span class="theme-section-title" id="alerts-list-counter">Мои уведомления (0)</span>
+            <div class="alerts-bulk-btns">
+              <button type="button" id="btn-alerts-clear-done" class="btn-link-sm" title="Удалить сработавшие">Очистить сраб.</button>
+              <button type="button" id="btn-alerts-clear-all" class="btn-link-sm danger" title="Удалить все уведомления">Удалить все</button>
+            </div>
+          </div>
+
+          <div class="btn-group tiny alerts-filter-bar" id="alerts-filter-group">
+            <button type="button" class="btn-seg active" data-afilt="all">Все</button>
+            <button type="button" class="btn-seg" data-afilt="btc">BTC</button>
+            <button type="button" class="btn-seg" data-afilt="osc">RSI/CCI</button>
+            <button type="button" class="btn-seg" data-afilt="other">OI/FR</button>
+          </div>
+
+          <div id="alerts-list" class="alerts-list">
+            <div class="empty-msg">Уведомлений пока нет — добавьте первую отметку выше.</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="theme-drawer-foot">
+        <span class="alerts-limit-note">До 100 уведомлений на все графики</span>
+        <button id="btn-alerts-done" class="btn-action primary">Готово</button>
       </div>
     </aside>
 
@@ -214,6 +341,10 @@
 
           <div class="toolbar-group">
             <span id="draw-hint" class="draw-hint compact"></span>
+            <button class="dd-trigger btn-add-alert-bar" id="btn-toolbar-add-alert" title="Добавить уведомление на график BTC">
+              <span>🔔</span>
+              <span>+ Уведомление</span>
+            </button>
             <!-- Chart Layers Dropdown -->
             <div class="dd-wrap right-aligned" id="dd-layers">
               <button class="dd-trigger" id="btn-layers-trigger" title="Слои на графике">
@@ -254,10 +385,13 @@
               <span class="osc-pill rsi" id="rsi-val">RSI: —</span>
               <span class="osc-pill cci" id="cci-val">CCI: —</span>
             </div>
-            <div class="btn-group tiny" id="osc-mode-group">
-              <button class="btn-seg active" data-omode="both">Оба</button>
-              <button class="btn-seg" data-omode="rsi">RSI</button>
-              <button class="btn-seg" data-omode="cci">CCI</button>
+            <div class="subchart-right-tools">
+              <button type="button" class="btn-chart-alert" data-quick-alert="rsi" title="Добавить уведомление на RSI / CCI">+ 🔔</button>
+              <div class="btn-group tiny" id="osc-mode-group">
+                <button class="btn-seg active" data-omode="both">Оба</button>
+                <button class="btn-seg" data-omode="rsi">RSI</button>
+                <button class="btn-seg" data-omode="cci">CCI</button>
+              </div>
             </div>
           </div>
           <div class="osc-wrap" id="osc-wrap">
@@ -278,7 +412,10 @@
               <span class="oi-legend-item"><i class="line-swatch price"></i> Цена BTC</span>
               <span class="oi-legend-item"><i class="line-swatch oi"></i> OI (BTC)</span>
             </div>
-            <span id="oi-div-pill" class="oi-div-pill neutral">Загрузка OI...</span>
+            <div class="subchart-right-tools">
+              <button type="button" class="btn-chart-alert" data-quick-alert="oi" title="Добавить уведомление по Открытому интересу (OI)">+ 🔔</button>
+              <span id="oi-div-pill" class="oi-div-pill neutral">Загрузка OI...</span>
+            </div>
           </div>
           <div class="oi-wrap" id="oi-wrap">
             <div id="oi-chart"></div>
@@ -329,7 +466,9 @@
               <span class="oi-legend-item"><i class="line-swatch fr"></i> Фандинг</span>
               <span id="fr-live-pill" class="fr-live-pill">—</span>
             </div>
-            <div class="dd-wrap right-aligned" id="dd-fr-tf">
+            <div class="subchart-right-tools">
+              <button type="button" class="btn-chart-alert" data-quick-alert="funding" title="Добавить уведомление по ставке финансирования">+ 🔔</button>
+              <div class="dd-wrap right-aligned" id="dd-fr-tf">
               <button class="dd-trigger compact-dd" id="btn-fr-tf-trigger" title="Таймфрейм графика фандинга">
                 <span>⏱</span>
                 <span id="fr-tf-label">30m</span>
@@ -344,6 +483,7 @@
                 <button class="dd-item" data-frtf="4h">4h</button>
                 <button class="dd-item" data-frtf="8h">8h</button>
               </div>
+            </div>
             </div>
           </div>
           <div class="funding-wrap" id="funding-wrap">
@@ -521,9 +661,10 @@
       </button>
     </nav>
 
+    <div id="alert-toast-stack" class="alert-toast-stack"></div>
     <div id="pwa-toast" class="pwa-toast hidden"></div>
   </div>
 
-  <script src="/static/app.js?v=23"></script>
+  <script src="/static/app.js?v=24"></script>
 </body>
 </html>
