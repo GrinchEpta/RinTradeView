@@ -41,7 +41,7 @@ except ImportError:
         return json.loads(data)
 
 
-from analyzer import MarketAnalyzer, TradeEvent
+from analyzer import MarketAnalyzer, TradeEvent, _round_px
 
 logger = logging.getLogger("mexc_client")
 
@@ -52,6 +52,96 @@ SPOT_WS = "wss://wbs-api.mexc.com/ws"
 
 FUT_SYMBOL = "BTC_USDT"
 SPOT_SYMBOL = "BTCUSDT"
+
+# Coins whose Binance/Bybit perpetual futures contract uses 1000-prefixed multiplier
+_EXT_1000_BASES = {"PEPE", "SHIB", "FLOKI", "BONK", "LUNC", "XEC", "RATS", "SATS", "CAT", "CHEEMS", "WHY", "MOG"}
+
+
+def normalize_symbol(raw: str | None) -> str:
+    """Normalize any user/API coin input ('btc', 'SOLUSDT', 'eth_usdt') -> 'BTC_USDT' / 'SOL_USDT' / 'ETH_USDT'."""
+    s = str(raw or "BTC_USDT").strip().upper().replace("/", "_").replace("-", "_")
+    if not s:
+        return "BTC_USDT"
+    if "_" in s:
+        parts = s.split("_")
+        base = "".join(ch for ch in parts[0] if ch.isalnum())
+        quote = "".join(ch for ch in parts[1] if ch.isalnum()) if len(parts) > 1 else "USDT"
+        if not base:
+            return "BTC_USDT"
+        return f"{base}_{quote or 'USDT'}"
+    if s.endswith("USDT") and len(s) > 4:
+        base = "".join(ch for ch in s[:-4] if ch.isalnum())
+        return f"{base}_USDT" if base else "BTC_USDT"
+    base = "".join(ch for ch in s if ch.isalnum())
+    return f"{base}_USDT" if base else "BTC_USDT"
+
+
+async def fetch_mexc_catalog(session: aiohttp.ClientSession) -> list[dict[str, Any]]:
+    """
+    Fetch ALL active MEXC USDT Perpetual Futures coins (600+ pairs) with live price,
+    24h change %, 24h USDT volume, funding rate, contract size, price scale, and Spot availability.
+    """
+    async def _get(url: str) -> Any:
+        async with session.get(url) as resp:
+            resp.raise_for_status()
+            return _loads(await resp.read())
+
+    tick_res, det_res, spot_res = await asyncio.gather(
+        _get(f"{FUTURES_REST}/api/v1/contract/ticker"),
+        _get(f"{FUTURES_REST}/api/v1/contract/detail"),
+        _get(f"{SPOT_REST}/api/v3/ticker/24hr"),
+        return_exceptions=True,
+    )
+
+    detail_map: dict[str, dict[str, Any]] = {}
+    if isinstance(det_res, dict):
+        for d in det_res.get("data") or []:
+            sym = str(d.get("symbol") or "").upper()
+            if sym.endswith("_USDT") and int(d.get("state", 0)) == 0:
+                detail_map[sym] = d
+
+    spot_set: set[str] = set()
+    if isinstance(spot_res, list):
+        for s in spot_res:
+            sym = str(s.get("symbol") or "").upper()
+            if sym.endswith("USDT"):
+                spot_set.add(sym)
+
+    tickers = (tick_res.get("data") or []) if isinstance(tick_res, dict) else []
+    catalog: list[dict[str, Any]] = []
+    for t in tickers:
+        sym = str(t.get("symbol") or "").upper()
+        if not sym.endswith("_USDT"):
+            continue
+        if detail_map and sym not in detail_map:
+            continue
+        price = float(t.get("lastPrice") or 0.0)
+        if price <= 0:
+            continue
+        base = sym[:-5]
+        det = detail_map.get(sym) or {}
+        cs = float(det.get("contractSize") or 0.0)
+        ps = int(det.get("priceScale") or 0)
+        vol24 = float(t.get("amount24") or 0.0)
+        chg24 = round(float(t.get("riseFallRate") or 0.0) * 100.0, 2)
+        fr = float(t.get("fundingRate") or 0.0)
+        spot_sym = f"{base}USDT"
+        catalog.append({
+            "symbol": sym,
+            "base": base,
+            "spot_symbol": spot_sym,
+            "has_spot": spot_sym in spot_set,
+            "price": price,
+            "change_24h_pct": chg24,
+            "volume_24h_usd": round(vol24, 0),
+            "funding_rate": fr,
+            "contract_size": cs,
+            "price_scale": ps,
+        })
+
+    # Rank by 24h USDT volume descending so BTC, ETH, SOL, XRP, DOGE, PEPE, SUI appear right at the top
+    catalog.sort(key=lambda x: (0 if x["symbol"] == "BTC_USDT" else 1, -x["volume_24h_usd"]))
+    return catalog
 
 TF_TO_FUT_INTERVAL = {
     "1m": "Min1",
@@ -164,19 +254,35 @@ class MexcFeedManager:
         self,
         analyzer: MarketAnalyzer,
         on_event: Callable[[dict[str, Any]], None] | None = None,
+        symbol: str = "BTC_USDT",
+        shared_session: aiohttp.ClientSession | None = None,
+        contract_size: float | None = None,
+        price_scale: int | None = None,
+        has_spot: bool = True,
     ) -> None:
         self.analyzer = analyzer
         self.on_event = on_event
 
-        self.session: aiohttp.ClientSession | None = None
+        self.fut_symbol: str = normalize_symbol(symbol)
+        self.base: str = self.fut_symbol[:-5] if self.fut_symbol.endswith("_USDT") else self.fut_symbol.split("_")[0]
+        self.spot_symbol: str = f"{self.base}USDT"
+        # External exchange symbols (Binance/Bybit/OKX for OI, Funding 1m..4h & Liquidations)
+        self.ext_symbol: str = f"1000{self.spot_symbol}" if self.base in _EXT_1000_BASES else self.spot_symbol
+        self.okx_uly: str = f"{self.base}-USDT"
+        self.okx_swap: str = f"{self.base}-USDT-SWAP"
+        self.has_spot: bool = has_spot
+
+        self.session: aiohttp.ClientSession | None = shared_session
+        self._owns_session: bool = shared_session is None
         self._tasks: list[asyncio.Task] = []
         self._running = False
 
         # Monotonic state version bumped on every incoming tick/book update
         self.state_version: int = 0
 
-        # Contract multiplier (0.0001 BTC per contract on MEXC BTC_USDT)
-        self.contract_size: float = 0.0001
+        # Contract multiplier (fetched from MEXC contract/detail; 0.0001 default for BTC_USDT)
+        self.contract_size: float = contract_size if (contract_size and contract_size > 0) else (0.0001 if self.base == "BTC" else 1.0)
+        self.price_scale: int = int(price_scale or 0)
 
         # Connection health & live speed telemetry
         self.fut_ws_connected: bool = False
@@ -298,33 +404,36 @@ class MexcFeedManager:
                 (p, u) for p, u in self._spot_ask_map.items() if lo_lim <= p <= hi_lim
             ]
 
-    async def start(self) -> None:
+    async def start(self, initial_tf: str = "1h") -> None:
         if self._running:
             return
         self._running = True
-        timeout = aiohttp.ClientTimeout(total=10, connect=6)
-        connector = aiohttp.TCPConnector(limit=24, ttl_dns_cache=300, keepalive_timeout=60)
-        headers = {
-            "User-Agent": "MEXC-BTC-Radar/2.0",
-            "Accept": "application/json",
-        }
-        self.session = aiohttp.ClientSession(
-            timeout=timeout,
-            connector=connector,
-            headers=headers,
-            json_serialize=lambda obj: json.dumps(obj),
-        )
+        if self.session is None or self.session.closed:
+            timeout = aiohttp.ClientTimeout(total=10, connect=6)
+            connector = aiohttp.TCPConnector(limit=32, ttl_dns_cache=300, keepalive_timeout=60)
+            headers = {
+                "User-Agent": "RinTradeView/3.0",
+                "Accept": "application/json",
+            }
+            self.session = aiohttp.ClientSession(
+                timeout=timeout,
+                connector=connector,
+                headers=headers,
+                json_serialize=lambda obj: json.dumps(obj),
+            )
+            self._owns_session = True
 
-        await self._bootstrap()
+        await self._bootstrap(initial_tf=initial_tf)
 
         self._tasks = [
-            asyncio.create_task(self._futures_ws_loop(), name="futures_ws"),
-            asyncio.create_task(self._spot_ws_loop(), name="spot_ws"),
-            asyncio.create_task(self._reconcile_rest_loop(), name="reconcile_rest"),
-            asyncio.create_task(self._spot_fallback_trades_loop(), name="spot_fallback"),
-            asyncio.create_task(self._binance_liq_ws_loop(), name="binance_liq_ws"),
-            asyncio.create_task(self._bybit_liq_ws_loop(), name="bybit_liq_ws"),
+            asyncio.create_task(self._futures_ws_loop(), name=f"fut_ws_{self.base}"),
+            asyncio.create_task(self._reconcile_rest_loop(), name=f"reconcile_{self.base}"),
+            asyncio.create_task(self._binance_liq_ws_loop(), name=f"bin_liq_{self.base}"),
+            asyncio.create_task(self._bybit_liq_ws_loop(), name=f"byb_liq_{self.base}"),
         ]
+        if self.has_spot:
+            self._tasks.append(asyncio.create_task(self._spot_ws_loop(), name=f"spot_ws_{self.base}"))
+            self._tasks.append(asyncio.create_task(self._spot_fallback_trades_loop(), name=f"spot_fb_{self.base}"))
 
     async def stop(self) -> None:
         self._running = False
@@ -333,7 +442,7 @@ class MexcFeedManager:
         if self._tasks:
             await asyncio.gather(*self._tasks, return_exceptions=True)
         self._tasks.clear()
-        if self.session and not self.session.closed:
+        if self._owns_session and self.session and not self.session.closed:
             await self.session.close()
 
     async def _get_json(self, url: str, params: dict[str, Any] | None = None) -> Any:
@@ -343,38 +452,53 @@ class MexcFeedManager:
             raw = await resp.read()
             return _loads(raw)
 
-    async def _bootstrap(self) -> None:
+    async def _bootstrap(self, initial_tf: str = "1h") -> None:
+        if initial_tf not in TF_SECONDS:
+            initial_tf = "1h"
+        # Fetch contract detail FIRST if contract_size is unknown so depth/deals USD scale is exact
+        try:
+            await self._fetch_contract_detail()
+        except Exception as exc:
+            logger.debug("Contract detail (%s): %s", self.fut_symbol, exc)
+
         tasks = [
-            self._fetch_contract_detail(),
             self._fetch_futures_ticker(),
             self._fetch_futures_depth(),
-            self._fetch_spot_ticker(),
-            self._fetch_spot_depth(),
-            self.ensure_klines("futures", "1h", force=True),
-            self.ensure_oi_history("1h", force=True),
+            self.ensure_klines("futures", initial_tf, force=True),
+            self.ensure_oi_history(initial_tf, force=True),
             self._seed_okx_liquidations(),
             self._seed_recent_futures_deals(),
-            self._poll_spot_trades(seed=True),
         ]
+        if self.has_spot:
+            tasks.extend([
+                self._fetch_spot_ticker(),
+                self._fetch_spot_depth(),
+                self._poll_spot_trades(seed=True),
+            ])
         results = await asyncio.gather(*tasks, return_exceptions=True)
         for res in results:
             if isinstance(res, Exception):
-                logger.warning("Bootstrap partial warning: %s", res)
+                logger.debug("Bootstrap (%s) partial warning: %s", self.fut_symbol, res)
+        if self.fut_ticker.get("volume_24h_usd", 0.0) > 0:
+            self.analyzer.calibrate_whale_threshold(self.fut_ticker["volume_24h_usd"])
         self.sync_book_lists()
         self.state_version += 1
 
     async def _fetch_contract_detail(self) -> None:
         data = await self._get_json(
-            f"{FUTURES_REST}/api/v1/contract/detail", {"symbol": FUT_SYMBOL}
+            f"{FUTURES_REST}/api/v1/contract/detail", {"symbol": self.fut_symbol}
         )
         d = data.get("data") or {}
-        cs = float(d.get("contractSize") or 0.0001)
+        cs = float(d.get("contractSize") or 0.0)
         if cs > 0:
             self.contract_size = cs
+        ps = int(d.get("priceScale") or 0)
+        if ps > 0:
+            self.price_scale = ps
 
     async def _fetch_futures_ticker(self) -> None:
         data = await self._get_json(
-            f"{FUTURES_REST}/api/v1/contract/ticker", {"symbol": FUT_SYMBOL}
+            f"{FUTURES_REST}/api/v1/contract/ticker", {"symbol": self.fut_symbol}
         )
         d = data.get("data") or {}
         if not d:
@@ -383,12 +507,13 @@ class MexcFeedManager:
         hold_vol = float(d.get("holdVol") or 0.0)
         oi_btc = hold_vol * self.contract_size
         oi_usd = oi_btc * price
+        vol_usd = float(d.get("amount24") or 0.0)
         self.fut_ticker = {
             "price": price,
             "change_24h_pct": round(float(d.get("riseFallRate") or 0.0) * 100.0, 2),
             "high_24h": float(d.get("high24Price") or 0.0),
             "low_24h": float(d.get("lower24Price") or 0.0),
-            "volume_24h_usd": float(d.get("amount24") or 0.0),
+            "volume_24h_usd": vol_usd,
             "funding_rate": float(d.get("fundingRate") or 0.0),
             "oi_btc": round(oi_btc, 2),
             "oi_usd": round(oi_usd, 0),
@@ -396,13 +521,15 @@ class MexcFeedManager:
             "index_price": float(d.get("indexPrice") or price),
         }
         self.analyzer.record_oi(oi_usd)
+        if vol_usd > 0:
+            self.analyzer.calibrate_whale_threshold(vol_usd)
         self.last_fut_update = time.time()
         self._update_live_candle("futures", price)
         self.state_version += 1
 
     async def _fetch_futures_depth(self) -> None:
         data = await self._get_json(
-            f"{FUTURES_REST}/api/v1/contract/depth/{FUT_SYMBOL}", {"limit": 1000}
+            f"{FUTURES_REST}/api/v1/contract/depth/{self.fut_symbol}", {"limit": 1000}
         )
         d = data.get("data") or {}
         new_bids: dict[float, float] = {}
@@ -430,7 +557,7 @@ class MexcFeedManager:
     async def _seed_recent_futures_deals(self) -> None:
         try:
             data = await self._get_json(
-                f"{FUTURES_REST}/api/v1/contract/deals/{FUT_SYMBOL}", {"limit": 100}
+                f"{FUTURES_REST}/api/v1/contract/deals/{self.fut_symbol}", {"limit": 100}
             )
             deals = data.get("data") or []
             deals_sorted = sorted(deals, key=lambda x: int(x.get("t", 0)))
@@ -451,8 +578,10 @@ class MexcFeedManager:
             logger.debug("Optional futures deals seed skipped: %s", exc)
 
     async def _fetch_spot_ticker(self) -> None:
+        if not self.has_spot:
+            return
         d = await self._get_json(
-            f"{SPOT_REST}/api/v3/ticker/24hr", {"symbol": SPOT_SYMBOL}
+            f"{SPOT_REST}/api/v3/ticker/24hr", {"symbol": self.spot_symbol}
         )
         if not isinstance(d, dict) or not d.get("lastPrice"):
             return
@@ -471,8 +600,10 @@ class MexcFeedManager:
         self.state_version += 1
 
     async def _fetch_spot_depth(self) -> None:
+        if not self.has_spot:
+            return
         d = await self._get_json(
-            f"{SPOT_REST}/api/v3/depth", {"symbol": SPOT_SYMBOL, "limit": 2000}
+            f"{SPOT_REST}/api/v3/depth", {"symbol": self.spot_symbol, "limit": 2000}
         )
         new_bids: dict[float, float] = {}
         new_asks: dict[float, float] = {}
@@ -496,9 +627,11 @@ class MexcFeedManager:
         self.state_version += 1
 
     async def _poll_spot_trades(self, seed: bool = False) -> None:
+        if not self.has_spot:
+            return
         limit = 500 if seed else 120
         trades = await self._get_json(
-            f"{SPOT_REST}/api/v3/trades", {"symbol": SPOT_SYMBOL, "limit": limit}
+            f"{SPOT_REST}/api/v3/trades", {"symbol": self.spot_symbol, "limit": limit}
         )
         if not isinstance(trades, list) or not trades:
             return
@@ -557,6 +690,8 @@ class MexcFeedManager:
             timeframe = "1h"
         if market not in ("futures", "spot"):
             market = "futures"
+        if market == "spot" and not self.has_spot:
+            market = "futures"
 
         key = (market, timeframe)
         now = time.time()
@@ -570,7 +705,7 @@ class MexcFeedManager:
             if market == "futures":
                 interval = TF_TO_FUT_INTERVAL[timeframe]
                 data = await self._get_json(
-                    f"{FUTURES_REST}/api/v1/contract/kline/{FUT_SYMBOL}",
+                    f"{FUTURES_REST}/api/v1/contract/kline/{self.fut_symbol}",
                     {"interval": interval},
                 )
                 d = data.get("data") or {}
@@ -601,7 +736,7 @@ class MexcFeedManager:
                 interval = TF_TO_SPOT_INTERVAL[timeframe]
                 rows = await self._get_json(
                     f"{SPOT_REST}/api/v3/klines",
-                    {"symbol": SPOT_SYMBOL, "interval": interval, "limit": 1000},
+                    {"symbol": self.spot_symbol, "interval": interval, "limit": 1000},
                 )
                 candles = []
                 for r in rows or []:
@@ -641,7 +776,7 @@ class MexcFeedManager:
                 if end_sec <= start_sec:
                     return []
                 data = await self._get_json(
-                    f"{FUTURES_REST}/api/v1/contract/kline/{FUT_SYMBOL}",
+                    f"{FUTURES_REST}/api/v1/contract/kline/{self.fut_symbol}",
                     {"interval": interval, "start": start_sec, "end": end_sec},
                 )
                 d = data.get("data") or {}
@@ -671,7 +806,7 @@ class MexcFeedManager:
                 rows = await self._get_json(
                     f"{SPOT_REST}/api/v3/klines",
                     {
-                        "symbol": SPOT_SYMBOL,
+                        "symbol": self.spot_symbol,
                         "interval": interval,
                         "endTime": end_ms,
                         "limit": 1000,
@@ -717,9 +852,9 @@ class MexcFeedManager:
         raw_candles: list[dict[str, Any]] = []
         try:
             # Always prefer MEXC Futures klines (supports up to 2000 bars across Day1 & Week1!)
-            if market == "futures":
+            if market == "futures" or not self.has_spot:
                 data = await self._get_json(
-                    f"{FUTURES_REST}/api/v1/contract/kline/{FUT_SYMBOL}",
+                    f"{FUTURES_REST}/api/v1/contract/kline/{self.fut_symbol}",
                     {"interval": fut_int},
                 )
                 d = data.get("data") or {}
@@ -743,7 +878,7 @@ class MexcFeedManager:
             else:
                 rows = await self._get_json(
                     f"{SPOT_REST}/api/v3/klines",
-                    {"symbol": SPOT_SYMBOL, "interval": spot_int, "limit": min(raw_count, 1000)},
+                    {"symbol": self.spot_symbol, "interval": spot_int, "limit": min(raw_count, 1000)},
                 )
                 for r in rows or []:
                     raw_candles.append({
@@ -799,7 +934,7 @@ class MexcFeedManager:
 
         async def fetch_mexc_price_map() -> dict[int, float]:
             data = await self._get_json(
-                f"{FUTURES_REST}/api/v1/contract/kline/{FUT_SYMBOL}",
+                f"{FUTURES_REST}/api/v1/contract/kline/{self.fut_symbol}",
                 {"interval": mexc_int},
             )
             d = data.get("data") or {}
@@ -821,7 +956,7 @@ class MexcFeedManager:
         async def fetch_mexc_8h() -> dict[int, float]:
             data = await self._get_json(
                 f"{FUTURES_REST}/api/v1/contract/funding_rate/history",
-                {"symbol": FUT_SYMBOL, "page_num": 1, "page_size": 200},
+                {"symbol": self.fut_symbol, "page_num": 1, "page_size": 200},
             )
             rows = (data.get("data") or {}).get("resultList") or []
             out: dict[int, float] = {}
@@ -836,7 +971,7 @@ class MexcFeedManager:
         async def fetch_binance_pi() -> dict[int, float]:
             rows = await self._get_json(
                 "https://fapi.binance.com/fapi/v1/premiumIndexKlines",
-                {"symbol": "BTCUSDT", "interval": bin_int, "limit": 300},
+                {"symbol": self.ext_symbol, "interval": bin_int, "limit": 300},
             )
             out: dict[int, float] = {}
             for r in rows or []:
@@ -848,7 +983,7 @@ class MexcFeedManager:
         async def fetch_bybit_pi() -> dict[int, float]:
             data = await self._get_json(
                 "https://api.bybit.com/v5/market/premium-index-price-kline",
-                {"category": "linear", "symbol": "BTCUSDT", "interval": byb_int, "limit": 300},
+                {"category": "linear", "symbol": self.ext_symbol, "interval": byb_int, "limit": 300},
             )
             rows = (data.get("result") or {}).get("list") or []
             out: dict[int, float] = {}
@@ -866,7 +1001,7 @@ class MexcFeedManager:
                 return_exceptions=True,
             )
             price_map = price_res if isinstance(price_res, dict) else {}
-            fr_map = fr_mexc if (isinstance(fr_mexc, dict) and len(fr_mexc) >= 10) else (
+            fr_map = fr_mexc if (isinstance(fr_mexc, dict) and len(fr_mexc) >= 5) else (
                 fr_bin if isinstance(fr_bin, dict) else {}
             )
         else:
@@ -892,7 +1027,11 @@ class MexcFeedManager:
             elif len(valid_fr) == 1:
                 fr_map = valid_fr[0]
             else:
-                fr_map = {}
+                # Fallback for MEXC-only altcoins: use MEXC's real settled funding history directly!
+                try:
+                    fr_map = await fetch_mexc_8h()
+                except Exception:
+                    fr_map = {}
 
         points: list[dict[str, Any]] = []
         last_price = self.fut_ticker.get("price") or 0.0
@@ -905,7 +1044,7 @@ class MexcFeedManager:
             points.append({
                 "time": t,
                 "funding": fr_map[t],
-                "price": round(last_price, 1),
+                "price": _round_px(last_price),
             })
 
         # Keep live rightmost point synced with live MEXC funding & price
@@ -914,12 +1053,12 @@ class MexcFeedManager:
         if points and live_p > 0:
             cur_bucket = (int(now) // step) * step
             if points[-1]["time"] == cur_bucket:
-                points[-1]["price"] = round(live_p, 1)
+                points[-1]["price"] = _round_px(live_p)
             elif cur_bucket > points[-1]["time"]:
                 points.append({
                     "time": cur_bucket,
                     "funding": live_fr_pct,
-                    "price": round(live_p, 1),
+                    "price": _round_px(live_p),
                 })
 
         result = {
@@ -967,7 +1106,7 @@ class MexcFeedManager:
         async def fetch_binance() -> dict[int, float]:
             rows = await self._get_json(
                 "https://fapi.binance.com/futures/data/openInterestHist",
-                {"symbol": "BTCUSDT", "period": bin_tf, "limit": 200},
+                {"symbol": self.ext_symbol, "period": bin_tf, "limit": 200},
             )
             out: dict[int, float] = {}
             for r in rows or []:
@@ -982,7 +1121,7 @@ class MexcFeedManager:
                 "https://api.bybit.com/v5/market/open-interest",
                 {
                     "category": "linear",
-                    "symbol": "BTCUSDT",
+                    "symbol": self.ext_symbol,
                     "intervalTime": bybit_tf,
                     "limit": 200,
                 },
@@ -999,7 +1138,7 @@ class MexcFeedManager:
         async def fetch_okx() -> dict[int, float]:
             data = await self._get_json(
                 "https://www.okx.com/api/v5/rubik/stat/contracts/open-interest-history",
-                {"instId": "BTC-USDT-SWAP", "period": okx_tf, "limit": 100},
+                {"instId": self.okx_swap, "period": okx_tf, "limit": 100},
             )
             rows = data.get("data") or []
             out: dict[int, float] = {}
@@ -1084,11 +1223,11 @@ class MexcFeedManager:
                 ) as ws:
                     self.fut_ws_connected = True
                     backoff = 1.0
-                    logger.info("Connected to MEXC Futures WebSocket (deal + depth + ticker)")
+                    logger.info("Connected to MEXC Futures WebSocket (%s)", self.fut_symbol)
 
-                    await ws.send_json({"method": "sub.deal", "param": {"symbol": FUT_SYMBOL}})
-                    await ws.send_json({"method": "sub.depth", "param": {"symbol": FUT_SYMBOL}})
-                    await ws.send_json({"method": "sub.ticker", "param": {"symbol": FUT_SYMBOL}})
+                    await ws.send_json({"method": "sub.deal", "param": {"symbol": self.fut_symbol}})
+                    await ws.send_json({"method": "sub.depth", "param": {"symbol": self.fut_symbol}})
+                    await ws.send_json({"method": "sub.ticker", "param": {"symbol": self.fut_symbol}})
 
                     ping_task = asyncio.create_task(self._fut_ws_pinger(ws))
                     try:
@@ -1225,13 +1364,13 @@ class MexcFeedManager:
                 ) as ws:
                     self.spot_ws_connected = True
                     backoff = 1.0
-                    logger.info("Connected to MEXC Spot WebSocket (100ms Protobuf deals + depth)")
+                    logger.info("Connected to MEXC Spot WebSocket (%s)", self.spot_symbol)
 
                     await ws.send_json({
                         "method": "SUBSCRIPTION",
                         "params": [
-                            f"spot@public.aggre.deals.v3.api.pb@100ms@{SPOT_SYMBOL}",
-                            f"spot@public.limit.depth.v3.api.pb@{SPOT_SYMBOL}@20",
+                            f"spot@public.aggre.deals.v3.api.pb@100ms@{self.spot_symbol}",
+                            f"spot@public.limit.depth.v3.api.pb@{self.spot_symbol}@20",
                         ],
                     })
 
@@ -1379,11 +1518,13 @@ class MexcFeedManager:
             await asyncio.sleep(6.0)
             tick += 1
             try:
-                tasks = [self._fetch_futures_ticker(), self._fetch_spot_ticker()]
+                tasks = [self._fetch_futures_ticker()]
+                if self.has_spot:
+                    tasks.append(self._fetch_spot_ticker())
                 # Full 100-level book reconciliation every 18 seconds (or every 6s if WS dropped)
                 if tick % 3 == 0 or not self.fut_ws_connected:
                     tasks.append(self._fetch_futures_depth())
-                if tick % 2 == 0 or not self.spot_ws_connected:
+                if self.has_spot and (tick % 2 == 0 or not self.spot_ws_connected):
                     tasks.append(self._fetch_spot_depth())
                 await asyncio.gather(*tasks, return_exceptions=True)
             except asyncio.CancelledError:
@@ -1409,7 +1550,7 @@ class MexcFeedManager:
         self._liq_seen_set.add(key)
         self.liquidations.append({
             "ts": ts,
-            "price": round(price, 1),
+            "price": _round_px(price),
             "usd": round(usd, 0),
             "side": side,
             "exchange": exchange,
@@ -1417,14 +1558,27 @@ class MexcFeedManager:
         self.state_version += 1
 
     async def _seed_okx_liquidations(self) -> None:
-        """Seed recent historical BTC liquidations from OKX public REST (no key required)."""
+        """Seed recent historical liquidations from OKX public REST (no key required)."""
         try:
+            # Fetch exact contract value (ctVal) from OKX instruments so USD value is accurate for ANY coin!
+            ct_val = 0.01 if self.base == "BTC" else (0.1 if self.base == "ETH" else 1.0)
+            try:
+                inst = await self._get_json(
+                    "https://www.okx.com/api/v5/public/instruments",
+                    {"instType": "SWAP", "instId": self.okx_swap},
+                )
+                id_rows = inst.get("data") or []
+                if id_rows and float(id_rows[0].get("ctVal") or 0) > 0:
+                    ct_val = float(id_rows[0]["ctVal"])
+            except Exception:
+                pass
+
             after_ts = ""
             collected: list[tuple[float, float, float, str]] = []
             for _ in range(3):
                 params: dict[str, Any] = {
                     "instType": "SWAP",
-                    "uly": "BTC-USDT",
+                    "uly": self.okx_uly,
                     "state": "filled",
                     "limit": 100,
                 }
@@ -1450,10 +1604,8 @@ class MexcFeedManager:
                     if pos_side in ("long", "short"):
                         liq_side = pos_side
                     else:
-                        # Forced SELL closes a LONG; forced BUY closes a SHORT
                         liq_side = "long" if ord_side == "sell" else "short"
-                    # OKX BTC-USDT-SWAP: 1 contract = 0.01 BTC
-                    usd = sz * 0.01 * px
+                    usd = sz * ct_val * px
                     if px > 0 and usd >= 500.0 and ts_ms > 0:
                         collected.append((ts_ms / 1000.0, px, usd, liq_side))
                 after_ts = str(details[-1].get("ts") or "")
@@ -1464,15 +1616,17 @@ class MexcFeedManager:
             for ts, px, usd, liq_side in collected:
                 self._add_liquidation(ts, px, usd, liq_side, "OKX")
         except Exception as exc:
-            logger.debug("OKX liquidations seed skipped: %s", exc)
+            logger.debug("OKX liquidations seed (%s) skipped: %s", self.base, exc)
 
     async def _binance_liq_ws_loop(self) -> None:
         backoff = 2.0
+        stream_sym = self.ext_symbol.lower()
+        px_div = 1000.0 if self.ext_symbol.startswith("1000") else 1.0
         while self._running:
             try:
                 assert self.session is not None
                 async with self.session.ws_connect(
-                    "wss://fstream.binance.com/ws/btcusdt@forceOrder",
+                    f"wss://fstream.binance.com/ws/{stream_sym}@forceOrder",
                     heartbeat=20.0,
                     receive_timeout=60.0,
                 ) as ws:
@@ -1482,13 +1636,12 @@ class MexcFeedManager:
                             try:
                                 d = _loads(msg.data)
                                 o = d.get("o") or {}
-                                px = float(o.get("ap") or o.get("p") or 0.0)
+                                px_raw = float(o.get("ap") or o.get("p") or 0.0)
                                 qty = float(o.get("z") or o.get("q") or 0.0)
                                 ord_side = str(o.get("S") or "").upper()
-                                # Forced SELL closes a LONG; forced BUY closes a SHORT
                                 liq_side = "long" if ord_side == "SELL" else "short"
                                 ts = int(o.get("T") or d.get("E") or time.time() * 1000) / 1000.0
-                                self._add_liquidation(ts, px, px * qty, liq_side, "Binance")
+                                self._add_liquidation(ts, px_raw / px_div, px_raw * qty, liq_side, "Binance")
                             except Exception:
                                 pass
                         elif msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
@@ -1501,6 +1654,7 @@ class MexcFeedManager:
 
     async def _bybit_liq_ws_loop(self) -> None:
         backoff = 2.0
+        px_div = 1000.0 if self.ext_symbol.startswith("1000") else 1.0
         while self._running:
             try:
                 assert self.session is not None
@@ -1510,7 +1664,7 @@ class MexcFeedManager:
                     receive_timeout=60.0,
                 ) as ws:
                     backoff = 2.0
-                    await ws.send_json({"op": "subscribe", "args": ["allLiquidation.BTCUSDT"]})
+                    await ws.send_json({"op": "subscribe", "args": [f"allLiquidation.{self.ext_symbol}"]})
                     async for msg in ws:
                         if msg.type == aiohttp.WSMsgType.TEXT:
                             try:
@@ -1521,13 +1675,12 @@ class MexcFeedManager:
                                 if isinstance(items, dict):
                                     items = [items]
                                 for it in items:
-                                    px = float(it.get("p") or 0.0)
+                                    px_raw = float(it.get("p") or 0.0)
                                     qty = float(it.get("v") or 0.0)
-                                    # Bybit allLiquidation: S="Buy" means short liquidated, S="Sell" means long liquidated
                                     s = str(it.get("S") or "").lower()
                                     liq_side = "long" if s == "sell" else "short"
                                     ts = int(it.get("T") or time.time() * 1000) / 1000.0
-                                    self._add_liquidation(ts, px, px * qty, liq_side, "Bybit")
+                                    self._add_liquidation(ts, px_raw / px_div, px_raw * qty, liq_side, "Bybit")
                             except Exception:
                                 pass
                         elif msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):

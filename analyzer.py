@@ -46,6 +46,58 @@ def _clamp(val: float, lo: float, hi: float) -> float:
     return max(lo, min(hi, val))
 
 
+def _price_decimals(price: float) -> int:
+    ap = abs(float(price or 0.0))
+    if ap >= 1000.0:
+        return 1
+    if ap >= 100.0:
+        return 2
+    if ap >= 1.0:
+        return 4
+    if ap >= 0.01:
+        return 5
+    if ap >= 0.0001:
+        return 7
+    return 9
+
+
+def _round_px(val: float, ref: float | None = None) -> float:
+    dec = _price_decimals(ref if (ref is not None and ref > 0) else val)
+    return round(float(val), dec)
+
+
+def _format_px(val: float) -> str:
+    ap = abs(float(val or 0.0))
+    if ap >= 1000.0:
+        return f"${val:,.1f}"
+    if ap >= 100.0:
+        return f"${val:,.2f}"
+    if ap >= 1.0:
+        return f"${val:,.4f}"
+    if ap >= 0.01:
+        return f"${val:.5f}"
+    if ap >= 0.0001:
+        return f"${val:.7f}"
+    return f"${val:.9f}"
+
+
+def _nice_step(raw: float) -> float:
+    if raw <= 0:
+        return 1e-6
+    exp = math.floor(math.log10(raw))
+    base = 10.0 ** exp
+    frac = raw / base
+    if frac < 1.5:
+        mult = 1.0
+    elif frac < 3.0:
+        mult = 2.5
+    elif frac < 7.0:
+        mult = 5.0
+    else:
+        mult = 10.0
+    return mult * base
+
+
 def _format_usd(val: float) -> str:
     abs_v = abs(val)
     sign = "-" if val < 0 else ""
@@ -57,7 +109,9 @@ def _format_usd(val: float) -> str:
 
 
 class MarketAnalyzer:
-    def __init__(self) -> None:
+    def __init__(self, symbol: str = "BTC_USDT") -> None:
+        self.symbol: str = symbol
+        self.base: str = symbol.split("_")[0] if "_" in symbol else symbol.replace("USDT", "")
         # Rolling raw trade buffers (keep up to 20 minutes of trades)
         self.futures_trades: deque[TradeEvent] = deque(maxlen=25000)
         self.spot_trades: deque[TradeEvent] = deque(maxlen=25000)
@@ -72,7 +126,7 @@ class MarketAnalyzer:
         self.cvd_history: deque[dict[str, Any]] = deque(maxlen=180)
         self._last_cvd_sample: float = 0.0
 
-        # Open interest history for delta tracking
+        # Open interest history for delta tracking (ts, oi_usd, oi_coin)
         self.oi_history: deque[tuple[float, float]] = deque(maxlen=360)
 
         # Per-zone live order flow accumulator keyed by zone bucket id
@@ -81,9 +135,24 @@ class MarketAnalyzer:
         # Active cached zones (updated on candle analysis so live trades can tag zones immediately)
         self.active_zones: list[dict[str, Any]] = []
 
-        # Whale thresholds in USD
-        self.fut_whale_usd: float = 40_000.0
-        self.spot_whale_usd: float = 20_000.0
+        # Whale thresholds in USD (adaptive for altcoins vs BTC)
+        self.fut_whale_usd: float = 40_000.0 if self.base == "BTC" else 15_000.0
+        self.spot_whale_usd: float = 20_000.0 if self.base == "BTC" else 7_500.0
+        self._user_whale_override: bool = False
+
+    def calibrate_whale_threshold(self, volume_24h_usd: float) -> None:
+        """Auto-calibrate default whale threshold to the coin's liquidity unless user overrode it."""
+        if self._user_whale_override or volume_24h_usd <= 0:
+            return
+        if volume_24h_usd >= 2_000_000_000:
+            self.fut_whale_usd = 40_000.0
+        elif volume_24h_usd >= 400_000_000:
+            self.fut_whale_usd = 20_000.0
+        elif volume_24h_usd >= 80_000_000:
+            self.fut_whale_usd = 10_000.0
+        else:
+            self.fut_whale_usd = 5_000.0
+        self.spot_whale_usd = max(2_500.0, self.fut_whale_usd * 0.5)
 
     def prune_old_trades(self, max_age_sec: float = 1200.0) -> None:
         """Keep rolling buffers lean for 24/7 cloud uptime."""
@@ -249,8 +318,9 @@ class MarketAnalyzer:
 
         event = {
             "id": f"{int(trade.ts * 1000)}-{trade.market[0]}-{trade.side[0]}-{int(trade.usd)}",
+            "symbol": self.symbol,
             "ts": int(trade.ts),
-            "price": round(trade.price, 2),
+            "price": _round_px(trade.price),
             "qty_btc": round(trade.qty_btc, 4),
             "usd": round(trade.usd, 0),
             "usd_fmt": _format_usd(trade.usd),
@@ -268,7 +338,7 @@ class MarketAnalyzer:
         if is_whale or hit_zone is not None:
             self.chart_markers.append({
                 "time": int(trade.ts),
-                "price": round(trade.price, 2),
+                "price": _round_px(trade.price),
                 "side": trade.side,
                 "market": trade.market,
                 "usd": round(trade.usd, 0),
@@ -398,7 +468,7 @@ class MarketAnalyzer:
                 sh_idx, sh_price = active_sh
                 msbs.append({
                     "type": "bullish",
-                    "price": round(sh_price, 2),
+                    "price": _round_px(sh_price, current_price),
                     "start_time": int(times[sh_idx]),
                     "end_time": int(times[i]),
                     "label": "MSB",
@@ -438,7 +508,7 @@ class MarketAnalyzer:
                 sl_idx, sl_price = active_sl
                 msbs.append({
                     "type": "bearish",
-                    "price": round(sl_price, 2),
+                    "price": _round_px(sl_price, current_price),
                     "start_time": int(times[sl_idx]),
                     "end_time": int(times[i]),
                     "label": "MSB",
@@ -525,9 +595,13 @@ class MarketAnalyzer:
                 merged.append(z_copy)
 
         # Evaluate mitigation, order book confluence, live zone order flow, and final strength %
-        # Adaptive max distance so S/R zones ALWAYS show on 1m, 5m, 15m, 1h, 4h, 1d, and 1w!
-        max_allowed_dist_pct = max(8.5, (price_span / max(current_price, 1.0)) * 95.0)
-        bucket_step = max(10.0, round(atr * 0.25))
+        # Adaptive max distance so S/R zones ALWAYS show on 1m..1w for ANY coin price!
+        max_allowed_dist_pct = max(8.5, (price_span / max(current_price, 1e-9)) * 95.0)
+        bucket_step = max(current_price * 0.0005, atr * 0.25, 1e-10)
+        total_book_ref = sum(cl["total_usd"] for cl in liquidity_clusters)
+        ob_bonus_scale = max(50_000.0, min(2_000_000.0, total_book_ref * 0.12)) if total_book_ref > 0 else 2_000_000.0
+        min_zone_flow = max(2_500.0, self.fut_whale_usd * 0.35)
+        min_zone_ob_lbl = max(25_000.0, min(500_000.0, total_book_ref * 0.03)) if total_book_ref > 0 else 500_000.0
 
         scored_zones: list[dict[str, Any]] = []
         for z in merged:
@@ -567,7 +641,7 @@ class MarketAnalyzer:
             for cl in liquidity_clusters:
                 if z_low - atr * 0.25 <= cl["price"] <= z_high + atr * 0.25:
                     ob_usd += cl["total_usd"]
-            ob_bonus = _clamp(ob_usd / 2_000_000.0, 0.0, 1.0) * 0.18
+            ob_bonus = _clamp(ob_usd / ob_bonus_scale, 0.0, 1.0) * 0.18
 
             # Impulse & confluence score
             imp_s = _clamp(z["impulse"] / 2.8, 0.25, 1.0)
@@ -585,8 +659,8 @@ class MarketAnalyzer:
             )
             strength_pct = int(round(_clamp(raw_strength * 100.0, 28.0, 95.0)))
 
-            # Stable zone id scaled to timeframe ATR so 1m/5m zones don't collide
-            bucket_key = f"{z_type[0]}-{int(round(mid / bucket_step) * bucket_step)}"
+            # Stable zone id scaled to timeframe ATR so 1m/5m zones & low-priced coins don't collide
+            bucket_key = f"{z_type[0]}-{int(round(mid / bucket_step))}"
             act = self.zone_flow.get(bucket_key)
             buy_usd = act.buy_usd if act else 0.0
             sell_usd = act.sell_usd if act else 0.0
@@ -598,7 +672,7 @@ class MarketAnalyzer:
             flow_label = "Ожидание подхода цены"
             flow_bias = "neutral"
 
-            if total_flow >= 15_000:
+            if total_flow >= min_zone_flow:
                 buy_share = (buy_usd / total_flow) * 100.0
                 if buy_share >= 60:
                     flow_bias = "bullish"
@@ -611,16 +685,16 @@ class MarketAnalyzer:
                     flow_label = f"Борьба в зоне (Δ {_format_usd(delta_usd)})"
             elif in_zone_now:
                 flow_label = "Цена в зоне — отслеживаем поток..."
-            elif ob_usd >= 500_000:
+            elif ob_usd >= min_zone_ob_lbl:
                 flow_label = f"Ликвидность в стакане: {_format_usd(ob_usd)}"
 
             scored_zones.append({
                 "id": bucket_key,
                 "type": z_type,
                 "type_ru": "Поддержка" if z_type == "support" else "Сопротивление",
-                "low": round(z_low, 2),
-                "high": round(z_high, 2),
-                "mid": round(mid, 2),
+                "low": _round_px(z_low, current_price),
+                "high": _round_px(z_high, current_price),
+                "mid": _round_px(mid, current_price),
                 "start_time": z["start_time"],
                 "strength": strength_pct,
                 "source": z["source"],
@@ -664,8 +738,8 @@ class MarketAnalyzer:
             "msbs": msbs[-12:],  # Keep latest 12 MSB breaks clean on chart
             "structure": last_msb_dir,
             "structure_ru": structure_ru,
-            "atr": round(atr, 2),
-            "poc": round(poc_price, 2),
+            "atr": _round_px(atr, current_price),
+            "poc": _round_px(poc_price, current_price),
         }
 
     # ------------------------------------------------------------------
@@ -693,16 +767,9 @@ class MarketAnalyzer:
                 "step": 25.0,
             }
 
-        # Adaptive bucket step (~0.06% of BTC price, rounded to clean $10/$25/$50)
-        raw_step = current_price * 0.0006
-        if raw_step < 15:
-            step = 10.0
-        elif raw_step < 35:
-            step = 25.0
-        elif raw_step < 75:
-            step = 50.0
-        else:
-            step = 100.0
+        # Adaptive bucket step (~0.06% of price, nice 1/2.5/5*10^k step for ANY coin from PEPE to BTC!)
+        step = _nice_step(current_price * 0.0006)
+        px_dec = _price_decimals(current_price)
 
         bid_buckets: dict[float, dict[str, float]] = {}
         ask_buckets: dict[float, dict[str, float]] = {}
@@ -720,7 +787,7 @@ class MarketAnalyzer:
                 diff = abs(price - current_price)
                 if diff > max_range:
                     continue
-                bucket = round(math.floor(price / step) * step, 2)
+                bucket = round(math.floor(price / step) * step, px_dec + 1)
                 entry = target.setdefault(bucket, {"fut": 0.0, "spot": 0.0})
                 entry[key] += usd
                 if diff <= near_range:
@@ -742,17 +809,19 @@ class MarketAnalyzer:
         ]
         avg_val = float(np.mean(all_vals)) if all_vals else 1.0
         max_val = float(np.max(all_vals)) if all_vals else 1.0
+        min_cluster_usd = max(500.0, min(10_000.0, denom * 0.0008)) if denom > 0 else 1_000.0
+        wall_floor_usd = max(5_000.0, min(180_000.0, denom * 0.015)) if denom > 0 else 25_000.0
 
         all_clusters: list[dict[str, Any]] = []
         for side, buckets in (("bid", bid_buckets), ("ask", ask_buckets)):
             for price, vals in buckets.items():
                 total_usd = vals["fut"] + vals["spot"]
-                if total_usd < 10_000.0:
+                if total_usd < min_cluster_usd:
                     continue
                 dist_pct = ((price - current_price) / current_price) * 100.0
-                is_wall = total_usd >= max(avg_val * 1.85, 180_000.0)
+                is_wall = total_usd >= max(avg_val * 1.85, wall_floor_usd)
                 all_clusters.append({
-                    "price": round(price, 2),
+                    "price": round(price, px_dec + 1),
                     "side": side,
                     "fut_usd": round(vals["fut"], 0),
                     "spot_usd": round(vals["spot"], 0),
@@ -892,38 +961,41 @@ class MarketAnalyzer:
                 # Promote top resting orders of every S/R zone into zone_walls
                 zone_walls_map[(cl["side"], cl["price"])] = cl
 
-            # Determine bounce explanation in clear Russian
+            # Determine bounce explanation in clear Russian (adaptive USD thresholds per coin!)
             total_ob = bid_sum + ask_sum
             top0 = top_orders[0] if top_orders else None
             dominant_wall = "none"
             bounce_tag = ""
             bounce_reason = "Крупных лимитных плит в стакане пока не видно — ждите реакции в ленте сделок."
+            book_ref = float(liquidity.get("bid_total_usd", 0.0) + liquidity.get("ask_total_usd", 0.0))
+            strong_ob_th = max(8_000.0, min(120_000.0, book_ref * 0.015)) if book_ref > 0 else 120_000.0
+            minor_ob_th = max(2_500.0, min(50_000.0, book_ref * 0.005)) if book_ref > 0 else 50_000.0
 
-            if z_type == "support" and bid_sum >= 120_000:
+            if z_type == "support" and bid_sum >= strong_ob_th:
                 dominant_wall = "bid"
                 bounce_tag = f"Заявки BUY {_format_usd(bid_sum)} • отскок ↑"
                 if top0:
                     bounce_reason = (
                         f"В зоне стоят крупные заявки на покупку {_format_usd(bid_sum)} "
-                        f"(главная плита {top0['total_fmt']} на ${top0['price']:,.0f}) — "
+                        f"(главная плита {top0['total_fmt']} на {_format_px(top0['price'])}) — "
                         f"при подходе цены возможен отскок вверх."
                     )
-            elif z_type == "resistance" and ask_sum >= 120_000:
+            elif z_type == "resistance" and ask_sum >= strong_ob_th:
                 dominant_wall = "ask"
                 bounce_tag = f"Заявки SELL {_format_usd(ask_sum)} • отбой ↓"
                 if top0:
                     bounce_reason = (
                         f"В зоне стоят крупные заявки на продажу {_format_usd(ask_sum)} "
-                        f"(главная плита {top0['total_fmt']} на ${top0['price']:,.0f}) — "
+                        f"(главная плита {top0['total_fmt']} на {_format_px(top0['price'])}) — "
                         f"при подходе цены возможен отбой вниз."
                     )
-            elif total_ob >= 50_000 and top0:
+            elif total_ob >= minor_ob_th and top0:
                 dominant_wall = top0["side"]
                 side_txt = "покупку" if top0["side"] == "bid" else "продажу"
                 bounce_tag = f"Стакан: {_format_usd(total_ob)}"
                 bounce_reason = (
                     f"В зоне замечены заявки на {side_txt} ({_format_usd(total_ob)}, "
-                    f"пик {top0['total_fmt']} на ${top0['price']:,.0f})."
+                    f"пик {top0['total_fmt']} на {_format_px(top0['price'])})."
                 )
 
             z["ob_liquidity_usd"] = round(total_ob, 0)
@@ -1032,7 +1104,7 @@ class MarketAnalyzer:
                 continue
             points.append({
                 "time": t,
-                "price": round(p, 1),
+                "price": _round_px(p, live_price or p),
                 "oi": round(float(item["oi"]), 1),
             })
 
@@ -1040,11 +1112,11 @@ class MarketAnalyzer:
         if points and live_price > 0:
             last_candle_t = int(candles[-1]["time"])
             if points[-1]["time"] == last_candle_t:
-                points[-1]["price"] = round(live_price, 1)
+                points[-1]["price"] = _round_px(live_price)
             elif last_candle_t > points[-1]["time"]:
                 points.append({
                     "time": last_candle_t,
-                    "price": round(live_price, 1),
+                    "price": _round_px(live_price),
                     "oi": points[-1]["oi"],
                 })
 
@@ -1157,14 +1229,14 @@ class MarketAnalyzer:
                         "time": t,
                         "short_usd": round(item["short"], 0),
                         "long_usd": round(-item["long"], 0),  # negative downward red bar
-                        "price": round(last_p, 1),
+                        "price": _round_px(last_p, current_price or last_p),
                     })
                 else:
                     bars.append({
                         "time": t,
                         "short_usd": 0.0,
                         "long_usd": 0.0,
-                        "price": round(last_p, 1),
+                        "price": _round_px(last_p, current_price or last_p),
                     })
                 t += bucket_sec
 
@@ -1202,7 +1274,7 @@ class MarketAnalyzer:
             p_max = float(np.max(highs_arr))
             span_raw = max(p_max - p_min, current_price * 0.03)
             pad_frac = 0.14 if hm_range in ("24h", "7d") else 0.10
-            min_price = max(1000.0, min(p_min - span_raw * pad_frac, current_price * 0.965))
+            min_price = max(current_price * 0.01, min(p_min - span_raw * pad_frac, current_price * 0.965))
             max_price = max(p_max + span_raw * pad_frac, current_price * 1.035)
             price_span = max(max_price - min_price, current_price * 0.04)
             row_step = price_span / rows
@@ -1227,7 +1299,7 @@ class MarketAnalyzer:
                 pool_mult = 0.55 if hm_range == "1y" else 0.85
 
             vol_sum = float(np.sum(vols_arr)) or 1.0
-            pool_scale = max(oi_usd * pool_mult, 120_000_000.0)
+            pool_scale = max(oi_usd * pool_mult, 1_000_000.0)
 
             active_pool = np.zeros(rows, dtype=np.float64)
             grid_usd = np.zeros((rows, cols), dtype=np.float64)
@@ -1296,7 +1368,7 @@ class MarketAnalyzer:
                 if best_b_usd > 0:
                     bp = min_price + (best_b_r + 0.5) * row_step
                     top_long_magnet = {
-                        "price": round(bp, 1),
+                        "price": _round_px(bp, current_price),
                         "usd": round(best_b_usd, 0),
                         "usd_fmt": _format_usd(best_b_usd),
                         "dist_pct": round((bp - current_price) / current_price * 100.0, 2),
@@ -1309,7 +1381,7 @@ class MarketAnalyzer:
                 if best_a_usd > 0:
                     ap = min_price + (cur_r + 1 + best_a_off + 0.5) * row_step
                     top_short_magnet = {
-                        "price": round(ap, 1),
+                        "price": _round_px(ap, current_price),
                         "usd": round(best_a_usd, 0),
                         "usd_fmt": _format_usd(best_a_usd),
                         "dist_pct": round((ap - current_price) / current_price * 100.0, 2),
@@ -1319,18 +1391,18 @@ class MarketAnalyzer:
                 "hm_range": hm_range,
                 "rows": rows,
                 "cols": cols,
-                "min_price": round(min_price, 1),
-                "max_price": round(max_price, 1),
+                "min_price": _round_px(min_price, current_price),
+                "max_price": _round_px(max_price, current_price),
                 "max_usd": round(max_usd, 0),
                 "max_usd_fmt": _format_usd(max_usd),
                 "grid": norm.flatten().tolist(),
                 "candles": [
                     [
                         int(recent[i]["time"]),
-                        round(float(opens_arr[i]), 1),
-                        round(float(highs_arr[i]), 1),
-                        round(float(lows_arr[i]), 1),
-                        round(float(closes_arr[i]), 1),
+                        _round_px(float(opens_arr[i]), current_price),
+                        _round_px(float(highs_arr[i]), current_price),
+                        _round_px(float(lows_arr[i]), current_price),
+                        _round_px(float(closes_arr[i]), current_price),
                     ]
                     for i in range(cols)
                 ],
@@ -1344,7 +1416,7 @@ class MarketAnalyzer:
             "total_short_fmt": _format_usd(total_short),
             "count": len(liquidations),
             "heatmap": heatmap,
-            "current_price": round(current_price, 1),
+            "current_price": _round_px(current_price),
             "top_long_magnet": top_long_magnet,
             "top_short_magnet": top_short_magnet,
         }

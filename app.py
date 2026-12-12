@@ -1,12 +1,14 @@
 """
-MEXC BTC Liquidity & Order-Flow Radar — Ultra-Fast Web Server & Delta Hub.
+RinTradeView — Ultra-Fast Multi-Symbol MEXC Web Server & Delta Hub.
 
 Performance & reliability features:
 - Auto-enables uvloop on Linux cloud containers (2-3x faster async I/O)
 - Uses orjson for 10x faster JSON serialization
-- Caches heavy candle structure (MSB + Volume Profile) per (market, tf)
-- Broadcasts lightweight ~2 KB delta 'tick' frames every 250ms (only when data changed)
-- Pushes urgent whale & key-zone reaction events instantly (<10ms)
+- Live MEXC Futures + Spot Catalog (600+ USDT pairs with live prices, 24h %, volume, funding)
+- On-demand pooled SymbolEngine per active coin with shared HTTP/WS pool & automatic idle eviction
+- Caches heavy candle structure (MSB + Volume Profile) per (symbol, market, tf)
+- Broadcasts lightweight ~2 KB delta 'tick' frames every 250ms per active coin
+- Server-side 24/7 Web Push alerts across ALL coins (Price, RSI, CCI, OI, Funding, ★ RinSignal Pro)
 """
 
 from __future__ import annotations
@@ -47,10 +49,18 @@ except ImportError:
         return json.loads(text)
 
 
+import aiohttp
 from aiohttp import WSMsgType, web
 
-from analyzer import MarketAnalyzer
-from mexc_client import FUNDING_TF_CONFIG, HM_RANGE_CONFIG, MexcFeedManager, TF_SECONDS
+from analyzer import MarketAnalyzer, _round_px
+from mexc_client import (
+    FUNDING_TF_CONFIG,
+    HM_RANGE_CONFIG,
+    MexcFeedManager,
+    TF_SECONDS,
+    fetch_mexc_catalog,
+    normalize_symbol,
+)
 from push_alerts import AlertManager
 
 logging.basicConfig(
@@ -62,31 +72,81 @@ logger = logging.getLogger("app")
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 
+DEFAULT_SYMBOL = "BTC_USDT"
+MAX_WARM_ENGINES = 8
+ENGINE_IDLE_TTL_SEC = 240.0
+
+
+class SymbolEngine:
+    """Self-contained live analyzer + dual-WS MEXC feed + caches for a single coin."""
+
+    def __init__(
+        self,
+        symbol: str,
+        session: aiohttp.ClientSession,
+        on_event: Any,
+        meta: dict[str, Any] | None = None,
+    ) -> None:
+        self.symbol: str = normalize_symbol(symbol)
+        self.base: str = self.symbol[:-5] if self.symbol.endswith("_USDT") else self.symbol.split("_")[0]
+        self.analyzer = MarketAnalyzer(symbol=self.symbol)
+        meta = meta or {}
+        self.feed = MexcFeedManager(
+            self.analyzer,
+            on_event=lambda ev: on_event(self.symbol, ev),
+            symbol=self.symbol,
+            shared_session=session,
+            contract_size=meta.get("contract_size") or None,
+            price_scale=meta.get("price_scale") or None,
+            has_spot=bool(meta.get("has_spot", True)),
+        )
+        self.structure_cache: dict[tuple[str, str], dict[str, Any]] = {}
+        self.liq_cache: dict[tuple[str, str, str], dict[str, Any]] = {}
+        self.rinsig_alert_cache: dict[str, tuple[float, int, dict[str, Any]]] = {}
+        self.last_sent_version: int = -1
+        self.last_used_ts: float = time.time()
+        self.started: bool = False
+
+    async def start(self, initial_tf: str = "1h") -> None:
+        if not self.started:
+            await self.feed.start(initial_tf=initial_tf)
+            self.started = True
+        self.last_used_ts = time.time()
+
+    async def stop(self) -> None:
+        self.started = False
+        await self.feed.stop()
+
 
 class RadarServer:
     def __init__(self) -> None:
-        self.analyzer = MarketAnalyzer()
-        self.feed = MexcFeedManager(self.analyzer, on_event=self._on_notable_event)
         self.alerts = AlertManager(BASE_DIR / "data")
-        # ws -> {"tf": "1h", "market": "futures", "hm_range": "7d", "client_id": ""}
+        self._http_session: aiohttp.ClientSession | None = None
+
+        # Live MEXC USDT Futures catalog (600+ pairs)
+        self.catalog: list[dict[str, Any]] = []
+        self.catalog_map: dict[str, dict[str, Any]] = {}
+        self._catalog_updated_at: float = 0.0
+
+        # Pooled active symbol engines (BTC_USDT always hot + any active/alerted coins)
+        self.engines: dict[str, SymbolEngine] = {}
+        self._engine_locks: dict[str, asyncio.Lock] = {}
+
+        # ws -> {"symbol": "BTC_USDT", "tf": "1h", "market": "futures", "hm_range": "7d", "client_id": ""}
         self.clients: dict[web.WebSocketResponse, dict[str, str]] = {}
         self._broadcast_task: asyncio.Task | None = None
         self._prune_task: asyncio.Task | None = None
         self._alert_task: asyncio.Task | None = None
+        self._catalog_task: asyncio.Task | None = None
         self._started_at: float = time.time()
 
-        # Structure & heatmap caches: (market, tf) -> {"ts": float, "kver": int, "data": dict}
-        self._structure_cache: dict[tuple[str, str], dict[str, Any]] = {}
-        self._liq_cache: dict[tuple[str, str], dict[str, Any]] = {}
-        self._last_sent_version: int = -1
-
-    def _on_notable_event(self, event: dict[str, Any]) -> None:
-        """Push urgent whale / zone reaction events immediately (<10ms) to all connected tabs."""
+    def _on_notable_event(self, symbol: str, event: dict[str, Any]) -> None:
+        """Push urgent whale / zone reaction events immediately (<10ms) to clients watching this coin."""
         if not self.clients:
             return
-        payload = fast_dumps({"type": "event", "data": event})
-        for ws in list(self.clients.keys()):
-            if not ws.closed:
+        payload = fast_dumps({"type": "event", "symbol": symbol, "data": event})
+        for ws, cfg in list(self.clients.items()):
+            if not ws.closed and cfg.get("symbol") == symbol:
                 asyncio.create_task(self._safe_send(ws, payload))
 
     async def _safe_send(self, ws: web.WebSocketResponse, text: str) -> None:
@@ -95,61 +155,133 @@ class RadarServer:
         except Exception:
             self.clients.pop(ws, None)
 
-    def _get_status(self) -> dict[str, Any]:
+    def _resolve_symbol(self, raw: str | None) -> str:
+        sym = normalize_symbol(raw)
+        if self.catalog_map and sym not in self.catalog_map:
+            return DEFAULT_SYMBOL
+        return sym
+
+    async def get_engine(self, raw_symbol: str | None, initial_tf: str = "1h") -> SymbolEngine:
+        sym = self._resolve_symbol(raw_symbol)
+        eng = self.engines.get(sym)
+        if eng and eng.started:
+            eng.last_used_ts = time.time()
+            return eng
+
+        lock = self._engine_locks.setdefault(sym, asyncio.Lock())
+        async with lock:
+            eng = self.engines.get(sym)
+            if eng and eng.started:
+                eng.last_used_ts = time.time()
+                return eng
+
+            assert self._http_session is not None
+            meta = self.catalog_map.get(sym)
+            eng = SymbolEngine(sym, self._http_session, self._on_notable_event, meta=meta)
+            await eng.start(initial_tf=initial_tf)
+            self.engines[sym] = eng
+            logger.info("Started live MEXC engine for %s (total active: %d)", sym, len(self.engines))
+            asyncio.create_task(self._evict_idle_engines())
+            return eng
+
+    async def _evict_idle_engines(self) -> None:
+        """Keep memory lean on 512MB cloud tier by stopping unused non-BTC engines."""
+        active_client_syms = {cfg.get("symbol", DEFAULT_SYMBOL) for cfg in self.clients.values()}
+        active_alert_syms = self.alerts.get_active_symbols()
+        pinned = active_client_syms | active_alert_syms | {DEFAULT_SYMBOL}
         now = time.time()
-        lats = [v for v in (self.feed.fut_latency_ms, self.feed.spot_latency_ms) if v > 0]
+
+        # First evict any unpinned engines idle past TTL
+        candidates = [
+            (sym, eng)
+            for sym, eng in list(self.engines.items())
+            if sym not in pinned
+        ]
+        for sym, eng in list(candidates):
+            if (now - eng.last_used_ts) >= ENGINE_IDLE_TTL_SEC:
+                self.engines.pop(sym, None)
+                try:
+                    await eng.stop()
+                except Exception:
+                    pass
+                logger.info("Evicted idle engine %s (active: %d)", sym, len(self.engines))
+
+        # Hard cap total warm engines (evict oldest unpinned if above MAX_WARM_ENGINES)
+        if len(self.engines) > MAX_WARM_ENGINES:
+            unpinned = sorted(
+                ((sym, eng) for sym, eng in self.engines.items() if sym not in pinned),
+                key=lambda kv: kv[1].last_used_ts,
+            )
+            while len(self.engines) > MAX_WARM_ENGINES and unpinned:
+                sym, eng = unpinned.pop(0)
+                self.engines.pop(sym, None)
+                try:
+                    await eng.stop()
+                except Exception:
+                    pass
+                logger.info("Evicted LRU engine %s (active: %d)", sym, len(self.engines))
+
+    def _get_status(self, eng: SymbolEngine) -> dict[str, Any]:
+        now = time.time()
+        feed = eng.feed
+        lats = [v for v in (feed.fut_latency_ms, feed.spot_latency_ms) if v > 0]
         avg_lat = round(sum(lats) / len(lats)) if lats else 0
         return {
-            "ws_connected": self.feed.ws_connected,
-            "fut_ws": self.feed.fut_ws_connected,
-            "spot_ws": self.feed.spot_ws_connected,
+            "ws_connected": feed.ws_connected,
+            "fut_ws": feed.fut_ws_connected,
+            "spot_ws": feed.spot_ws_connected,
+            "has_spot": feed.has_spot,
             "latency_ms": avg_lat,
-            "fut_latency_ms": round(self.feed.fut_latency_ms),
-            "spot_latency_ms": round(self.feed.spot_latency_ms),
-            "trades_per_sec": self.feed.get_trades_per_sec(),
-            "fut_age_sec": round(max(0.0, now - self.feed.last_fut_update), 1)
-            if self.feed.last_fut_update
+            "fut_latency_ms": round(feed.fut_latency_ms),
+            "spot_latency_ms": round(feed.spot_latency_ms),
+            "trades_per_sec": feed.get_trades_per_sec(),
+            "fut_age_sec": round(max(0.0, now - feed.last_fut_update), 1)
+            if feed.last_fut_update
             else -1,
-            "spot_age_sec": round(max(0.0, now - self.feed.last_spot_update), 1)
-            if self.feed.last_spot_update
+            "spot_age_sec": round(max(0.0, now - feed.last_spot_update), 1)
+            if feed.last_spot_update
             else -1,
             "clients": len(self.clients),
-            "last_error": self.feed.last_error,
+            "active_engines": len(self.engines),
+            "last_error": feed.last_error,
         }
 
     async def _compute_view(
-        self, tf: str, market: str, force_structure: bool = False
-    ) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any], dict[str, Any]]:
+        self, eng: SymbolEngine, tf: str, market: str, force_structure: bool = False
+    ) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any], dict[str, Any], list[dict[str, Any]]]:
         if tf not in TF_SECONDS:
             tf = "1h"
         if market not in ("futures", "spot"):
             market = "futures"
+        if market == "spot" and not eng.feed.has_spot:
+            market = "futures"
 
-        self.feed.sync_book_lists()
+        eng.last_used_ts = time.time()
+        eng.feed.sync_book_lists()
         candles, oi_series = await asyncio.gather(
-            self.feed.ensure_klines(market, tf),
-            self.feed.ensure_oi_history(tf),
+            eng.feed.ensure_klines(market, tf),
+            eng.feed.ensure_oi_history(tf),
         )
 
-        fut_price = self.feed.fut_ticker["price"]
-        spot_price = self.feed.spot_ticker["price"]
-        active_price = fut_price if market == "futures" else spot_price
+        fut_price = eng.feed.fut_ticker["price"]
+        spot_price = eng.feed.spot_ticker["price"] if eng.feed.has_spot else 0.0
+        active_price = fut_price if market == "futures" else (spot_price or fut_price)
         if active_price <= 0 and candles:
             active_price = candles[-1]["close"]
 
-        liquidity = self.analyzer.analyze_liquidity(
-            self.feed.fut_bids,
-            self.feed.fut_asks,
-            self.feed.spot_bids,
-            self.feed.spot_asks,
+        liquidity = eng.analyzer.analyze_liquidity(
+            eng.feed.fut_bids,
+            eng.feed.fut_asks,
+            eng.feed.spot_bids if eng.feed.has_spot else [],
+            eng.feed.spot_asks if eng.feed.has_spot else [],
             active_price or fut_price or spot_price,
         )
 
         # Heavy candle structure analysis is cached for 4.5s unless klines updated
         key = (market, tf)
         now = time.time()
-        kver = self.feed.get_kline_version(market, tf)
-        cached = self._structure_cache.get(key)
+        kver = eng.feed.get_kline_version(market, tf)
+        cached = eng.structure_cache.get(key)
         need_recompute = (
             force_structure
             or cached is None
@@ -158,20 +290,19 @@ class RadarServer:
         )
 
         if need_recompute:
-            structure = self.analyzer.analyze_candles(candles, liquidity["clusters"], active_price)
-            self._structure_cache[key] = {"ts": now, "kver": kver, "data": structure}
+            structure = eng.analyzer.analyze_candles(candles, liquidity["clusters"], active_price)
+            eng.structure_cache[key] = {"ts": now, "kver": kver, "data": structure}
         else:
             structure = cached["data"]
-            self.analyzer.refresh_zones_live(structure, liquidity["clusters"], active_price)
+            eng.analyzer.refresh_zones_live(structure, liquidity["clusters"], active_price)
 
-        # Cross-link big resting limit orders from deep book with every S/R zone
-        self.analyzer.attach_zone_orders(structure, liquidity, active_price)
+        eng.analyzer.attach_zone_orders(structure, liquidity, active_price)
 
-        dominance = self.analyzer.analyze_dominance_and_verdict(
+        dominance = eng.analyzer.analyze_dominance_and_verdict(
             fut_price=fut_price,
             spot_price=spot_price,
-            funding_rate=self.feed.fut_ticker["funding_rate"],
-            oi_usd=self.feed.fut_ticker["oi_usd"],
+            funding_rate=eng.feed.fut_ticker["funding_rate"],
+            oi_usd=eng.feed.fut_ticker["oi_usd"],
             liquidity=liquidity,
             structure_info=structure,
         )
@@ -179,43 +310,57 @@ class RadarServer:
         return candles, structure, liquidity, dominance, oi_series
 
     async def build_snapshot(
-        self, tf: str = "1h", market: str = "futures", hm_range: str = "7d"
+        self,
+        symbol: str = DEFAULT_SYMBOL,
+        tf: str = "1h",
+        market: str = "futures",
+        hm_range: str = "7d",
     ) -> dict[str, Any]:
         if hm_range not in HM_RANGE_CONFIG:
             hm_range = "7d"
+        eng = await self.get_engine(symbol, initial_tf=tf)
+        eff_market = "futures" if (market == "spot" and not eng.feed.has_spot) else market
         candles, structure, liquidity, dominance, oi_series = await self._compute_view(
-            tf, market, force_structure=True
+            eng, tf, eff_market, force_structure=True
         )
-        hm_candles = await self.feed.ensure_heatmap_klines(market, hm_range)
-        fut_price = self.feed.fut_ticker["price"]
-        spot_price = self.feed.spot_ticker["price"]
-        active_price = fut_price if market == "futures" else spot_price
-        oscillators = self.analyzer.compute_oscillators(candles)
-        oi_chart = self.analyzer.compute_oi_chart(candles, oi_series, active_price or fut_price)
-        liquidations = self.analyzer.compute_liquidations_data(
+        hm_candles = await eng.feed.ensure_heatmap_klines(eff_market, hm_range)
+        fut_price = eng.feed.fut_ticker["price"]
+        spot_price = eng.feed.spot_ticker["price"] if eng.feed.has_spot else 0.0
+        active_price = fut_price if eff_market == "futures" else (spot_price or fut_price)
+        if active_price <= 0 and candles:
+            active_price = candles[-1]["close"]
+
+        oscillators = eng.analyzer.compute_oscillators(candles)
+        oi_chart = eng.analyzer.compute_oi_chart(candles, oi_series, active_price or fut_price)
+        liquidations = eng.analyzer.compute_liquidations_data(
             candles=candles,
-            liquidations=list(self.feed.liquidations),
+            liquidations=list(eng.feed.liquidations),
             current_price=active_price or fut_price,
-            oi_usd=self.feed.fut_ticker["oi_usd"],
+            oi_usd=eng.feed.fut_ticker["oi_usd"],
             tf_sec=TF_SECONDS[tf],
             heatmap_candles=hm_candles,
             hm_range=hm_range,
         )
-        self._liq_cache[(market, tf, hm_range)] = {
+        eng.liq_cache[(eff_market, tf, hm_range)] = {
             "ts": time.time(),
-            "kver": self.feed.get_kline_version(market, tf),
+            "kver": eng.feed.get_kline_version(eff_market, tf),
             "data": liquidations,
         }
         return {
             "type": "snapshot",
             "server_ts": int(time.time()),
+            "symbol": eng.symbol,
+            "base": eng.base,
+            "spot_symbol": eng.feed.spot_symbol,
+            "has_spot": eng.feed.has_spot,
+            "price_scale": eng.feed.price_scale,
             "timeframe": tf,
-            "market": market,
+            "market": eff_market,
             "hm_range": hm_range,
-            "status": self._get_status(),
+            "status": self._get_status(eng),
             "tickers": {
-                "futures": self.feed.fut_ticker,
-                "spot": self.feed.spot_ticker,
+                "futures": eng.feed.fut_ticker,
+                "spot": eng.feed.spot_ticker if eng.feed.has_spot else {"price": 0.0, "change_24h_pct": 0.0},
             },
             "candles": candles[-1000:],
             "oscillators": oscillators,
@@ -224,50 +369,55 @@ class RadarServer:
             "structure": structure,
             "liquidity": liquidity,
             "dominance": dominance,
-            "events": list(self.analyzer.events)[:40],
-            "chart_markers": list(self.analyzer.chart_markers)[-30:],
+            "events": list(eng.analyzer.events)[:40],
+            "chart_markers": list(eng.analyzer.chart_markers)[-30:],
             "thresholds": {
-                "fut_whale_usd": self.analyzer.fut_whale_usd,
-                "spot_whale_usd": self.analyzer.spot_whale_usd,
+                "fut_whale_usd": eng.analyzer.fut_whale_usd,
+                "spot_whale_usd": eng.analyzer.spot_whale_usd,
             },
         }
 
     async def build_delta_tick(
-        self, tf: str = "1h", market: str = "futures", hm_range: str = "7d"
+        self,
+        eng: SymbolEngine,
+        tf: str = "1h",
+        market: str = "futures",
+        hm_range: str = "7d",
     ) -> dict[str, Any]:
         """Lightweight delta update sent every 250ms — updates only the rightmost bar."""
         if hm_range not in HM_RANGE_CONFIG:
             hm_range = "7d"
+        eff_market = "futures" if (market == "spot" and not eng.feed.has_spot) else market
         candles, structure, liquidity, dominance, oi_series = await self._compute_view(
-            tf, market, force_structure=False
+            eng, tf, eff_market, force_structure=False
         )
         last_candle = candles[-1] if candles else None
-        fut_price = self.feed.fut_ticker["price"]
-        spot_price = self.feed.spot_ticker["price"]
-        active_price = fut_price if market == "futures" else spot_price
+        fut_price = eng.feed.fut_ticker["price"]
+        spot_price = eng.feed.spot_ticker["price"] if eng.feed.has_spot else 0.0
+        active_price = fut_price if eff_market == "futures" else (spot_price or fut_price)
+        if active_price <= 0 and last_candle:
+            active_price = last_candle["close"]
 
-        # Compute only tail slice needed for exact latest RSI(14) & CCI(20)
-        osc = self.analyzer.compute_oscillators(candles[-60:])
-        oi_c = self.analyzer.compute_oi_chart(candles[-30:], oi_series[-30:], active_price or fut_price)
+        osc = eng.analyzer.compute_oscillators(candles[-60:])
+        oi_c = eng.analyzer.compute_oi_chart(candles[-30:], oi_series[-30:], active_price or fut_price)
 
-        # Cache heatmap matrix for 5s while refreshing live bars + rightmost candle every tick
-        key = (market, tf, hm_range)
+        key = (eff_market, tf, hm_range)
         now = time.time()
-        kver = self.feed.get_kline_version(market, tf)
-        cached_liq = self._liq_cache.get(key)
+        kver = eng.feed.get_kline_version(eff_market, tf)
+        cached_liq = eng.liq_cache.get(key)
         send_heatmap = False
         if cached_liq is None or cached_liq["kver"] != kver or (now - cached_liq["ts"]) >= 6.0:
-            hm_candles = await self.feed.ensure_heatmap_klines(market, hm_range)
-            liq_data = self.analyzer.compute_liquidations_data(
+            hm_candles = await eng.feed.ensure_heatmap_klines(eff_market, hm_range)
+            liq_data = eng.analyzer.compute_liquidations_data(
                 candles=candles,
-                liquidations=list(self.feed.liquidations),
+                liquidations=list(eng.feed.liquidations),
                 current_price=active_price or fut_price,
-                oi_usd=self.feed.fut_ticker["oi_usd"],
+                oi_usd=eng.feed.fut_ticker["oi_usd"],
                 tf_sec=TF_SECONDS[tf],
                 heatmap_candles=hm_candles,
                 hm_range=hm_range,
             )
-            self._liq_cache[key] = {"ts": now, "kver": kver, "data": liq_data}
+            eng.liq_cache[key] = {"ts": now, "kver": kver, "data": liq_data}
             send_heatmap = True
         else:
             liq_data = cached_liq["data"]
@@ -279,7 +429,7 @@ class RadarServer:
             "count": liq_data["count"],
             "top_long_magnet": liq_data["top_long_magnet"],
             "top_short_magnet": liq_data["top_short_magnet"],
-            "current_price": round(active_price or fut_price, 1),
+            "current_price": _round_px(active_price or fut_price),
         }
         if send_heatmap:
             liq_tick["heatmap"] = liq_data["heatmap"]
@@ -287,12 +437,15 @@ class RadarServer:
         return {
             "type": "tick",
             "server_ts": int(time.time()),
+            "symbol": eng.symbol,
+            "base": eng.base,
+            "has_spot": eng.feed.has_spot,
             "timeframe": tf,
-            "market": market,
-            "status": self._get_status(),
+            "market": eff_market,
+            "status": self._get_status(eng),
             "tickers": {
-                "futures": self.feed.fut_ticker,
-                "spot": self.feed.spot_ticker,
+                "futures": eng.feed.fut_ticker,
+                "spot": eng.feed.spot_ticker if eng.feed.has_spot else {"price": 0.0, "change_24h_pct": 0.0},
             },
             "last_candle": last_candle,
             "osc_tick": {
@@ -309,39 +462,48 @@ class RadarServer:
             "structure": structure,
             "liquidity": liquidity,
             "dominance": dominance,
-            "chart_markers": list(self.analyzer.chart_markers)[-30:],
+            "chart_markers": list(eng.analyzer.chart_markers)[-30:],
         }
 
     async def _broadcast_loop(self) -> None:
-        """250ms real-time tick dispatcher (skips idle cycles when nothing changed)."""
+        """250ms real-time multi-symbol tick dispatcher."""
         idle_ticks = 0
         while True:
             try:
                 if self.clients:
-                    ver = self.feed.state_version
-                    if ver != self._last_sent_version or idle_ticks >= 8:
-                        self._last_sent_version = ver
-                        idle_ticks = 0
-                        groups: dict[tuple[str, str, str], list[web.WebSocketResponse]] = {}
-                        for ws, cfg in list(self.clients.items()):
-                            if ws.closed:
-                                self.clients.pop(ws, None)
-                                continue
-                            groups.setdefault(
-                                (cfg["market"], cfg["tf"], cfg.get("hm_range", "7d")), []
-                            ).append(ws)
+                    groups: dict[tuple[str, str, str, str], list[web.WebSocketResponse]] = {}
+                    for ws, cfg in list(self.clients.items()):
+                        if ws.closed:
+                            self.clients.pop(ws, None)
+                            continue
+                        groups.setdefault(
+                            (
+                                cfg.get("symbol", DEFAULT_SYMBOL),
+                                cfg.get("market", "futures"),
+                                cfg.get("tf", "1h"),
+                                cfg.get("hm_range", "7d"),
+                            ),
+                            [],
+                        ).append(ws)
 
-                        for (market, tf, hm_range), sockets in groups.items():
+                    sent_any = False
+                    for (sym, market, tf, hm_range), sockets in groups.items():
+                        eng = self.engines.get(sym)
+                        if not eng or not eng.started:
+                            continue
+                        ver = eng.feed.state_version
+                        if ver != eng.last_sent_version or idle_ticks >= 8:
+                            eng.last_sent_version = ver
+                            sent_any = True
                             tick = await self.build_delta_tick(
-                                tf=tf, market=market, hm_range=hm_range
+                                eng=eng, tf=tf, market=market, hm_range=hm_range
                             )
                             payload = fast_dumps(tick)
                             await asyncio.gather(
                                 *(self._safe_send(ws, payload) for ws in sockets),
                                 return_exceptions=True,
                             )
-                    else:
-                        idle_ticks += 1
+                    idle_ticks = 0 if sent_any else (idle_ticks + 1)
             except asyncio.CancelledError:
                 break
             except Exception as exc:
@@ -351,71 +513,98 @@ class RadarServer:
     async def _prune_loop(self) -> None:
         while True:
             await asyncio.sleep(30.0)
-            self.analyzer.prune_old_trades(1200.0)
+            for eng in list(self.engines.values()):
+                eng.analyzer.prune_old_trades(1200.0)
+            await self._evict_idle_engines()
+
+    async def _catalog_loop(self) -> None:
+        while True:
+            await asyncio.sleep(90.0)
+            await self._refresh_catalog()
+
+    async def _refresh_catalog(self) -> None:
+        if not self._http_session or self._http_session.closed:
+            return
+        try:
+            items = await fetch_mexc_catalog(self._http_session)
+            if items:
+                self.catalog = items
+                self.catalog_map = {it["symbol"]: it for it in items}
+                self._catalog_updated_at = time.time()
+                logger.info("Refreshed MEXC catalog (%d active USDT perpetuals)", len(items))
+        except Exception as exc:
+            logger.warning("Catalog refresh warning: %s", exc)
 
     async def _alerts_loop(self) -> None:
-        """Evaluates all user alerts every 0.5s (even when zero browser tabs are open!) and sends Web Push."""
+        """Evaluates ALL user alerts across ALL alerted symbols every 0.5s (even with 0 open tabs) and sends Web Push."""
         while True:
             try:
                 if self.alerts.has_active_alerts():
-                    fut_p = float(self.feed.fut_ticker.get("price") or 0.0)
-                    spot_p = float(self.feed.spot_ticker.get("price") or 0.0)
-                    fr_pct = float(self.feed.fut_ticker.get("funding_rate") or 0.0) * 100.0
-                    metrics: dict[str, float] = {
-                        "futures": fut_p,
-                        "spot": spot_p,
-                        "funding": fr_pct,
-                    }
-                    # Fetch live OI only if any client has an active OI alert
-                    has_oi_alert = any(
-                        al.get("active") and al.get("chart") == "oi"
-                        for entry in self.alerts.clients.values()
-                        for al in entry.get("alerts", [])
-                    )
-                    if has_oi_alert:
-                        oi_series = await self.feed.ensure_oi_history("1h")
-                        if oi_series:
-                            metrics["oi"] = float(oi_series[-1].get("oi") or 0.0)
+                    active_syms = self.alerts.get_active_symbols()
+                    metrics_by_sym: dict[str, dict[str, float]] = {}
 
-                    # Compute RSI/CCI only for timeframes that have active oscillator alerts
-                    osc_metrics: dict[str, dict[str, float]] = {}
-                    for tf in self.alerts.get_active_osc_timeframes():
+                    for sym in active_syms:
+                        eng = await self.get_engine(sym)
+                        fut_p = float(eng.feed.fut_ticker.get("price") or 0.0)
+                        spot_p = float(eng.feed.spot_ticker.get("price") or 0.0) if eng.feed.has_spot else 0.0
+                        fr_pct = float(eng.feed.fut_ticker.get("funding_rate") or 0.0) * 100.0
+                        m: dict[str, float] = {
+                            "futures": fut_p,
+                            "spot": spot_p,
+                            "funding": fr_pct,
+                        }
+                        has_oi = any(
+                            al.get("active")
+                            and al.get("chart") == "oi"
+                            and normalize_symbol(al.get("symbol")) == sym
+                            for entry in self.alerts.clients.values()
+                            for al in entry.get("alerts", [])
+                        )
+                        if has_oi:
+                            oi_series = await eng.feed.ensure_oi_history("1h")
+                            if oi_series:
+                                m["oi"] = float(oi_series[-1].get("oi") or 0.0)
+                        metrics_by_sym[sym] = m
+
+                    osc_by_sym_tf: dict[tuple[str, str], dict[str, float]] = {}
+                    for sym, tf in self.alerts.get_active_osc_pairs():
                         if tf not in TF_SECONDS:
                             continue
-                        candles = await self.feed.ensure_klines("futures", tf)
+                        eng = await self.get_engine(sym)
+                        candles = await eng.feed.ensure_klines("futures", tf)
                         if candles:
-                            osc = self.analyzer.compute_oscillators(candles)
+                            osc = eng.analyzer.compute_oscillators(candles)
                             entry_osc: dict[str, float] = {}
                             if osc.get("rsi"):
                                 entry_osc["rsi"] = float(osc["rsi"][-1]["value"])
                             if osc.get("cci"):
                                 entry_osc["cci"] = float(osc["cci"][-1]["value"])
                             if entry_osc:
-                                osc_metrics[tf] = entry_osc
+                                osc_by_sym_tf[(sym, tf)] = entry_osc
 
-                    # Compute confirmed closed-candle RinSignal Pro entries for active signal alert TFs
-                    rinsig_metrics: dict[str, dict[str, Any]] = {}
-                    rinsig_tfs = self.alerts.get_active_rinsignal_timeframes()
-                    if rinsig_tfs:
+                    rinsig_by_sym_tf: dict[tuple[str, str], dict[str, Any]] = {}
+                    rs_pairs = self.alerts.get_active_rinsignal_pairs()
+                    if rs_pairs:
                         now_rs = time.time()
-                        if not hasattr(self, "_rinsig_alert_cache"):
-                            self._rinsig_alert_cache: dict[str, tuple[float, int, dict[str, Any]]] = {}
-                        for tf in rinsig_tfs:
+                        for sym, tf in rs_pairs:
                             if tf not in TF_SECONDS:
                                 continue
-                            candles = await self.feed.ensure_klines("futures", tf)
+                            eng = await self.get_engine(sym)
+                            candles = await eng.feed.ensure_klines("futures", tf)
                             if not candles or len(candles) < 62:
                                 continue
                             closed_ts = int(candles[-2]["time"])
-                            cached = self._rinsig_alert_cache.get(tf)
+                            cached = eng.rinsig_alert_cache.get(tf)
                             if cached and cached[1] == closed_ts and (now_rs - cached[0]) < 15.0:
-                                rinsig_metrics[tf] = cached[2]
+                                rinsig_by_sym_tf[(sym, tf)] = cached[2]
                             else:
-                                rs_res = self.analyzer.compute_rinsignal_pro(candles)
-                                self._rinsig_alert_cache[tf] = (now_rs, closed_ts, rs_res)
-                                rinsig_metrics[tf] = rs_res
+                                rs_res = eng.analyzer.compute_rinsignal_pro(candles)
+                                eng.rinsig_alert_cache[tf] = (now_rs, closed_ts, rs_res)
+                                rinsig_by_sym_tf[(sym, tf)] = rs_res
 
-                    triggered = await self.alerts.evaluate_and_dispatch(metrics, osc_metrics, rinsig_metrics)
+                    triggered = await self.alerts.evaluate_and_dispatch(
+                        metrics_by_sym, osc_by_sym_tf, rinsig_by_sym_tf
+                    )
                     for ev in triggered:
                         payload = fast_dumps({"type": "alert_triggered", "data": ev})
                         cid = ev.get("client_id", "")
@@ -453,49 +642,72 @@ class RadarServer:
         return resp
 
     async def handle_health(self, request: web.Request) -> web.Response:
-        st = self._get_status()
+        btc = self.engines.get(DEFAULT_SYMBOL)
+        st = self._get_status(btc) if btc else {}
         return web.Response(
             text=fast_dumps({
                 "ok": True,
                 "uptime_sec": int(time.time() - self._started_at),
-                "fut_ws": st["fut_ws"],
-                "spot_ws": st["spot_ws"],
-                "latency_ms": st["latency_ms"],
-                "trades_per_sec": st["trades_per_sec"],
-                "futures_price": self.feed.fut_ticker["price"],
-                "spot_price": self.feed.spot_ticker["price"],
-                "clients": st["clients"],
+                "catalog_count": len(self.catalog),
+                "active_engines": list(self.engines.keys()),
+                "fut_ws": st.get("fut_ws", False),
+                "spot_ws": st.get("spot_ws", False),
+                "latency_ms": st.get("latency_ms", 0),
+                "trades_per_sec": st.get("trades_per_sec", 0),
+                "futures_price": btc.feed.fut_ticker["price"] if btc else 0,
+                "spot_price": btc.feed.spot_ticker["price"] if btc else 0,
+                "clients": len(self.clients),
+            }),
+            content_type="application/json",
+        )
+
+    async def handle_symbols(self, request: web.Request) -> web.Response:
+        """Return live MEXC USDT perpetual futures catalog (600+ coins) for the exchange coin selector."""
+        if not self.catalog or (time.time() - self._catalog_updated_at) > 120.0:
+            await self._refresh_catalog()
+        return web.Response(
+            text=fast_dumps({
+                "updated_at": int(self._catalog_updated_at),
+                "count": len(self.catalog),
+                "symbols": self.catalog,
             }),
             content_type="application/json",
         )
 
     async def handle_state(self, request: web.Request) -> web.Response:
+        symbol = request.query.get("symbol", DEFAULT_SYMBOL)
         tf = request.query.get("tf", "1h")
         market = request.query.get("market", "futures")
         hm_range = request.query.get("hm_range", "7d")
-        snap = await self.build_snapshot(tf=tf, market=market, hm_range=hm_range)
+        snap = await self.build_snapshot(symbol=symbol, tf=tf, market=market, hm_range=hm_range)
         return web.Response(text=fast_dumps(snap), content_type="application/json")
 
     async def handle_history(self, request: web.Request) -> web.Response:
-        """Return older historical candles + RSI/CCI before `before` timestamp for infinite scroll-left."""
+        """Return older historical candles before `before` timestamp for infinite scroll-left."""
+        symbol = request.query.get("symbol", DEFAULT_SYMBOL)
         tf = request.query.get("tf", "1h")
         market = request.query.get("market", "futures")
         try:
             before_ts = int(request.query.get("before", "0"))
         except ValueError:
             before_ts = 0
-        older = await self.feed.fetch_older_klines(market=market, timeframe=tf, before_ts=before_ts)
+        eng = await self.get_engine(symbol, initial_tf=tf)
+        eff_market = "futures" if (market == "spot" and not eng.feed.has_spot) else market
+        older = await eng.feed.fetch_older_klines(market=eff_market, timeframe=tf, before_ts=before_ts)
         return web.Response(
-            text=fast_dumps({"candles": older, "has_more": len(older) >= 50}),
+            text=fast_dumps({"symbol": eng.symbol, "candles": older, "has_more": len(older) >= 50}),
             content_type="application/json",
         )
 
     async def handle_funding(self, request: web.Request) -> web.Response:
-        """Return Coinglass-style Funding Rate (%) + BTC Price history for 1m..8h."""
+        """Return Coinglass-style Funding Rate (%) + Price history for 1m..8h for the chosen coin."""
+        symbol = request.query.get("symbol", DEFAULT_SYMBOL)
         tf = request.query.get("tf", "30m")
         if tf not in FUNDING_TF_CONFIG:
             tf = "30m"
-        data = await self.feed.ensure_funding_history(tf=tf)
+        eng = await self.get_engine(symbol)
+        data = await eng.feed.ensure_funding_history(tf=tf)
+        data = dict(data, symbol=eng.symbol, base=eng.base)
         return web.Response(text=fast_dumps(data), content_type="application/json")
 
     async def handle_vapid_key(self, request: web.Request) -> web.Response:
@@ -548,6 +760,7 @@ class RadarServer:
         ws = web.WebSocketResponse(heartbeat=20.0, compress=False)
         await ws.prepare(request)
 
+        symbol = self._resolve_symbol(request.query.get("symbol", DEFAULT_SYMBOL))
         tf = request.query.get("tf", "1h")
         market = request.query.get("market", "futures")
         hm_range = request.query.get("hm_range", "7d")
@@ -559,13 +772,19 @@ class RadarServer:
         if hm_range not in HM_RANGE_CONFIG:
             hm_range = "7d"
 
-        self.clients[ws] = {"tf": tf, "market": market, "hm_range": hm_range, "client_id": client_id}
+        self.clients[ws] = {
+            "symbol": symbol,
+            "tf": tf,
+            "market": market,
+            "hm_range": hm_range,
+            "client_id": client_id,
+        }
 
         try:
-            snap = await self.build_snapshot(tf=tf, market=market, hm_range=hm_range)
+            snap = await self.build_snapshot(symbol=symbol, tf=tf, market=market, hm_range=hm_range)
             await ws.send_str(fast_dumps(snap))
         except Exception as exc:
-            logger.warning("Initial WS snapshot error: %s", exc)
+            logger.warning("Initial WS snapshot (%s) error: %s", symbol, exc)
 
         try:
             async for msg in ws:
@@ -575,21 +794,28 @@ class RadarServer:
                     except Exception:
                         continue
                     if cmd.get("action") == "config":
+                        new_sym = self._resolve_symbol(cmd.get("symbol", self.clients[ws]["symbol"]))
                         new_tf = cmd.get("tf", self.clients[ws]["tf"])
                         new_mkt = cmd.get("market", self.clients[ws]["market"])
                         new_hm = cmd.get("hm_range", self.clients[ws]["hm_range"])
+                        self.clients[ws]["symbol"] = new_sym
                         if new_tf in TF_SECONDS:
                             self.clients[ws]["tf"] = new_tf
                         if new_mkt in ("futures", "spot"):
                             self.clients[ws]["market"] = new_mkt
                         if new_hm in HM_RANGE_CONFIG:
                             self.clients[ws]["hm_range"] = new_hm
+
+                        eng = await self.get_engine(new_sym, initial_tf=self.clients[ws]["tf"])
                         if "whale_usd" in cmd:
                             val = float(cmd["whale_usd"])
                             if 5_000 <= val <= 500_000:
-                                self.analyzer.fut_whale_usd = val
-                                self.analyzer.spot_whale_usd = max(5_000.0, val * 0.5)
+                                eng.analyzer.fut_whale_usd = val
+                                eng.analyzer.spot_whale_usd = max(2_500.0, val * 0.5)
+                                eng.analyzer._user_whale_override = True
+
                         snap = await self.build_snapshot(
+                            symbol=new_sym,
                             tf=self.clients[ws]["tf"],
                             market=self.clients[ws]["market"],
                             hm_range=self.clients[ws]["hm_range"],
@@ -603,22 +829,36 @@ class RadarServer:
         return ws
 
     async def on_startup(self, app: web.Application) -> None:
-        await self.feed.start()
+        timeout = aiohttp.ClientTimeout(total=12, connect=6)
+        connector = aiohttp.TCPConnector(limit=64, ttl_dns_cache=300, keepalive_timeout=60)
+        self._http_session = aiohttp.ClientSession(
+            timeout=timeout,
+            connector=connector,
+            headers={"User-Agent": "RinTradeView/3.0", "Accept": "application/json"},
+            json_serialize=lambda obj: json.dumps(obj),
+        )
+        await self._refresh_catalog()
+        await self.get_engine(DEFAULT_SYMBOL, initial_tf="1h")
         await self.alerts.start()
         self._broadcast_task = asyncio.create_task(self._broadcast_loop(), name="broadcast")
         self._prune_task = asyncio.create_task(self._prune_loop(), name="prune")
         self._alert_task = asyncio.create_task(self._alerts_loop(), name="alerts")
-        logger.info("MEXC BTC Radar v2 (Ultra-Fast Dual-WS + Web Push Alerts) started")
+        self._catalog_task = asyncio.create_task(self._catalog_loop(), name="catalog")
+        logger.info("RinTradeView Multi-Symbol Engine (%d MEXC pairs) started", len(self.catalog))
 
     async def on_cleanup(self, app: web.Application) -> None:
-        for task in (self._broadcast_task, self._prune_task, self._alert_task):
+        for task in (self._broadcast_task, self._prune_task, self._alert_task, self._catalog_task):
             if task:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
         await self.alerts.stop()
-        await self.feed.stop()
+        for eng in list(self.engines.values()):
+            await eng.stop()
+        self.engines.clear()
         for ws in list(self.clients.keys()):
             await ws.close()
+        if self._http_session and not self._http_session.closed:
+            await self._http_session.close()
 
 
 def create_app() -> web.Application:
@@ -631,6 +871,7 @@ def create_app() -> web.Application:
     app.router.add_get("/manifest.json", radar.handle_manifest)
     app.router.add_get("/sw.js", radar.handle_sw)
     app.router.add_get("/api/health", radar.handle_health)
+    app.router.add_get("/api/symbols", radar.handle_symbols)
     app.router.add_get("/api/state", radar.handle_state)
     app.router.add_get("/api/history", radar.handle_history)
     app.router.add_get("/api/funding", radar.handle_funding)

@@ -29,6 +29,8 @@ from cryptography.hazmat.primitives.asymmetric import ec, utils as asym_utils
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
+from analyzer import _format_px
+
 logger = logging.getLogger("push_alerts")
 
 VALID_CHARTS = {"futures", "spot", "rinsignal", "rsi", "cci", "funding", "oi"}
@@ -37,14 +39,32 @@ MAX_ALERTS_PER_CLIENT = 100
 REPEAT_COOLDOWN_SEC = 60.0
 
 CHART_LABELS_RU = {
-    "futures": "BTC Фьючерсы",
-    "spot": "BTC Спот",
+    "futures": "Фьючерсы",
+    "spot": "Спот",
     "rinsignal": "★ RinSignal Pro",
     "rsi": "RSI (14)",
     "cci": "CCI (20)",
     "funding": "Фандинг",
     "oi": "Открытый интерес (OI)",
 }
+
+
+def _norm_sym(raw: Any) -> str:
+    s = str(raw or "BTC_USDT").strip().upper().replace("/", "_").replace("-", "_")
+    if not s:
+        return "BTC_USDT"
+    if "_" in s:
+        base = "".join(c for c in s.split("_")[0] if c.isalnum())
+        return f"{base}_USDT" if base else "BTC_USDT"
+    if s.endswith("USDT") and len(s) > 4:
+        base = "".join(c for c in s[:-4] if c.isalnum())
+        return f"{base}_USDT" if base else "BTC_USDT"
+    base = "".join(c for c in s if c.isalnum())
+    return f"{base}_USDT" if base else "BTC_USDT"
+
+
+def _sym_base(symbol: str) -> str:
+    return symbol[:-5] if symbol.endswith("_USDT") else symbol.split("_")[0]
 
 
 def _b64url_encode(data: bytes) -> str:
@@ -56,13 +76,15 @@ def _b64url_decode(text: str) -> bytes:
     return base64.urlsafe_b64decode(text + pad)
 
 
-def format_alert_val(chart: str, val: float) -> str:
+def format_alert_val(chart: str, val: float, base: str = "BTC") -> str:
     if chart in ("futures", "spot"):
-        return f"${val:,.1f}"
+        return _format_px(val)
     if chart == "funding":
         return f"{val:+.4f}%"
     if chart == "oi":
-        return f"{val / 1000:.1f}K BTC" if abs(val) >= 1000 else f"{val:.0f} BTC"
+        if abs(val) >= 1_000_000:
+            return f"{val / 1_000_000:.2f}M {base}"
+        return f"{val / 1000:.1f}K {base}" if abs(val) >= 1000 else f"{val:.0f} {base}"
     return f"{val:.1f}"
 
 
@@ -305,10 +327,12 @@ class AlertManager:
             if not (target == target):  # NaN check
                 return None
         aid = str(raw.get("id") or f"al_{int(time.time() * 1000)}").strip()[:64]
+        sym = _norm_sym(raw.get("symbol") or "BTC_USDT")
         tf = str(raw.get("tf") or "1h").strip()
         note = str(raw.get("note") or "").strip()[:80]
         return {
             "id": aid,
+            "symbol": sym,
             "chart": chart,
             "tf": tf,
             "condition": cond,
@@ -386,21 +410,35 @@ class AlertManager:
         self._save_store()
         return {"ok": True, "has_push": len(entry["subscriptions"]) > 0}
 
-    def get_active_osc_timeframes(self) -> set[str]:
-        tfs: set[str] = set()
+    def get_active_symbols(self) -> set[str]:
+        syms: set[str] = set()
+        for entry in self.clients.values():
+            for al in entry.get("alerts", []):
+                if al.get("active"):
+                    syms.add(_norm_sym(al.get("symbol") or "BTC_USDT"))
+        return syms
+
+    def get_active_osc_pairs(self) -> set[tuple[str, str]]:
+        pairs: set[tuple[str, str]] = set()
         for entry in self.clients.values():
             for al in entry.get("alerts", []):
                 if al.get("active") and al.get("chart") in ("rsi", "cci"):
-                    tfs.add(al.get("tf") or "1h")
-        return tfs
+                    pairs.add((_norm_sym(al.get("symbol") or "BTC_USDT"), al.get("tf") or "1h"))
+        return pairs
 
-    def get_active_rinsignal_timeframes(self) -> set[str]:
-        tfs: set[str] = set()
+    def get_active_rinsignal_pairs(self) -> set[tuple[str, str]]:
+        pairs: set[tuple[str, str]] = set()
         for entry in self.clients.values():
             for al in entry.get("alerts", []):
                 if al.get("active") and al.get("chart") == "rinsignal":
-                    tfs.add(al.get("tf") or "1h")
-        return tfs
+                    pairs.add((_norm_sym(al.get("symbol") or "BTC_USDT"), al.get("tf") or "1h"))
+        return pairs
+
+    def get_active_osc_timeframes(self) -> set[str]:
+        return {tf for _, tf in self.get_active_osc_pairs()}
+
+    def get_active_rinsignal_timeframes(self) -> set[str]:
+        return {tf for _, tf in self.get_active_rinsignal_pairs()}
 
     def has_active_alerts(self) -> bool:
         for entry in self.clients.values():
@@ -442,16 +480,17 @@ class AlertManager:
 
     async def evaluate_and_dispatch(
         self,
-        metrics: dict[str, float],
-        osc_metrics: dict[str, dict[str, float]],
-        rinsig_metrics: dict[str, dict[str, Any]] | None = None,
+        metrics: dict[str, Any],
+        osc_metrics: dict[Any, dict[str, float]],
+        rinsig_metrics: dict[Any, dict[str, Any]] | None = None,
     ) -> list[dict[str, Any]]:
         """
-        Evaluate all active alerts against live metrics.
-        - metrics: {"futures": price, "spot": price, "funding": pct, "oi": btc}
-        - osc_metrics: {tf: {"rsi": val, "cci": val}}
-        - rinsig_metrics: {tf: {"latest_closed_ts": int, "osc_last": float, "signal": dict | None}}
-        Returns list of triggered event dicts to also notify open WebSocket clients.
+        Evaluate all active alerts across ALL symbols against live metrics.
+        Supports both multi-symbol maps:
+          metrics = {"BTC_USDT": {"futures": ...}, "ETH_USDT": {...}}
+          osc_metrics = {("BTC_USDT", "1h"): {"rsi": ..., "cci": ...}}
+          rinsig_metrics = {("BTC_USDT", "1h"): {"latest_closed_ts": ..., "signal": ...}}
+        AND legacy single-symbol flat dicts for backward compatibility.
         """
         if not self.clients:
             return []
@@ -471,11 +510,13 @@ class AlertManager:
 
                 chart = al["chart"]
                 aid = al["id"]
+                sym = _norm_sym(al.get("symbol") or "BTC_USDT")
+                base = _sym_base(sym)
 
                 # Special branch: ★ RinSignal Pro confirmed closed-candle LONG / SHORT entry signals!
                 if chart == "rinsignal":
                     tf = al.get("tf") or "1h"
-                    rs_info = rinsig_metrics.get(tf)
+                    rs_info = rinsig_metrics.get((sym, tf)) or (rinsig_metrics.get(tf) if sym == "BTC_USDT" else None)
                     if not rs_info or not rs_info.get("latest_closed_ts"):
                         continue
                     latest_closed_ts = int(rs_info["latest_closed_ts"])
@@ -518,17 +559,19 @@ class AlertManager:
                     is_long = side == "long"
                     side_icon = "🟢 ЛОНГ" if is_long else "🔴 ШОРТ"
                     div_tag = " ★ ДИВ" if is_div else ""
-                    price_str = f"${float(sig['price']):,.1f}"
+                    price_str = _format_px(float(sig["price"]))
                     osc_v = sig.get("osc_val", 50.0)
                     div_desc = " • Двойная дивергенция RSI+MACD" if is_div else ""
                     note_part = f" • {al['note']}" if al.get("note") else ""
 
-                    title = f"{side_icon}{div_tag} • RinSignal Pro ({tf})"
+                    title = f"{side_icon}{div_tag} • {base} RinSignal Pro ({tf})"
                     body = f"Подтверждённый вход по закрытию свечи @ {price_str} (индикатор: {osc_v}){div_desc}{note_part}"
 
                     ev = {
                         "client_id": cid,
                         "alert_id": aid,
+                        "symbol": sym,
+                        "base": base,
                         "chart": chart,
                         "tf": tf,
                         "target": float(sig["price"]),
@@ -549,7 +592,7 @@ class AlertManager:
                         push_payload = {
                             "title": title,
                             "body": body,
-                            "tag": f"rtv-rinsig-{tf}-{sig_ts}",
+                            "tag": f"rtv-rinsig-{base}-{tf}-{sig_ts}",
                             "alertId": aid,
                             "url": "/",
                         }
@@ -559,11 +602,14 @@ class AlertManager:
 
                 val: float | None = None
                 if chart in ("rsi", "cci"):
-                    tf_map = osc_metrics.get(al.get("tf") or "1h")
+                    tf = al.get("tf") or "1h"
+                    tf_map = osc_metrics.get((sym, tf)) or (osc_metrics.get(tf) if sym == "BTC_USDT" else None)
                     if tf_map and chart in tf_map:
                         val = tf_map[chart]
                 else:
-                    val = metrics.get(chart)
+                    sym_metrics = metrics.get(sym) if isinstance(metrics.get(sym), dict) else (metrics if sym == "BTC_USDT" else None)
+                    if isinstance(sym_metrics, dict):
+                        val = sym_metrics.get(chart)
 
                 if val is None or val == 0.0 and chart in ("futures", "spot"):
                     continue
@@ -598,16 +644,18 @@ class AlertManager:
                 chart_name = CHART_LABELS_RU.get(chart, chart)
                 tf_suffix = f" ({al['tf']})" if chart in ("rsi", "cci") else ""
                 cond_sym = "≥" if cond == "above" else ("≤" if cond == "below" else "↕")
-                val_str = format_alert_val(chart, val)
-                tgt_str = format_alert_val(chart, target)
+                val_str = format_alert_val(chart, val, base)
+                tgt_str = format_alert_val(chart, target, base)
                 note_part = f" • {al['note']}" if al.get("note") else ""
 
-                title = f"🔔 RinTradeView • {chart_name}{tf_suffix}"
+                title = f"🔔 RinTradeView • {base} {chart_name}{tf_suffix}"
                 body = f"Достигнуто {val_str} (цель {cond_sym} {tgt_str}){note_part}"
 
                 ev = {
                     "client_id": cid,
                     "alert_id": aid,
+                    "symbol": sym,
+                    "base": base,
                     "chart": chart,
                     "tf": al.get("tf", "1h"),
                     "target": target,
