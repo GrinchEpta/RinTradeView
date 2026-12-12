@@ -3768,14 +3768,15 @@ html.theme-light .alert-item.rinsig .alert-chart-tag {
   color: var(--muted);
 }
 
-.coin-spot-badge {
+.coin-fut-badge {
   font-size: 9px;
   font-weight: 800;
-  padding: 1px 4px;
+  padding: 1px 5px;
   border-radius: 4px;
-  background: var(--bull-soft);
-  color: var(--bull-ink);
+  background: var(--info-soft);
+  color: var(--info-ink);
   text-transform: uppercase;
+  letter-spacing: 0.02em;
 }
 
 .coin-vol-sub {

@@ -4104,11 +4104,10 @@
     sendConfig();
   });
 
-  $("market-group").addEventListener("click", (e) => {
+  $("market-group")?.addEventListener("click", (e) => {
     const btn = e.target.closest("button[data-market]");
     if (!btn) return;
-    state.market = btn.dataset.market;
-    $("market-group").querySelectorAll("button").forEach((b) => b.classList.toggle("active", b === btn));
+    state.market = "futures";
     sendConfig();
   });
 
@@ -6322,7 +6321,7 @@
   // ------------------------------------------------------------------
   function syncTvMobileBar() {
     const mLbl = $("tvb-market-label");
-    if (mLbl) mLbl.textContent = `${state.base} ${state.market === "spot" && state.hasSpot ? "Спот" : "Фьюч"}`;
+    if (mLbl) mLbl.textContent = `${state.base} Фьюч`;
     const tLbl = $("tvb-tf-label");
     if (tLbl) tLbl.textContent = state.tf;
     const mdb = $("mobile-draw-bar");
@@ -6454,21 +6453,10 @@
     if ($("fr-price-lbl")) $("fr-price-lbl").textContent = `Цена ${base}`;
     if ($("flow-fut-lbl")) $("flow-fut-lbl").textContent = `Фьючерсы ${sym}`;
     if ($("flow-spot-lbl")) $("flow-spot-lbl").textContent = state.hasSpot ? `Спот ${spotSym}` : "Спот (нет)";
-    document.title = `${base}/USDT • RinTradeView — Ликвидность, Зоны и Поток Ордеров`;
+    document.title = `${base}/USDT Фьючерсы • RinTradeView`;
 
-    // Sync Futures/Spot segmented buttons (desktop + inside Coin Drawer) & disable Spot if coin is Futures-only
-    for (const grpId of ["market-group", "coin-market-group"]) {
-      const grp = $(grpId);
-      if (!grp) continue;
-      grp.querySelectorAll("button").forEach((b) => {
-        const mk = b.dataset.market || b.dataset.cmarket;
-        b.classList.toggle("active", mk === state.market);
-        if (mk === "spot") {
-          b.disabled = !state.hasSpot;
-          b.title = state.hasSpot ? `Спот ${spotSym}` : `${base} торгуется на MEXC только на фьючерсах`;
-        }
-      });
-    }
+    // Strictly Futures mode on chart
+    state.market = "futures";
 
     // Dynamically update alert chart select options with current coin ticker
     const aSel = $("alert-chart");
@@ -6537,7 +6525,7 @@
                 <div class="coin-pair-line">
                   <span>${escapeHtml(c.base)}</span>
                   <span class="coin-pair-quote">/USDT</span>
-                  ${c.has_spot ? `<span class="coin-spot-badge">Спот</span>` : ""}
+                  <span class="coin-fut-badge">ФЬЮЧ</span>
                 </div>
                 <div class="coin-vol-sub">Объём ${fmtVolCompact(c.volume_24h_usd)}</div>
               </div>
@@ -6560,7 +6548,7 @@
       if (Array.isArray(data.symbols) && data.symbols.length) {
         coinCatalog = data.symbols;
         const sub = $("coin-catalog-sub");
-        if (sub) sub.textContent = `${coinCatalog.length} активных USDT-пар на MEXC`;
+        if (sub) sub.textContent = `${coinCatalog.length} фьючерсных USDT-пар на MEXC`;
         renderCoinList();
       }
     } catch (_) {}
