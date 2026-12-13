@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: mexc-btc-radar
+    name: RinTradeView
     runtime: python
     region: singapore
     plan: free
