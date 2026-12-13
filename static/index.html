@@ -11,7 +11,7 @@
   <link rel="manifest" href="/manifest.json?v=16" />
   <link rel="icon" type="image/png" href="/static/favicon.png?v=16" />
   <link rel="apple-touch-icon" href="/static/icon-192.png?v=16" />
-  <link rel="stylesheet" href="/static/styles.css?v=40" />
+  <link rel="stylesheet" href="/static/styles.css?v=41" />
   <script src="https://unpkg.com/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js"></script>
 </head>
 <body data-mtab="chart">
@@ -1184,39 +1184,126 @@
           </div>
         </div>
 
-        <!-- Order Book Liquidity Clusters Card -->
-        <div class="card panel" data-mobile-tab="book">
-          <div class="panel-header">
-            <h2>Стакан: крупные заявки и зоны</h2>
-            <div class="btn-group tiny" id="book-mode-group">
-              <button class="btn-seg active" data-bmode="all">Все + Зоны</button>
-              <button class="btn-seg" data-bmode="zones">Только зоны S/R</button>
+        <!-- MetaScalp-Style Real-Time DOM (Order Book + Live Ticks + 5m Clusters + Surge Audio Alerts) -->
+        <div class="card panel dom-card" id="dom-card" data-mobile-tab="book">
+          <div class="dom-header">
+            <div class="dom-title-row">
+              <h2>Стакан • MetaScalp</h2>
+              <span class="dom-meta-pill" id="dom-step-pill" title="Текущий шаг группировки цены">Шаг: —</span>
+              <span class="dom-meta-pill tps" id="dom-tps-pill" title="Сделок в секунду (3с)">0/с</span>
+            </div>
+            <div class="dom-tools-row">
+              <div class="btn-group tiny" id="dom-mult-group" title="Шаг группировки заявок (как в MetaScalp)">
+                <button type="button" class="btn-seg active" data-dmult="1">x1</button>
+                <button type="button" class="btn-seg" data-dmult="2">x2</button>
+                <button type="button" class="btn-seg" data-dmult="5">x5</button>
+                <button type="button" class="btn-seg" data-dmult="10">x10</button>
+                <button type="button" class="btn-seg" data-dmult="25">x25</button>
+              </div>
+              <button type="button" class="btn-dom-ico" id="btn-dom-sound" title="Включить / выключить звуковые сигналы паттернов">🔇</button>
+              <button type="button" class="btn-dom-ico" id="btn-dom-cfg" title="Настройки крупных заявок и звуков паттернов">⚙</button>
             </div>
           </div>
 
-          <div class="imbalance-wrap">
+          <!-- Collapsible MetaScalp Settings (Large Order Threshold + Pattern Audio Controls) -->
+          <div class="dom-settings-bar hidden" id="dom-settings-bar">
+            <div class="dom-cfg-line">
+              <span>🟡 Крупный ордер (🟣 Мега = 2.5×)</span>
+              <select id="dom-large-sel" class="dom-mini-select">
+                <option value="0">Авто (по монете)</option>
+                <option value="25000">От $25K</option>
+                <option value="50000">От $50K</option>
+                <option value="100000">От $100K</option>
+                <option value="250000">От $250K</option>
+                <option value="500000">От $500K</option>
+                <option value="1000000">От $1M</option>
+                <option value="2000000">От $2M</option>
+              </select>
+            </div>
+            <div class="dom-cfg-line">
+              <span>🔊 Громкость сигналов</span>
+              <div class="dom-vol-wrap">
+                <input type="range" id="dom-snd-vol-rng" min="10" max="100" step="5" value="75" />
+                <span id="dom-snd-vol-lbl">75%</span>
+              </div>
+            </div>
+            <div class="dom-snd-grid">
+              <div class="dom-snd-item">
+                <label><input type="checkbox" id="dom-snd-buy" checked /> 🟢 Всплеск покупок</label>
+                <button type="button" class="dom-snd-test" data-test-snd="buy_surge" title="Прослушать звук">▶</button>
+              </div>
+              <div class="dom-snd-item">
+                <label><input type="checkbox" id="dom-snd-sell" checked /> 🔴 Всплеск продаж</label>
+                <button type="button" class="dom-snd-test" data-test-snd="sell_surge" title="Прослушать звук">▶</button>
+              </div>
+              <div class="dom-snd-item">
+                <label><input type="checkbox" id="dom-snd-vol" checked /> ⚡ Аномал. объём</label>
+                <button type="button" class="dom-snd-test" data-test-snd="vol_climax" title="Прослушать звук">▶</button>
+              </div>
+              <div class="dom-snd-item">
+                <label><input type="checkbox" id="dom-snd-wall" checked /> 🧱 Плотность у цены</label>
+                <button type="button" class="dom-snd-test" data-test-snd="whale_bid" title="Прослушать звук">▶</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Real-Time 3s Volume Surge Meter & Active Pattern Banner -->
+          <div class="dom-surge-bar neutral" id="dom-surge-bar">
+            <div class="dom-surge-top">
+              <span class="dom-surge-title" id="dom-surge-title">Импульс 3с: спокойно</span>
+              <span class="dom-surge-ratio mono" id="dom-surge-ratio">0.0×</span>
+            </div>
+            <div class="dom-surge-meter">
+              <div class="dom-surge-buy" id="dom-surge-buy" style="width: 50%"></div>
+            </div>
+            <div class="dom-surge-sub">
+              <span class="bull-text" id="dom-surge-buy-lbl">Buy: $0</span>
+              <span class="dom-surge-detail" id="dom-surge-detail">Ожидание всплесков</span>
+              <span class="bear-text" id="dom-surge-sell-lbl">Sell: $0</span>
+            </div>
+          </div>
+
+          <!-- Recent Detected Surge / Wall Pattern Chips -->
+          <div class="dom-pat-log hidden" id="dom-pat-log"></div>
+
+          <!-- 3-Column MetaScalp Ladder: 5m Clusters | Live Ticks (Bubbles) | Depth Orders & Price -->
+          <div class="dom-workspace" id="dom-workspace">
+            <div class="dom-col-heads">
+              <span>Кластер 5м</span>
+              <span>Тики</span>
+              <span>Заявки / Цена</span>
+            </div>
+            <div class="dom-half asks" id="dom-asks">
+              <div class="empty-msg">Подключение к стакану MEXC...</div>
+            </div>
+            <div class="dom-spread-bar" id="dom-spread-bar">
+              <span class="dom-mid-price mono" id="dom-mid-price">—</span>
+              <span class="dom-spread-val mono" id="dom-spread-val">Спред: —</span>
+              <span class="dom-imb-badge mono" id="dom-imb-badge">50/50</span>
+            </div>
+            <div class="dom-half bids" id="dom-bids"></div>
+          </div>
+
+          <!-- Compact Imbalance & Top Walls Footer -->
+          <div class="imbalance-wrap dom-foot-imb">
             <div class="tug-labels">
-              <span class="bull-text">Покупатели (Bids): <strong id="book-bid-total">—</strong></span>
-              <span class="bear-text">Продавцы (Asks): <strong id="book-ask-total">—</strong></span>
+              <span class="bull-text">Bids: <strong id="book-bid-total">—</strong></span>
+              <span class="bear-text">Asks: <strong id="book-ask-total">—</strong></span>
             </div>
             <div class="mini-bar">
               <div id="book-imb-bar" class="mini-bar-fill" style="width: 50%"></div>
             </div>
           </div>
 
-          <div class="walls-summary">
+          <div class="walls-summary dom-foot-walls">
             <div class="wall-pill ask">
-              <span class="wall-lbl">Стена продаж (отбой ↓)</span>
+              <span class="wall-lbl">Плита SELL ↓</span>
               <strong id="top-ask-wall">—</strong>
             </div>
             <div class="wall-pill bid">
-              <span class="wall-lbl">Стена покупок (отскок ↑)</span>
+              <span class="wall-lbl">Плита BUY ↑</span>
               <strong id="top-bid-wall">—</strong>
             </div>
-          </div>
-
-          <div class="book-ladder" id="book-ladder">
-            <div class="empty-msg">Загрузка стакана MEXC...</div>
           </div>
         </div>
       </aside>
@@ -1288,6 +1375,6 @@
     <div id="pwa-toast" class="pwa-toast hidden"></div>
   </div>
 
-  <script src="/static/app.js?v=40"></script>
+  <script src="/static/app.js?v=41"></script>
 </body>
 </html>

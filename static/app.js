@@ -4468,107 +4468,385 @@
       .join("");
   }
 
+  // ------------------------------------------------------------------
+  // MetaScalp-Style Real-Time DOM Engine + Web Audio Pattern Alerts
+  // ------------------------------------------------------------------
+  const DOM_CFG_KEY = "mexc_radar_dom_cfg_v1";
+  let domCfg = {
+    mult: 1,
+    soundOn: false,
+    volume: 75,
+    largeUsd: 0,
+    sndBuy: true,
+    sndSell: true,
+    sndVol: true,
+    sndWall: true,
+  };
+  try {
+    const savedDom = JSON.parse(localStorage.getItem(DOM_CFG_KEY) || "null");
+    if (savedDom && typeof savedDom === "object") domCfg = { ...domCfg, ...savedDom };
+  } catch (_) {}
+
+  function saveDomCfg() {
+    try {
+      localStorage.setItem(DOM_CFG_KEY, JSON.stringify(domCfg));
+    } catch (_) {}
+  }
+
+  let domAudioCtx = null;
+  function getDomAudioCtx() {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return null;
+    if (!domAudioCtx) domAudioCtx = new Ctx();
+    if (domAudioCtx.state === "suspended") {
+      domAudioCtx.resume().catch(() => {});
+    }
+    return domAudioCtx;
+  }
+
+  function playDomPatternSound(kind, force = false) {
+    if (!force) {
+      if (!domCfg.soundOn) return;
+      if (kind === "buy_surge" && !domCfg.sndBuy) return;
+      if (kind === "sell_surge" && !domCfg.sndSell) return;
+      if (kind === "vol_climax" && !domCfg.sndVol) return;
+      if ((kind === "whale_bid" || kind === "whale_ask") && !domCfg.sndWall) return;
+    }
+    const ctx = getDomAudioCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const vol = Math.max(0.05, Math.min(1, Number(domCfg.volume || 75) / 100)) * 0.24;
+
+    const tone = (freq, startOff, dur, type = "triangle", gainMul = 1.0) => {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, now + startOff);
+      g.gain.setValueAtTime(0.0001, now + startOff);
+      g.gain.exponentialRampToValueAtTime(Math.max(0.001, vol * gainMul), now + startOff + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + startOff + dur);
+      osc.connect(g);
+      g.connect(ctx.destination);
+      osc.start(now + startOff);
+      osc.stop(now + startOff + dur + 0.02);
+    };
+
+    if (kind === "buy_surge") {
+      // Bright ascending major chime (buying burst!)
+      tone(523.25, 0.0, 0.13, "triangle", 1.0);
+      tone(659.25, 0.07, 0.14, "sine", 0.9);
+      tone(783.99, 0.14, 0.2, "triangle", 1.05);
+    } else if (kind === "sell_surge") {
+      // Sharp descending alert (selling burst!)
+      tone(440.0, 0.0, 0.13, "sawtooth", 0.55);
+      tone(349.23, 0.08, 0.14, "triangle", 0.95);
+      tone(261.63, 0.16, 0.22, "triangle", 1.0);
+    } else if (kind === "vol_climax") {
+      // Energetic double-pulse abnormal volume alert
+      tone(659.25, 0.0, 0.09, "triangle", 0.95);
+      tone(659.25, 0.11, 0.09, "triangle", 0.95);
+      tone(987.77, 0.22, 0.18, "sine", 1.05);
+    } else if (kind === "whale_ask") {
+      // High resonant sonar ping (big sell wall near price)
+      tone(1174.66, 0.0, 0.16, "sine", 0.9);
+      tone(880.0, 0.1, 0.22, "sine", 0.75);
+    } else {
+      // Warm emerald sonar ping (big buy wall near price)
+      tone(783.99, 0.0, 0.16, "sine", 0.9);
+      tone(1046.5, 0.1, 0.22, "sine", 0.8);
+    }
+  }
+
+  function fmtDomUsd(v) {
+    const a = Math.abs(Number(v || 0));
+    if (a >= 1_000_000) return `$${(a / 1_000_000).toFixed(2)}M`;
+    if (a >= 10_000) return `$${Math.round(a / 1_000)}K`;
+    if (a >= 1_000) return `$${(a / 1_000).toFixed(1)}K`;
+    return `$${Math.round(a)}`;
+  }
+
+  function syncDomControlsUi() {
+    const sndBtn = $("btn-dom-sound");
+    if (sndBtn) {
+      sndBtn.textContent = domCfg.soundOn ? "🔊" : "🔇";
+      sndBtn.classList.toggle("active", domCfg.soundOn);
+      sndBtn.title = domCfg.soundOn
+        ? "Звуковые сигналы паттернов ВКЛ (нажмите, чтобы выключить)"
+        : "Звуковые сигналы паттернов ВЫКЛ (нажмите, чтобы включить)";
+    }
+    $("dom-mult-group")?.querySelectorAll("button[data-dmult]").forEach((b) => {
+      b.classList.toggle("active", Number(b.dataset.dmult) === Number(domCfg.mult));
+    });
+    if ($("dom-large-sel")) $("dom-large-sel").value = String(domCfg.largeUsd || 0);
+    if ($("dom-snd-vol-rng")) $("dom-snd-vol-rng").value = String(domCfg.volume || 75);
+    if ($("dom-snd-vol-lbl")) $("dom-snd-vol-lbl").textContent = `${domCfg.volume || 75}%`;
+    if ($("dom-snd-buy")) $("dom-snd-buy").checked = Boolean(domCfg.sndBuy);
+    if ($("dom-snd-sell")) $("dom-snd-sell").checked = Boolean(domCfg.sndSell);
+    if ($("dom-snd-vol")) $("dom-snd-vol").checked = Boolean(domCfg.sndVol);
+    if ($("dom-snd-wall")) $("dom-snd-wall").checked = Boolean(domCfg.sndWall);
+  }
+  syncDomControlsUi();
+
+  const prevDomVolMap = new Map();
+  let lastDomSymbol = "";
+  let prevDomMidPx = 0;
+  let lastDomPatId = "";
+  let domPatHistory = [];
+
+  function renderDomPatternLog() {
+    const el = $("dom-pat-log");
+    if (!el) return;
+    if (!domPatHistory.length) {
+      el.classList.add("hidden");
+      return;
+    }
+    el.classList.remove("hidden");
+    const icons = {
+      buy_surge: "🔥",
+      sell_surge: "💥",
+      vol_climax: "⚡",
+      whale_bid: "🧱",
+      whale_ask: "🧱",
+    };
+    el.innerHTML = domPatHistory
+      .map(
+        (p) =>
+          `<span class="dom-pat-chip ${p.kind}">${icons[p.kind] || "•"} ${escapeHtml(p.title)} <small>${fmtTime(p.ts)}</small></span>`
+      )
+      .join("");
+  }
+
   function renderLiquidityBook(liq, zones = []) {
-    $("book-bid-total").textContent = liq.bid_total_fmt || "—";
-    $("book-ask-total").textContent = liq.ask_total_fmt || "—";
-    $("book-imb-bar").style.width = `${liq.imbalance_pct ?? 50}%`;
+    if ($("book-bid-total")) $("book-bid-total").textContent = liq.bid_total_fmt || "—";
+    if ($("book-ask-total")) $("book-ask-total").textContent = liq.ask_total_fmt || "—";
+    if ($("book-imb-bar")) $("book-imb-bar").style.width = `${liq.imbalance_pct ?? 50}%`;
 
     const aw = liq.top_ask_wall;
     const bw = liq.top_bid_wall;
-    $("top-ask-wall").textContent = aw
-      ? `${fmtPrice(aw.price)} (${aw.total_fmt}, ${aw.dist_pct >= 0 ? "+" : ""}${aw.dist_pct}%)`
-      : "—";
-    $("top-bid-wall").textContent = bw
-      ? `${fmtPrice(bw.price)} (${bw.total_fmt}, ${bw.dist_pct}%)`
-      : "—";
+    if ($("top-ask-wall")) {
+      $("top-ask-wall").textContent = aw
+        ? `${fmtPrice(aw.price)} (${aw.total_fmt})`
+        : "—";
+    }
+    if ($("top-bid-wall")) {
+      $("top-bid-wall").textContent = bw
+        ? `${fmtPrice(bw.price)} (${bw.total_fmt})`
+        : "—";
+    }
 
-    const ladder = $("book-ladder");
-    const clusters = liq.clusters || [];
-    const zoneWalls = liq.zone_walls || [];
+    const asksEl = $("dom-asks");
+    const bidsEl = $("dom-bids");
+    if (!asksEl || !bidsEl) return;
 
-    if (state.bookMode === "zones") {
-      if (!zones.length) {
-        ladder.innerHTML = `<div class="empty-msg">Загрузка зон поддержки и сопротивления...</div>`;
-        return;
+    // Reset pattern log & volume flash cache when user switches coin
+    if (state.symbol !== lastDomSymbol) {
+      lastDomSymbol = state.symbol;
+      prevDomVolMap.clear();
+      prevDomMidPx = 0;
+      lastDomPatId = "";
+      domPatHistory = [];
+      renderDomPatternLog();
+    }
+
+    const dom = liq.dom;
+    if (!dom || (!dom.asks?.length && !dom.bids?.length)) {
+      asksEl.innerHTML = `<div class="empty-msg">Загрузка живого стакана MEXC...</div>`;
+      bidsEl.innerHTML = "";
+      return;
+    }
+
+    const baseStep = Math.max(1e-9, Number(dom.base_step || 1));
+    const mult = Math.max(1, Number(domCfg.mult || 1));
+    const step = baseStep * mult;
+    const dec = getPriceDecimals(dom.mid || state.lastFutPrice || 1, false);
+    const snapAsk = (p) => Number((Math.ceil(p / step - 1e-9) * step).toFixed(dec + 1));
+    const snapBid = (p) => Number((Math.floor(p / step + 1e-9) * step).toFixed(dec + 1));
+
+    const fmtStep = (s) => {
+      if (s >= 10) return String(Math.round(s));
+      if (s >= 1) return Number(s.toFixed(2)).toString();
+      return Number(s.toFixed(Math.max(2, dec + 1))).toString();
+    };
+    if ($("dom-step-pill")) $("dom-step-pill").textContent = `Шаг: ${fmtStep(step)}`;
+    const surge = dom.surge || {};
+    if ($("dom-tps-pill")) $("dom-tps-pill").textContent = `${Number(surge.tps_3s || 0).toFixed(1)}/с`;
+
+    // 1. Update Live 3-second Volume Surge Meter + Active Pattern Banner + Sound Trigger
+    const surgeBar = $("dom-surge-bar");
+    const pat = surge.pattern || null;
+    if (pat && pat.id && pat.id !== lastDomPatId) {
+      lastDomPatId = pat.id;
+      domPatHistory.unshift(pat);
+      if (domPatHistory.length > 5) domPatHistory.length = 5;
+      renderDomPatternLog();
+      playDomPatternSound(pat.kind, false);
+    }
+
+    if (surgeBar) {
+      const ratio = Number(surge.ratio || 0);
+      const buyPct = Math.max(0, Math.min(100, Number(surge.buy_pct ?? 50)));
+      const cls = pat ? pat.kind : (ratio >= 1.8 ? (buyPct >= 62 ? "buy_surge" : buyPct <= 38 ? "sell_surge" : "vol_climax") : "neutral");
+      surgeBar.className = `dom-surge-bar ${cls}`;
+      if ($("dom-surge-buy")) $("dom-surge-buy").style.width = `${buyPct}%`;
+      if ($("dom-surge-ratio")) $("dom-surge-ratio").textContent = `${ratio.toFixed(1)}×`;
+      if ($("dom-surge-buy-lbl")) $("dom-surge-buy-lbl").textContent = `Buy: ${fmtDomUsd(surge.buy_3s || 0)}`;
+      if ($("dom-surge-sell-lbl")) $("dom-surge-sell-lbl").textContent = `Sell: ${fmtDomUsd(surge.sell_3s || 0)}`;
+      const patIcons = { buy_surge: "🔥", sell_surge: "💥", vol_climax: "⚡", whale_bid: "🧱", whale_ask: "🧱" };
+      if (pat) {
+        if ($("dom-surge-title")) $("dom-surge-title").textContent = `${patIcons[pat.kind] || "★"} ${pat.title}`;
+        if ($("dom-surge-detail")) $("dom-surge-detail").textContent = pat.detail || "";
+      } else {
+        const mood = ratio >= 1.8
+          ? (buyPct >= 62 ? "Напор покупателей ↑" : buyPct <= 38 ? "Давление продавцов ↓" : "Высокая активность")
+          : "Импульс 3с: спокойно";
+        if ($("dom-surge-title")) $("dom-surge-title").textContent = mood;
+        if ($("dom-surge-detail")) $("dom-surge-detail").textContent = `3с: ${fmtDomUsd(surge.total_3s || 0)} (${buyPct.toFixed(0)}% buy)`;
       }
-      const zHash = "z:" + zones.map((z) => `${z.id}:${z.ob_liquidity_fmt}:${z.dist_pct}:${(z.top_orders || []).length}`).join("|");
-      if (zHash === state.lastBookHash) return;
-      state.lastBookHash = zHash;
+    }
 
-      ladder.innerHTML = zones
-        .map((z) => {
-          const orders = z.top_orders || [];
-          const chips = orders.length
-            ? orders
-                .map(
-                  (o) =>
-                    `<span class="order-chip ${o.side}">${o.side === "bid" ? "BUY" : "SELL"} ${escapeHtml(o.total_fmt)} @ ${fmtPrice(o.price)} <small>(Ф:${escapeHtml(o.fut_fmt)} С:${escapeHtml(o.spot_fmt)})</small></span>`
-                )
-                .join("")
-            : `<span class="book-split-txt">Крупных плит в стакане сейчас нет</span>`;
+    // 2. Group Raw Futures Asks & Bids by active MetaScalp Step
+    const askMap = new Map();
+    for (const [p, u] of dom.asks || []) {
+      const bk = snapAsk(p);
+      askMap.set(bk, (askMap.get(bk) || 0) + u);
+    }
+    const bidMap = new Map();
+    for (const [p, u] of dom.bids || []) {
+      const bk = snapBid(p);
+      bidMap.set(bk, (bidMap.get(bk) || 0) + u);
+    }
+
+    const ROWS_PER_SIDE = 13;
+    const askRows = Array.from(askMap.entries())
+      .sort((a, b) => a[0] - b[0])
+      .slice(0, ROWS_PER_SIDE)
+      .reverse(); // high -> low down to spread
+    const bidRows = Array.from(bidMap.entries())
+      .sort((a, b) => b[0] - a[0])
+      .slice(0, ROWS_PER_SIDE); // high -> low away from spread
+
+    // 3. Group 5m Executed Volume Clusters into the same step buckets
+    const clusMap = new Map();
+    let maxClus = 1;
+    for (const cl of dom.clusters || []) {
+      const bk = cl.p >= (dom.mid || 0) ? snapAsk(cl.p) : snapBid(cl.p);
+      const cur = clusMap.get(bk) || { b: 0, s: 0, t: 0 };
+      cur.b += cl.b || 0;
+      cur.s += cl.s || 0;
+      cur.t += cl.t || 0;
+      clusMap.set(bk, cur);
+    }
+    for (const v of clusMap.values()) {
+      if (v.t > maxClus) maxClus = v.t;
+    }
+
+    // 4. Map recent real-time market trades into row-aligned MetaScalp Tick Bubbles
+    const tickMap = new Map();
+    const nowMs = Date.now();
+    const trades = dom.trades || [];
+    const whaleTradeUsd = Math.max(5_000, Number(state.snapshot?.thresholds?.fut_whale_usd || 25_000));
+    for (let i = Math.max(0, trades.length - 18); i < trades.length; i++) {
+      const tr = trades[i];
+      if (nowMs - (tr.t || 0) > 12000) continue;
+      const bk = tr.s === "b" ? snapAsk(tr.p) : snapBid(tr.p);
+      const cur = tickMap.get(bk) || { b: 0, s: 0, lastSide: tr.s };
+      if (tr.s === "b") cur.b += tr.u || 0;
+      else cur.s += tr.u || 0;
+      cur.lastSide = tr.s;
+      tickMap.set(bk, cur);
+    }
+
+    // 5. Large Order (Yellow) & Mega Wall (Magenta) thresholds calibrated directly on grouped visible rows!
+    const visUsds = [...askRows.map((r) => r[1]), ...bidRows.map((r) => r[1])].sort((a, b) => a - b);
+    const visMed = visUsds.length ? visUsds[Math.floor(visUsds.length * 0.5)] : 50_000;
+    const visP85 = visUsds.length ? visUsds[Math.min(visUsds.length - 1, Math.floor(visUsds.length * 0.85))] : 120_000;
+    const autoLarge = Math.max(5_000, visMed * 1.75, visP85 * 1.02);
+    const largeTh = domCfg.largeUsd > 0 ? Number(domCfg.largeUsd) : autoLarge;
+    const megaTh = largeTh * 1.95;
+    let maxVisUsd = 1;
+    for (const [, u] of askRows) if (u > maxVisUsd) maxVisUsd = u;
+    for (const [, u] of bidRows) if (u > maxVisUsd) maxVisUsd = u;
+
+    // Helper: check if price level sits inside any active S/R zone
+    const zoneTagFor = (px) => {
+      for (const z of zones) {
+        if (px >= z.low && px <= z.high) return z.type === "support" ? "zone-sup" : "zone-res";
+      }
+      return "";
+    };
+
+    const renderSideRows = (rows, side) =>
+      rows
+        .map(([px, usd]) => {
+          const wPct = Math.max(3, Math.min(100, Math.round((usd / maxVisUsd) * 100)));
+          const tierCls = usd >= megaTh ? "tier-mega" : usd >= largeTh ? "tier-large" : "";
+          const tierIco = usd >= megaTh ? "🔥" : usd >= largeTh ? "🧱" : "";
+          const vKey = `${side}-${px}`;
+          const prevU = prevDomVolMap.get(vKey) || 0;
+          const flashCls = prevU > 0 && usd >= prevU * 1.45 && usd >= largeTh * 0.45 ? "flash-add" : "";
+          prevDomVolMap.set(vKey, usd);
+
+          const zCls = zoneTagFor(px);
+
+          // Col 1: 5m cluster
+          const cl = clusMap.get(px);
+          let clHtml = "";
+          if (cl && cl.t >= 500) {
+            const cw = Math.max(8, Math.min(100, Math.round((cl.t / maxClus) * 100)));
+            const isPos = cl.b >= cl.s;
+            const hotCls = cl.t >= maxClus * 0.65 ? "hot" : "";
+            clHtml = `<div class="dom-clus-fill ${isPos ? "pos" : "neg"}" style="width:${cw}%"></div><span class="dom-clus-txt ${hotCls}">${fmtDomUsd(cl.t)}</span>`;
+          }
+
+          // Col 2: Live MetaScalp Tick Bubble
+          const tk = tickMap.get(px);
+          let tkHtml = "";
+          if (tk && (tk.b > 0 || tk.s > 0)) {
+            const dominantBuy = tk.b >= tk.s;
+            const tUsd = dominantBuy ? tk.b : tk.s;
+            const isWhale = tUsd >= whaleTradeUsd;
+            tkHtml = `<span class="dom-bubble ${dominantBuy ? "buy" : "sell"} ${isWhale ? "whale" : ""}">${fmtDomUsd(tUsd)}</span>`;
+          }
+
           return `
-            <div class="zone-book-card ${z.type}">
-              <div class="zone-top">
-                <span class="zone-range">${fmtPrice(z.low)} — ${fmtPrice(z.high)}</span>
-                <span class="book-zone-pill ${z.type}">${escapeHtml(z.type_ru)} ${z.strength}% (${z.dist_pct >= 0 ? "+" : ""}${z.dist_pct}%)</span>
+            <div class="dom-row ${side} ${tierCls} ${flashCls} ${zCls}">
+              <div class="dom-c-clus">${clHtml}</div>
+              <div class="dom-c-tick">${tkHtml}</div>
+              <div class="dom-c-book">
+                <div class="dom-depth-bar" style="width:${wPct}%"></div>
+                <span class="dom-vol">${tierIco}${fmtDomUsd(usd)}</span>
+                <span class="dom-px">${fmtPrice(px).replace("$", "")}</span>
               </div>
-              <div class="zone-book-orders">${chips}</div>
-              <div class="bounce-reason-txt">${escapeHtml(z.bounce_reason || "")}</div>
             </div>
           `;
         })
         .join("");
-      return;
+
+    asksEl.innerHTML = renderSideRows(askRows, "ask");
+    bidsEl.innerHTML = renderSideRows(bidRows, "bid");
+
+    // Keep prevDomVolMap lean
+    if (prevDomVolMap.size > 400) prevDomVolMap.clear();
+
+    // 6. Update Live Spread & Mid Price Center Divider
+    const midEl = $("dom-mid-price");
+    const curMid = Number(state.lastFutPrice || dom.mid || 0);
+    if (midEl && curMid > 0) {
+      midEl.textContent = fmtPrice(curMid);
+      if (prevDomMidPx > 0 && curMid !== prevDomMidPx) {
+        midEl.className = `dom-mid-price mono ${curMid > prevDomMidPx ? "up" : "dn"}`;
+      }
+      prevDomMidPx = curMid;
     }
-
-    if (!clusters.length) {
-      ladder.innerHTML = `<div class="empty-msg">Загрузка стакана...</div>`;
-      return;
+    if ($("dom-spread-val")) {
+      const sp = Number(dom.spread || 0);
+      const spPct = Number(dom.spread_pct || 0);
+      $("dom-spread-val").textContent = `Спред: ${spPct.toFixed(3)}%`;
     }
-
-    // Merge near-price top asks/bids WITH all big resting orders inside S/R zones!
-    const nearAsks = clusters.filter((c) => c.side === "ask" && Math.abs(c.dist_pct) <= 2.6).slice(-6);
-    const nearBids = clusters.filter((c) => c.side === "bid" && Math.abs(c.dist_pct) <= 2.6).slice(0, 6);
-    const mergedMap = new Map();
-    for (const c of [...zoneWalls, ...nearAsks, ...nearBids]) {
-      mergedMap.set(`${c.side}-${c.price}`, c);
+    if ($("dom-imb-badge")) {
+      const imb = Math.round(Number(liq.imbalance_pct ?? 50));
+      $("dom-imb-badge").textContent = `${imb}/${100 - imb}`;
     }
-    const rows = Array.from(mergedMap.values()).sort((a, b) => b.price - a.price);
-
-    const hash = "a:" + rows.map((c) => `${c.price}:${c.total_fmt}:${c.zone_type || ""}:${c.bounce_hint || ""}`).join("|");
-    if (hash === state.lastBookHash) return;
-    state.lastBookHash = hash;
-
-    ladder.innerHTML = rows
-      .map((c) => {
-        const wPct = Math.round(c.intensity * 100);
-        const colCls = c.side === "bid" ? "bull-text" : "bear-text";
-        const zoneCls = c.zone_type === "support"
-          ? "in-support"
-          : c.zone_type === "resistance"
-          ? "in-resistance"
-          : "";
-        const zoneSub = c.zone_badge
-          ? `
-            <div class="ladder-zone-sub">
-              <span class="book-zone-pill ${c.zone_type}">${escapeHtml(c.zone_badge)} • ${escapeHtml(c.bounce_hint || "")}</span>
-              <span class="book-split-txt">Ф:${escapeHtml(c.fut_fmt || "$0")} С:${escapeHtml(c.spot_fmt || "$0")}</span>
-            </div>
-          `
-          : "";
-        return `
-          <div class="ladder-row ${c.side} ${c.is_wall ? "wall" : ""} ${zoneCls}">
-            <div class="ladder-bg" style="width:${wPct}%"></div>
-            <div class="ladder-main">
-              <span class="${colCls}">${fmtPrice(c.price)}</span>
-              <span class="ladder-dist">${c.dist_pct >= 0 ? "+" : ""}${c.dist_pct.toFixed(2)}%${c.is_wall ? " • ПЛИТА" : ""}</span>
-              <span class="ladder-amt">${escapeHtml(c.total_fmt)}</span>
-            </div>
-            ${zoneSub}
-          </div>
-        `;
-      })
-      .join("");
   }
 
   // ------------------------------------------------------------------
@@ -4740,15 +5018,69 @@
     if (state.snapshot?.dominance) renderFlowCompare(state.snapshot.dominance);
   });
 
-  $("book-mode-group").addEventListener("click", (e) => {
-    const btn = e.target.closest("button[data-bmode]");
+  // MetaScalp DOM Controls (Step Multiplier, Sound Toggle, Large Order Threshold, Pattern Test)
+  $("dom-mult-group")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-dmult]");
     if (!btn) return;
-    state.bookMode = btn.dataset.bmode;
-    state.lastBookHash = "";
-    $("book-mode-group").querySelectorAll("button").forEach((b) => b.classList.toggle("active", b === btn));
+    domCfg.mult = Number(btn.dataset.dmult || 1);
+    saveDomCfg();
+    syncDomControlsUi();
     if (state.snapshot) {
       renderLiquidityBook(state.snapshot.liquidity || {}, state.snapshot.structure?.zones || []);
     }
+  });
+
+  $("btn-dom-sound")?.addEventListener("click", () => {
+    domCfg.soundOn = !domCfg.soundOn;
+    saveDomCfg();
+    syncDomControlsUi();
+    if (domCfg.soundOn) {
+      playDomPatternSound("whale_bid", true);
+    }
+  });
+
+  $("btn-dom-cfg")?.addEventListener("click", () => {
+    const bar = $("dom-settings-bar");
+    if (!bar) return;
+    const isHidden = bar.classList.toggle("hidden");
+    $("btn-dom-cfg")?.classList.toggle("active", !isHidden);
+  });
+
+  $("dom-large-sel")?.addEventListener("change", (e) => {
+    domCfg.largeUsd = Number(e.target.value || 0);
+    saveDomCfg();
+    if (state.snapshot) {
+      renderLiquidityBook(state.snapshot.liquidity || {}, state.snapshot.structure?.zones || []);
+    }
+  });
+
+  $("dom-snd-vol-rng")?.addEventListener("input", (e) => {
+    domCfg.volume = Number(e.target.value || 75);
+    if ($("dom-snd-vol-lbl")) $("dom-snd-vol-lbl").textContent = `${domCfg.volume}%`;
+    saveDomCfg();
+  });
+
+  [
+    ["dom-snd-buy", "sndBuy"],
+    ["dom-snd-sell", "sndSell"],
+    ["dom-snd-vol", "sndVol"],
+    ["dom-snd-wall", "sndWall"],
+  ].forEach(([elId, cfgKey]) => {
+    $(elId)?.addEventListener("change", (e) => {
+      domCfg[cfgKey] = Boolean(e.target.checked);
+      saveDomCfg();
+    });
+  });
+
+  $("dom-settings-bar")?.addEventListener("click", (e) => {
+    const tBtn = e.target.closest("button[data-test-snd]");
+    if (!tBtn) return;
+    if (!domCfg.soundOn) {
+      domCfg.soundOn = true;
+      saveDomCfg();
+      syncDomControlsUi();
+    }
+    playDomPatternSound(tBtn.dataset.testSnd, true);
   });
 
   $("osc-mode-group").addEventListener("click", (e) => {
