@@ -11,7 +11,7 @@
   <link rel="manifest" href="/manifest.json?v=16" />
   <link rel="icon" type="image/png" href="/static/favicon.png?v=16" />
   <link rel="apple-touch-icon" href="/static/icon-192.png?v=16" />
-  <link rel="stylesheet" href="/static/styles.css?v=43" />
+  <link rel="stylesheet" href="/static/styles.css?v=44" />
   <script src="https://unpkg.com/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js"></script>
 </head>
 <body data-mtab="chart">
@@ -722,7 +722,7 @@
         <div class="drawer-title-wrap">
           <span class="drawer-title-ico">🪙</span>
           <div>
-            <h2>Фьючерсы MEXC</h2>
+            <h2 id="coin-drawer-title">Фьючерсы MEXC</h2>
             <div class="drawer-sub" id="coin-catalog-sub">Все фьючерсные USDT-пары биржи MEXC</div>
           </div>
         </div>
@@ -730,6 +730,11 @@
       </div>
 
       <div class="coin-drawer-controls">
+        <div class="btn-group coin-ex-bar" id="coin-ex-group" title="Выбрать биржу">
+          <button type="button" class="btn-seg active" data-cex="mexc">MEXC Фьючерсы</button>
+          <button type="button" class="btn-seg" data-cex="okx">OKX Фьючерсы</button>
+        </div>
+
         <div class="coin-search-row">
           <div class="ind-search-wrap" style="margin-bottom:0;flex:1">
             <span>🔍</span>
@@ -762,8 +767,14 @@
         <!-- Minimalist Unified Chart & Drawing Toolbar -->
         <div class="toolbar unified card" data-mobile-tab="chart">
           <div class="toolbar-group">
+            <!-- Exchange Switcher (MEXC / OKX) -->
+            <div class="btn-group tiny exchange-switch" id="exchange-group" title="Переключить биржу (MEXC / OKX)">
+              <button type="button" class="btn-seg active" data-ex="mexc">MEXC</button>
+              <button type="button" class="btn-seg" data-ex="okx">OKX</button>
+            </div>
+
             <!-- Exchange Coin Selector Button -->
-            <button type="button" class="dd-trigger btn-coin-select" id="btn-coin-open" title="Выбрать любую монету на бирже MEXC (1100+ пар)">
+            <button type="button" class="dd-trigger btn-coin-select" id="btn-coin-open" title="Выбрать любую монету на бирже MEXC или OKX">
               <span class="coin-badge-dot">●</span>
               <span id="coin-current-label">BTC/USDT</span>
               <span class="dd-caret">▾</span>
@@ -1184,6 +1195,7 @@
           <div class="dom-header">
             <div class="dom-title-row">
               <h2>Стакан • MetaScalp</h2>
+              <span class="dom-ex-badge" id="dom-ex-badge">MEXC</span>
               <span class="dom-meta-pill" id="dom-step-pill" title="Текущий шаг группировки цены">Шаг: —</span>
               <span class="dom-meta-pill tps" id="dom-tps-pill" title="Сделок в секунду (3с)">0/с</span>
             </div>
@@ -1376,6 +1388,6 @@
     <div id="pwa-toast" class="pwa-toast hidden"></div>
   </div>
 
-  <script src="/static/app.js?v=43"></script>
+  <script src="/static/app.js?v=44"></script>
 </body>
 </html>

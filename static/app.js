@@ -2,14 +2,20 @@
 
 (() => {
   const SYMBOL_STORAGE_KEY = "mexc_radar_symbol_v1";
+  const EXCHANGE_STORAGE_KEY = "mexc_radar_exchange_v1";
   const FAV_COINS_KEY = "mexc_radar_fav_coins_v1";
   let savedSym = "BTC_USDT";
+  let savedEx = "mexc";
   try {
     const s = localStorage.getItem(SYMBOL_STORAGE_KEY);
     if (s && /^[A-Z0-9]+_USDT$/i.test(s)) savedSym = s.toUpperCase();
+    const ex = localStorage.getItem(EXCHANGE_STORAGE_KEY);
+    if (ex === "mexc" || ex === "okx") savedEx = ex;
   } catch (_) {}
 
   const state = {
+    exchange: savedEx,
+    loadedExchange: savedEx,
     symbol: savedSym,
     base: savedSym.replace(/_USDT$/i, ""),
     loadedSymbol: savedSym,
@@ -812,11 +818,14 @@
   async function fetchFundingHistory(tf) {
     const targetTf = tf || state.frTf;
     const targetSym = state.symbol;
+    const targetEx = state.exchange;
     try {
-      const resp = await fetch(`/api/funding?symbol=${encodeURIComponent(targetSym)}&tf=${targetTf}`);
+      const resp = await fetch(
+        `/api/funding?exchange=${encodeURIComponent(targetEx)}&symbol=${encodeURIComponent(targetSym)}&tf=${targetTf}`
+      );
       if (!resp.ok) return;
       const data = await resp.json();
-      if (targetTf !== state.frTf || targetSym !== state.symbol) return;
+      if (targetTf !== state.frTf || targetSym !== state.symbol || targetEx !== state.exchange) return;
       const pts = Array.isArray(data.points) ? data.points : [];
       fundingPoints = pts;
       if (pts.length) {
@@ -961,7 +970,7 @@
 
   async function loadOlderHistory() {
     if (state.loadingHistory || !state.hasMoreHistory || !state.candles.length) return;
-    const reqKey = `${state.symbol}-${state.market}-${state.tf}`;
+    const reqKey = `${state.exchange}-${state.symbol}-${state.market}-${state.tf}`;
     const oldestTime = state.candles[0].time;
     state.loadingHistory = true;
     const badge = $("hist-loading-badge");
@@ -972,15 +981,15 @@
 
     try {
       const resp = await fetch(
-        `/api/history?symbol=${encodeURIComponent(state.symbol)}&market=${state.market}&tf=${state.tf}&before=${oldestTime}`
+        `/api/history?exchange=${encodeURIComponent(state.exchange)}&symbol=${encodeURIComponent(state.symbol)}&market=${state.market}&tf=${state.tf}&before=${oldestTime}`
       );
       if (!resp.ok) {
         state.hasMoreHistory = false;
         return;
       }
       const data = await resp.json();
-      // Ignore stale response if user switched coin/timeframe/market while fetching
-      if (`${state.symbol}-${state.market}-${state.tf}` !== reqKey) return;
+      // Ignore stale response if user switched exchange/coin/timeframe/market while fetching
+      if (`${state.exchange}-${state.symbol}-${state.market}-${state.tf}` !== reqKey) return;
 
       const older = Array.isArray(data.candles) ? data.candles : [];
       if (!older.length) {
@@ -3508,7 +3517,8 @@
 
   // Full snapshot (called on initial load or coin/timeframe/market switch)
   function renderSnapshot(snap) {
-    // Ignore stale/out-of-order snapshots from a previous coin, timeframe, or market!
+    // Ignore stale/out-of-order snapshots from a previous exchange, coin, timeframe, or market!
+    if (snap.exchange && snap.exchange !== state.exchange) return;
     if (snap.symbol && snap.symbol !== state.symbol) return;
     if (snap.timeframe && snap.timeframe !== state.tf) return;
     if (snap.has_spot !== undefined) state.hasSpot = Boolean(snap.has_spot);
@@ -3522,6 +3532,7 @@
     if (badge && !state.loadingHistory) badge.classList.add("hidden");
 
     state.snapshot = snap;
+    state.loadedExchange = snap.exchange || state.exchange;
     if (snap.symbol) state.loadedSymbol = snap.symbol;
     if (snap.base) state.base = snap.base;
     if (snap.price_scale) state.priceScale = Number(snap.price_scale) || state.priceScale;
@@ -3539,7 +3550,7 @@
       const refPrice = snap.tickers?.futures?.price || candles[candles.length - 1].close;
       applyCoinPriceFormat(refPrice, state.lastCandleSetKey === "");
 
-      const setKey = `${snap.symbol || state.symbol}-${snap.market}-${snap.timeframe}`;
+      const setKey = `${snap.exchange || state.exchange}-${snap.symbol || state.symbol}-${snap.market}-${snap.timeframe}`;
       const isSwitch = !state.chartInitialized || state.lastCandleSetKey !== setKey;
       const prevRange = !isSwitch ? chart.timeScale().getVisibleLogicalRange() : null;
 
@@ -3647,7 +3658,9 @@
       fetchStateFallback();
       return;
     }
-    // CRITICAL: Drop stale in-flight ticks from a previous coin, timeframe, or market during switches!
+    // CRITICAL: Drop stale in-flight ticks from a previous exchange, coin, timeframe, or market during switches!
+    if (tick.exchange && tick.exchange !== state.exchange) return;
+    if (tick.exchange && state.loadedExchange && tick.exchange !== state.loadedExchange) return;
     if (tick.symbol && tick.symbol !== state.symbol) return;
     if (tick.symbol && state.loadedSymbol && tick.symbol !== state.loadedSymbol) return;
     if (tick.timeframe && tick.timeframe !== state.tf) return;
@@ -4688,9 +4701,10 @@
     const bidsEl = $("dom-bids");
     if (!asksEl || !bidsEl) return;
 
-    // Reset pattern log & volume flash cache when user switches coin
-    if (state.symbol !== lastDomSymbol) {
-      lastDomSymbol = state.symbol;
+    // Reset pattern log & volume flash cache when user switches exchange or coin
+    const domKey = `${state.exchange}:${state.symbol}`;
+    if (domKey !== lastDomSymbol) {
+      lastDomSymbol = domKey;
       prevDomVolMap.clear();
       prevDomMidPx = 0;
       lastDomPatId = "";
@@ -4907,11 +4921,12 @@
       clearTimeout(state.cfgFallbackTimer);
       state.cfgFallbackTimer = null;
     }
-    const wantKey = `${state.symbol}-${state.market}-${state.tf}`;
+    const wantKey = `${state.exchange}-${state.symbol}-${state.market}-${state.tf}`;
     if (state.ws && state.ws.readyState === WebSocket.OPEN) {
       state.ws.send(
         JSON.stringify({
           action: "config",
+          exchange: state.exchange,
           symbol: state.symbol,
           tf: state.tf,
           market: state.market,
@@ -4921,7 +4936,7 @@
       );
       // Safety fallback on flaky mobile connections: if WS snapshot doesn't land in 3.5s, fetch via REST
       state.cfgFallbackTimer = setTimeout(() => {
-        if (`${state.symbol}-${state.market}-${state.tf}` === wantKey && state.lastCandleSetKey !== wantKey) {
+        if (`${state.exchange}-${state.symbol}-${state.market}-${state.tf}` === wantKey && state.lastCandleSetKey !== wantKey) {
           fetchStateFallback();
         }
       }, 3500);
@@ -4933,7 +4948,7 @@
   async function fetchStateFallback() {
     try {
       const resp = await fetch(
-        `/api/state?symbol=${encodeURIComponent(state.symbol)}&tf=${state.tf}&market=${state.market}&hm_range=${state.hmRange}`
+        `/api/state?exchange=${encodeURIComponent(state.exchange)}&symbol=${encodeURIComponent(state.symbol)}&tf=${state.tf}&market=${state.market}&hm_range=${state.hmRange}`
       );
       if (resp.ok) {
         const data = await resp.json();
@@ -4953,13 +4968,14 @@
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
     const cid = encodeURIComponent(getAlertClientId());
     const sym = encodeURIComponent(state.symbol);
-    const url = `${proto}//${location.host}/ws?symbol=${sym}&tf=${state.tf}&market=${state.market}&hm_range=${state.hmRange}&cid=${cid}`;
+    const ex = encodeURIComponent(state.exchange);
+    const url = `${proto}//${location.host}/ws?exchange=${ex}&symbol=${sym}&tf=${state.tf}&market=${state.market}&hm_range=${state.hmRange}&cid=${cid}`;
     const ws = new WebSocket(url);
     state.ws = ws;
 
     ws.onopen = () => {
       $("conn-status").className = "conn-status live";
-      $("conn-text").textContent = "MEXC LIVE";
+      $("conn-text").textContent = "LIVE";
       syncAlertsToServer();
     };
 
@@ -4973,6 +4989,7 @@
           applyDeltaTick(msg);
           refreshAlertsLiveUi();
         } else if (msg.type === "event" && msg.data) {
+          if (msg.exchange && msg.exchange !== state.exchange) return;
           if (msg.symbol && msg.symbol !== state.symbol) return;
           state.events.unshift(msg.data);
           if (state.events.length > 50) state.events.pop();
@@ -8015,7 +8032,7 @@
   // ------------------------------------------------------------------
   function syncTvMobileBar() {
     const mLbl = $("tvb-market-label");
-    if (mLbl) mLbl.textContent = `${state.base} Фьюч`;
+    if (mLbl) mLbl.textContent = `${state.exchange.toUpperCase()} • ${state.base}`;
     const tLbl = $("tvb-tf-label");
     if (tLbl) tLbl.textContent = state.tf;
     const mdb = $("mobile-draw-bar");
@@ -8137,17 +8154,27 @@
   function syncCoinLabelsUi() {
     const sym = state.symbol;
     const base = state.base || sym.replace(/_USDT$/i, "");
-    const spotSym = `${base}USDT`;
+    const exName = state.exchange === "okx" ? "OKX" : "MEXC";
+    const futDisp = state.exchange === "okx" ? `${base}-USDT-SWAP` : sym;
+    const spotSym = state.exchange === "okx" ? `${base}-USDT` : `${base}USDT`;
 
     if ($("coin-current-label")) $("coin-current-label").textContent = `${base}/USDT`;
-    if ($("fut-ticker-label")) $("fut-ticker-label").textContent = `MEXC Фьючерсы (${sym})`;
-    if ($("spot-ticker-label")) $("spot-ticker-label").textContent = state.hasSpot ? `MEXC Спот (${spotSym})` : "MEXC Спот (нет)";
+    if ($("fut-ticker-label")) $("fut-ticker-label").textContent = `${exName} Фьючерсы (${futDisp})`;
+    if ($("spot-ticker-label")) $("spot-ticker-label").textContent = state.hasSpot ? `${exName} Спот (${spotSym})` : `${exName} Спот (нет)`;
     if ($("oi-price-lbl")) $("oi-price-lbl").textContent = `Цена ${base}`;
     if ($("oi-unit-lbl")) $("oi-unit-lbl").textContent = `OI (${base})`;
     if ($("fr-price-lbl")) $("fr-price-lbl").textContent = `Цена ${base}`;
-    if ($("flow-fut-lbl")) $("flow-fut-lbl").textContent = `Фьючерсы ${sym}`;
+    if ($("flow-fut-lbl")) $("flow-fut-lbl").textContent = `Фьючерсы ${futDisp}`;
     if ($("flow-spot-lbl")) $("flow-spot-lbl").textContent = state.hasSpot ? `Спот ${spotSym}` : "Спот (нет)";
-    document.title = `${base}/USDT Фьючерсы • RinTradeView`;
+    const domExBadge = $("dom-ex-badge");
+    if (domExBadge) {
+      domExBadge.textContent = exName;
+      domExBadge.classList.toggle("okx", state.exchange === "okx");
+    }
+    $("exchange-group")?.querySelectorAll("button[data-ex]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.ex === state.exchange);
+    });
+    document.title = `${base}/USDT • ${exName} • RinTradeView`;
 
     // Strictly Futures mode on chart
     state.market = "futures";
@@ -8179,28 +8206,46 @@
     return `$${Math.round(n)}`;
   }
 
+  const coinCatalogs = { mexc: [], okx: [] };
+  let browseExchange = state.exchange;
+
   function renderCoinList() {
     const listEl = $("coin-list");
     if (!listEl) return;
-    if (!coinCatalog.length) {
-      listEl.innerHTML = `<div class="empty-msg">Загрузка списка монет MEXC...</div>`;
+    const ex = browseExchange || state.exchange;
+    const exName = ex === "okx" ? "OKX" : "MEXC";
+    const curCat = coinCatalogs[ex] || [];
+
+    if ($("coin-drawer-title")) $("coin-drawer-title").textContent = `Фьючерсы ${exName}`;
+    $("coin-ex-group")?.querySelectorAll("button[data-cex]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.cex === ex);
+    });
+    const sub = $("coin-catalog-sub");
+    if (sub) {
+      sub.textContent = curCat.length
+        ? `${curCat.length} фьючерсных USDT-пар на ${exName}`
+        : `Все фьючерсные USDT-пары биржи ${exName}`;
+    }
+
+    if (!curCat.length) {
+      listEl.innerHTML = `<div class="empty-msg">Загрузка списка монет ${exName}...</div>`;
       return;
     }
 
     const q = ($("coin-search")?.value || "").trim().toUpperCase().replace("/", "_");
-    let items = coinCatalog;
+    let items = curCat;
     if (q) {
-      items = coinCatalog.filter((c) => c.base.includes(q) || c.symbol.includes(q));
+      items = curCat.filter((c) => c.base.includes(q) || c.symbol.includes(q));
     } else if (coinTab === "fav") {
-      items = coinCatalog.filter((c) => favCoins.has(c.symbol));
+      items = curCat.filter((c) => favCoins.has(c.symbol));
     } else if (coinTab === "gainers") {
-      items = [...coinCatalog].filter((c) => c.volume_24h_usd >= 1_000_000).sort((a, b) => b.change_24h_pct - a.change_24h_pct);
+      items = [...curCat].filter((c) => c.volume_24h_usd >= 1_000_000).sort((a, b) => b.change_24h_pct - a.change_24h_pct);
     } else if (coinTab === "losers") {
-      items = [...coinCatalog].filter((c) => c.volume_24h_usd >= 1_000_000).sort((a, b) => a.change_24h_pct - b.change_24h_pct);
+      items = [...curCat].filter((c) => c.volume_24h_usd >= 1_000_000).sort((a, b) => a.change_24h_pct - b.change_24h_pct);
     }
 
     if (!items.length) {
-      listEl.innerHTML = `<div class="empty-msg">${coinTab === "fav" && !q ? "Добавьте монеты звёздочкой ★ в избранное." : "Монета не найдена на MEXC."}</div>`;
+      listEl.innerHTML = `<div class="empty-msg">${coinTab === "fav" && !q ? "Добавьте монеты звёздочкой ★ в избранное." : `Монета не найдена на ${exName}.`}</div>`;
       return;
     }
 
@@ -8208,18 +8253,18 @@
       .slice(0, 120)
       .map((c) => {
         const isFav = favCoins.has(c.symbol);
-        const isActive = c.symbol === state.symbol;
+        const isActive = c.symbol === state.symbol && ex === state.exchange;
         const chgCls = c.change_24h_pct >= 0 ? "up" : "down";
         const chgStr = `${c.change_24h_pct >= 0 ? "+" : ""}${c.change_24h_pct.toFixed(2)}%`;
         return `
-          <div class="coin-row ${isActive ? "active" : ""}" data-csym="${escapeHtml(c.symbol)}">
+          <div class="coin-row ${isActive ? "active" : ""}" data-csym="${escapeHtml(c.symbol)}" data-cex="${ex}">
             <div class="coin-row-left">
               <button type="button" class="coin-fav-btn ${isFav ? "fav" : ""}" data-cfav="${escapeHtml(c.symbol)}" title="В избранное">${isFav ? "★" : "☆"}</button>
               <div class="coin-name-col">
                 <div class="coin-pair-line">
                   <span>${escapeHtml(c.base)}</span>
                   <span class="coin-pair-quote">/USDT</span>
-                  <span class="coin-fut-badge">ФЬЮЧ</span>
+                  <span class="coin-fut-badge">${exName}</span>
                 </div>
                 <div class="coin-vol-sub">Объём ${fmtVolCompact(c.volume_24h_usd)}</div>
               </div>
@@ -8234,15 +8279,15 @@
       .join("");
   }
 
-  async function fetchCoinsCatalog() {
+  async function fetchCoinsCatalog(targetEx = null) {
+    const ex = targetEx || browseExchange || state.exchange;
     try {
-      const resp = await fetch("/api/symbols");
+      const resp = await fetch(`/api/symbols?exchange=${encodeURIComponent(ex)}`);
       if (!resp.ok) return;
       const data = await resp.json();
       if (Array.isArray(data.symbols) && data.symbols.length) {
-        coinCatalog = data.symbols;
-        const sub = $("coin-catalog-sub");
-        if (sub) sub.textContent = `${coinCatalog.length} фьючерсных USDT-пар на MEXC`;
+        coinCatalogs[ex] = data.symbols;
+        if (ex === state.exchange) coinCatalog = data.symbols;
         renderCoinList();
       }
     } catch (_) {}
@@ -8256,9 +8301,10 @@
       openAlertsDrawer(false);
       openIndicatorsDrawer(false);
       openInstallDrawer(false);
+      browseExchange = state.exchange;
       syncCoinLabelsUi();
-      if (!coinCatalog.length) {
-        fetchCoinsCatalog();
+      if (!(coinCatalogs[browseExchange] || []).length) {
+        fetchCoinsCatalog(browseExchange);
       } else {
         renderCoinList();
       }
@@ -8269,19 +8315,27 @@
     }
   }
 
-  function selectSymbol(sym) {
+  function selectSymbol(sym, targetEx = null) {
     const clean = String(sym || "BTC_USDT").trim().toUpperCase();
+    const nextEx = targetEx === "okx" || targetEx === "mexc" ? targetEx : state.exchange;
     if (!clean) return;
     openCoinDrawer(false);
-    if (clean === state.symbol && state.chartInitialized) return;
+    if (clean === state.symbol && nextEx === state.exchange && state.chartInitialized) return;
 
-    const meta = coinCatalog.find((c) => c.symbol === clean);
+    const cat = coinCatalogs[nextEx] || [];
+    const meta = cat.find((c) => c.symbol === clean);
+    state.exchange = nextEx;
     state.symbol = clean;
     state.base = meta?.base || clean.replace(/_USDT$/i, "");
     state.hasSpot = meta ? Boolean(meta.has_spot) : true;
     state.priceScale = meta?.price_scale || 0;
-    if (!state.hasSpot && state.market === "spot") state.market = "futures";
-    try { localStorage.setItem(SYMBOL_STORAGE_KEY, state.symbol); } catch (_) {}
+    state.market = "futures";
+    browseExchange = nextEx;
+    if (cat.length) coinCatalog = cat;
+    try {
+      localStorage.setItem(SYMBOL_STORAGE_KEY, state.symbol);
+      localStorage.setItem(EXCHANGE_STORAGE_KEY, state.exchange);
+    } catch (_) {}
 
     // Switch per-coin drawings & clear transient view state cleanly
     state.drawings = loadDrawings(state.symbol);
@@ -8302,7 +8356,7 @@
 
     const badge = $("hist-loading-badge");
     if (badge) {
-      badge.textContent = `⏳ Загрузка ${state.base}/USDT...`;
+      badge.textContent = `⏳ ${nextEx.toUpperCase()} ${state.base}/USDT...`;
       badge.classList.remove("hidden");
     }
 
@@ -8310,6 +8364,33 @@
     fetchFundingHistory(state.frTf);
     renderCoinList();
   }
+
+  async function selectExchange(ex) {
+    const nextEx = ex === "okx" ? "okx" : "mexc";
+    if (nextEx === state.exchange) return;
+    if (!(coinCatalogs[nextEx] || []).length) {
+      await fetchCoinsCatalog(nextEx);
+    }
+    const cat = coinCatalogs[nextEx] || [];
+    const hasCurrent = !cat.length || cat.some((c) => c.symbol === state.symbol);
+    selectSymbol(hasCurrent ? state.symbol : "BTC_USDT", nextEx);
+  }
+
+  $("exchange-group")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-ex]");
+    if (!btn) return;
+    selectExchange(btn.dataset.ex);
+  });
+
+  $("coin-ex-group")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-cex]");
+    if (!btn) return;
+    browseExchange = btn.dataset.cex;
+    renderCoinList();
+    if (!(coinCatalogs[browseExchange] || []).length) {
+      fetchCoinsCatalog(browseExchange);
+    }
+  });
 
   $("btn-coin-open")?.addEventListener("click", () => openCoinDrawer(true));
   $("btn-coin-close")?.addEventListener("click", () => openCoinDrawer(false));
@@ -8347,7 +8428,7 @@
     }
     const row = e.target.closest(".coin-row[data-csym]");
     if (row) {
-      selectSymbol(row.dataset.csym);
+      selectSymbol(row.dataset.csym, row.dataset.cex);
     }
   });
 
@@ -8441,8 +8522,12 @@
   // Boot
   applyTheme(theme, false);
   resizeChart();
-  fetchCoinsCatalog();
-  setInterval(fetchCoinsCatalog, 90000);
+  fetchCoinsCatalog("mexc");
+  fetchCoinsCatalog("okx");
+  setInterval(() => {
+    fetchCoinsCatalog("mexc");
+    fetchCoinsCatalog("okx");
+  }, 90000);
   fetchStateFallback();
   fetchFundingHistory(state.frTf);
   setInterval(() => fetchFundingHistory(state.frTf), 35000);
