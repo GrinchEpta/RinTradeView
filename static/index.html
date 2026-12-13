@@ -11,7 +11,7 @@
   <link rel="manifest" href="/manifest.json?v=16" />
   <link rel="icon" type="image/png" href="/static/favicon.png?v=16" />
   <link rel="apple-touch-icon" href="/static/icon-192.png?v=16" />
-  <link rel="stylesheet" href="/static/styles.css?v=39" />
+  <link rel="stylesheet" href="/static/styles.css?v=40" />
   <script src="https://unpkg.com/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js"></script>
 </head>
 <body data-mtab="chart">
@@ -392,8 +392,6 @@
                 <option value="spot">BTC Спот</option>
                 <option value="rsi">RSI (14)</option>
                 <option value="cci">CCI (20)</option>
-                <option value="funding">Фандинг (%)</option>
-                <option value="oi">Open Interest (BTC)</option>
               </select>
             </label>
             <label class="alert-field" id="alert-tf-field">
@@ -465,7 +463,6 @@
             <button type="button" class="btn-seg active" data-afilt="all">Все</button>
             <button type="button" class="btn-seg" data-afilt="btc">BTC</button>
             <button type="button" class="btn-seg" data-afilt="osc">Сигналы/RSI</button>
-            <button type="button" class="btn-seg" data-afilt="other">OI/FR</button>
           </div>
 
           <div id="alerts-list" class="alerts-list">
@@ -1002,7 +999,6 @@
               <span class="oi-legend-item"><i class="line-swatch oi"></i> <span id="oi-unit-lbl">OI (BTC)</span></span>
             </div>
             <div class="subchart-right-tools">
-              <button type="button" class="btn-chart-alert" data-quick-alert="oi" title="Добавить уведомление по Открытому интересу (OI)">+ 🔔</button>
               <span id="oi-div-pill" class="oi-div-pill neutral">Загрузка OI...</span>
             </div>
           </div>
@@ -1032,14 +1028,6 @@
                 <button class="btn-seg active" data-lmode="map">Heatmap</button>
                 <button class="btn-seg" data-lmode="live">Live</button>
               </div>
-              <div class="hm-size-btns">
-                <button class="btn-mini-icon sm" id="btn-hm-zoom-in" title="Приблизить карту (колёсико / щипок)">🔍+</button>
-                <button class="btn-mini-icon sm" id="btn-hm-zoom-out" title="Отдалить карту">🔍−</button>
-                <button class="btn-mini-icon sm" id="btn-hm-zoom-reset" title="Сбросить масштаб карты (двойной клик)">↺</button>
-                <button class="btn-mini-icon sm" id="btn-hm-smaller" title="Уменьшить высоту карты">−</button>
-                <button class="btn-mini-icon sm" id="btn-hm-larger" title="Увеличить высоту карты">+</button>
-                <button class="btn-mini-icon sm" id="btn-hm-fullscreen" title="Развернуть на весь экран (Esc — выход)">⛶</button>
-              </div>
             </div>
           </div>
           <div class="liq-wrap" id="liq-wrap">
@@ -1060,7 +1048,6 @@
               <span id="fr-live-pill" class="fr-live-pill">—</span>
             </div>
             <div class="subchart-right-tools">
-              <button type="button" class="btn-chart-alert" data-quick-alert="funding" title="Добавить уведомление по ставке финансирования">+ 🔔</button>
               <div class="dd-wrap right-aligned" id="dd-fr-tf">
               <button class="dd-trigger compact-dd" id="btn-fr-tf-trigger" title="Таймфрейм графика фандинга">
                 <span>⏱</span>
@@ -1301,6 +1288,6 @@
     <div id="pwa-toast" class="pwa-toast hidden"></div>
   </div>
 
-  <script src="/static/app.js?v=39"></script>
+  <script src="/static/app.js?v=40"></script>
 </body>
 </html>

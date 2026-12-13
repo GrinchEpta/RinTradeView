@@ -4861,18 +4861,20 @@
     drawLiquidationsChart();
   }
 
-  $("btn-hm-smaller").addEventListener("click", () => stepHeatmapHeight(-100));
-  $("btn-hm-larger").addEventListener("click", () => stepHeatmapHeight(100));
+  $("btn-hm-smaller")?.addEventListener("click", () => stepHeatmapHeight(-100));
+  $("btn-hm-larger")?.addEventListener("click", () => stepHeatmapHeight(100));
 
   function toggleHeatmapFullscreen(forceState) {
     const card = $("liq-card");
+    if (!card) return;
     const willFull = forceState !== undefined ? forceState : !card.classList.contains("is-fullscreen");
     card.classList.toggle("is-fullscreen", willFull);
-    $("btn-hm-fullscreen").textContent = willFull ? "✕" : "⛶";
+    const fsBtn = $("btn-hm-fullscreen");
+    if (fsBtn) fsBtn.textContent = willFull ? "✕" : "⛶";
     requestAnimationFrame(drawLiquidationsChart);
   }
 
-  $("btn-hm-fullscreen").addEventListener("click", () => toggleHeatmapFullscreen());
+  $("btn-hm-fullscreen")?.addEventListener("click", () => toggleHeatmapFullscreen());
 
   window.addEventListener("keydown", (e) => {
     if (e.target && ["INPUT", "TEXTAREA", "SELECT"].includes(e.target.tagName)) return;
