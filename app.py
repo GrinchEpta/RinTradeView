@@ -61,6 +61,7 @@ from mexc_client import (
     fetch_mexc_catalog,
     normalize_symbol,
 )
+from okx_client import OkxFeedManager, fetch_okx_catalog
 from push_alerts import AlertManager
 
 logging.basicConfig(
@@ -72,13 +73,20 @@ logger = logging.getLogger("app")
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 
+DEFAULT_EXCHANGE = "mexc"
+VALID_EXCHANGES = ("mexc", "okx")
 DEFAULT_SYMBOL = "BTC_USDT"
 MAX_WARM_ENGINES = 8
 ENGINE_IDLE_TTL_SEC = 240.0
 
 
+def normalize_exchange(raw: str | None) -> str:
+    ex = str(raw or DEFAULT_EXCHANGE).strip().lower()
+    return ex if ex in VALID_EXCHANGES else DEFAULT_EXCHANGE
+
+
 class SymbolEngine:
-    """Self-contained live analyzer + dual-WS MEXC feed + caches for a single coin."""
+    """Self-contained live analyzer + dual-WS exchange feed (MEXC or OKX) + caches for a single coin."""
 
     def __init__(
         self,
@@ -86,14 +94,18 @@ class SymbolEngine:
         session: aiohttp.ClientSession,
         on_event: Any,
         meta: dict[str, Any] | None = None,
+        exchange: str = DEFAULT_EXCHANGE,
     ) -> None:
+        self.exchange: str = normalize_exchange(exchange)
         self.symbol: str = normalize_symbol(symbol)
+        self.engine_key: tuple[str, str] = (self.exchange, self.symbol)
         self.base: str = self.symbol[:-5] if self.symbol.endswith("_USDT") else self.symbol.split("_")[0]
         self.analyzer = MarketAnalyzer(symbol=self.symbol)
         meta = meta or {}
-        self.feed = MexcFeedManager(
+        feed_cls = OkxFeedManager if self.exchange == "okx" else MexcFeedManager
+        self.feed = feed_cls(
             self.analyzer,
-            on_event=lambda ev: on_event(self.symbol, ev),
+            on_event=lambda ev: on_event(self.exchange, self.symbol, ev),
             symbol=self.symbol,
             shared_session=session,
             contract_size=meta.get("contract_size") or None,
@@ -123,16 +135,16 @@ class RadarServer:
         self.alerts = AlertManager(BASE_DIR / "data")
         self._http_session: aiohttp.ClientSession | None = None
 
-        # Live MEXC USDT Futures catalog (600+ pairs)
-        self.catalog: list[dict[str, Any]] = []
-        self.catalog_map: dict[str, dict[str, Any]] = {}
-        self._catalog_updated_at: float = 0.0
+        # Live USDT Futures catalogs per exchange (MEXC + OKX)
+        self.catalogs: dict[str, list[dict[str, Any]]] = {"mexc": [], "okx": []}
+        self.catalog_maps: dict[str, dict[str, dict[str, Any]]] = {"mexc": {}, "okx": {}}
+        self._catalog_updated_at: dict[str, float] = {"mexc": 0.0, "okx": 0.0}
 
-        # Pooled active symbol engines (BTC_USDT always hot + any active/alerted coins)
-        self.engines: dict[str, SymbolEngine] = {}
-        self._engine_locks: dict[str, asyncio.Lock] = {}
+        # Pooled active symbol engines keyed by (exchange, symbol)
+        self.engines: dict[tuple[str, str], SymbolEngine] = {}
+        self._engine_locks: dict[tuple[str, str], asyncio.Lock] = {}
 
-        # ws -> {"symbol": "BTC_USDT", "tf": "1h", "market": "futures", "hm_range": "7d", "client_id": ""}
+        # ws -> {"exchange": "mexc", "symbol": "BTC_USDT", "tf": "1h", "market": "futures", "hm_range": "7d", "client_id": ""}
         self.clients: dict[web.WebSocketResponse, dict[str, str]] = {}
         self._broadcast_task: asyncio.Task | None = None
         self._prune_task: asyncio.Task | None = None
@@ -140,13 +152,13 @@ class RadarServer:
         self._catalog_task: asyncio.Task | None = None
         self._started_at: float = time.time()
 
-    def _on_notable_event(self, symbol: str, event: dict[str, Any]) -> None:
+    def _on_notable_event(self, exchange: str, symbol: str, event: dict[str, Any]) -> None:
         """Push urgent whale / zone reaction events immediately (<10ms) to clients watching this coin."""
         if not self.clients:
             return
-        payload = fast_dumps({"type": "event", "symbol": symbol, "data": event})
+        payload = fast_dumps({"type": "event", "exchange": exchange, "symbol": symbol, "data": event})
         for ws, cfg in list(self.clients.items()):
-            if not ws.closed and cfg.get("symbol") == symbol:
+            if not ws.closed and cfg.get("exchange", DEFAULT_EXCHANGE) == exchange and cfg.get("symbol") == symbol:
                 asyncio.create_task(self._safe_send(ws, payload))
 
     async def _safe_send(self, ws: web.WebSocketResponse, text: str) -> None:
@@ -155,71 +167,81 @@ class RadarServer:
         except Exception:
             self.clients.pop(ws, None)
 
-    def _resolve_symbol(self, raw: str | None) -> str:
+    def _resolve_symbol(self, raw: str | None, exchange: str = DEFAULT_EXCHANGE) -> str:
+        ex = normalize_exchange(exchange)
         sym = normalize_symbol(raw)
-        if self.catalog_map and sym not in self.catalog_map:
+        cmap = self.catalog_maps.get(ex) or {}
+        if cmap and sym not in cmap:
             return DEFAULT_SYMBOL
         return sym
 
-    async def get_engine(self, raw_symbol: str | None, initial_tf: str = "1h") -> SymbolEngine:
-        sym = self._resolve_symbol(raw_symbol)
-        eng = self.engines.get(sym)
+    async def get_engine(
+        self,
+        raw_symbol: str | None,
+        initial_tf: str = "1h",
+        exchange: str = DEFAULT_EXCHANGE,
+    ) -> SymbolEngine:
+        ex = normalize_exchange(exchange)
+        sym = self._resolve_symbol(raw_symbol, ex)
+        ekey = (ex, sym)
+        eng = self.engines.get(ekey)
         if eng and eng.started:
             eng.last_used_ts = time.time()
             return eng
 
-        lock = self._engine_locks.setdefault(sym, asyncio.Lock())
+        lock = self._engine_locks.setdefault(ekey, asyncio.Lock())
         async with lock:
-            eng = self.engines.get(sym)
+            eng = self.engines.get(ekey)
             if eng and eng.started:
                 eng.last_used_ts = time.time()
                 return eng
 
             assert self._http_session is not None
-            meta = self.catalog_map.get(sym)
-            eng = SymbolEngine(sym, self._http_session, self._on_notable_event, meta=meta)
+            meta = (self.catalog_maps.get(ex) or {}).get(sym)
+            eng = SymbolEngine(sym, self._http_session, self._on_notable_event, meta=meta, exchange=ex)
             await eng.start(initial_tf=initial_tf)
-            self.engines[sym] = eng
-            logger.info("Started live MEXC engine for %s (total active: %d)", sym, len(self.engines))
+            self.engines[ekey] = eng
+            logger.info("Started live %s engine for %s (total active: %d)", ex.upper(), sym, len(self.engines))
             asyncio.create_task(self._evict_idle_engines())
             return eng
 
     async def _evict_idle_engines(self) -> None:
-        """Keep memory lean on 512MB cloud tier by stopping unused non-BTC engines."""
-        active_client_syms = {cfg.get("symbol", DEFAULT_SYMBOL) for cfg in self.clients.values()}
-        active_alert_syms = self.alerts.get_active_symbols()
-        pinned = active_client_syms | active_alert_syms | {DEFAULT_SYMBOL}
+        """Keep memory lean on 512MB cloud tier by stopping unused engines."""
+        active_client_keys = {
+            (cfg.get("exchange", DEFAULT_EXCHANGE), cfg.get("symbol", DEFAULT_SYMBOL))
+            for cfg in self.clients.values()
+        }
+        active_alert_keys = {(DEFAULT_EXCHANGE, s) for s in self.alerts.get_active_symbols()}
+        pinned = active_client_keys | active_alert_keys | {(DEFAULT_EXCHANGE, DEFAULT_SYMBOL)}
         now = time.time()
 
-        # First evict any unpinned engines idle past TTL
         candidates = [
-            (sym, eng)
-            for sym, eng in list(self.engines.items())
-            if sym not in pinned
+            (ekey, eng)
+            for ekey, eng in list(self.engines.items())
+            if ekey not in pinned
         ]
-        for sym, eng in list(candidates):
+        for ekey, eng in list(candidates):
             if (now - eng.last_used_ts) >= ENGINE_IDLE_TTL_SEC:
-                self.engines.pop(sym, None)
+                self.engines.pop(ekey, None)
                 try:
                     await eng.stop()
                 except Exception:
                     pass
-                logger.info("Evicted idle engine %s (active: %d)", sym, len(self.engines))
+                logger.info("Evicted idle engine %s:%s (active: %d)", ekey[0], ekey[1], len(self.engines))
 
-        # Hard cap total warm engines (evict oldest unpinned if above MAX_WARM_ENGINES)
         if len(self.engines) > MAX_WARM_ENGINES:
             unpinned = sorted(
-                ((sym, eng) for sym, eng in self.engines.items() if sym not in pinned),
+                ((ekey, eng) for ekey, eng in self.engines.items() if ekey not in pinned),
                 key=lambda kv: kv[1].last_used_ts,
             )
             while len(self.engines) > MAX_WARM_ENGINES and unpinned:
-                sym, eng = unpinned.pop(0)
-                self.engines.pop(sym, None)
+                ekey, eng = unpinned.pop(0)
+                self.engines.pop(ekey, None)
                 try:
                     await eng.stop()
                 except Exception:
                     pass
-                logger.info("Evicted LRU engine %s (active: %d)", sym, len(self.engines))
+                logger.info("Evicted LRU engine %s:%s (active: %d)", ekey[0], ekey[1], len(self.engines))
 
     def _get_status(self, eng: SymbolEngine) -> dict[str, Any]:
         now = time.time()
@@ -320,10 +342,12 @@ class RadarServer:
         tf: str = "1h",
         market: str = "futures",
         hm_range: str = "7d",
+        exchange: str = DEFAULT_EXCHANGE,
     ) -> dict[str, Any]:
         if hm_range not in HM_RANGE_CONFIG:
             hm_range = "7d"
-        eng = await self.get_engine(symbol, initial_tf=tf)
+        ex = normalize_exchange(exchange)
+        eng = await self.get_engine(symbol, initial_tf=tf, exchange=ex)
         eff_market = "futures" if (market == "spot" and not eng.feed.has_spot) else market
         candles, structure, liquidity, dominance, oi_series = await self._compute_view(
             eng, tf, eff_market, force_structure=True
@@ -354,6 +378,7 @@ class RadarServer:
         return {
             "type": "snapshot",
             "server_ts": int(time.time()),
+            "exchange": eng.exchange,
             "symbol": eng.symbol,
             "base": eng.base,
             "spot_symbol": eng.feed.spot_symbol,
@@ -442,6 +467,7 @@ class RadarServer:
         return {
             "type": "tick",
             "server_ts": int(time.time()),
+            "exchange": eng.exchange,
             "symbol": eng.symbol,
             "base": eng.base,
             "has_spot": eng.feed.has_spot,
@@ -471,18 +497,19 @@ class RadarServer:
         }
 
     async def _broadcast_loop(self) -> None:
-        """250ms real-time multi-symbol tick dispatcher."""
+        """250ms real-time multi-exchange, multi-symbol tick dispatcher."""
         idle_ticks = 0
         while True:
             try:
                 if self.clients:
-                    groups: dict[tuple[str, str, str, str], list[web.WebSocketResponse]] = {}
+                    groups: dict[tuple[str, str, str, str, str], list[web.WebSocketResponse]] = {}
                     for ws, cfg in list(self.clients.items()):
                         if ws.closed:
                             self.clients.pop(ws, None)
                             continue
                         groups.setdefault(
                             (
+                                cfg.get("exchange", DEFAULT_EXCHANGE),
                                 cfg.get("symbol", DEFAULT_SYMBOL),
                                 cfg.get("market", "futures"),
                                 cfg.get("tf", "1h"),
@@ -492,8 +519,8 @@ class RadarServer:
                         ).append(ws)
 
                     sent_any = False
-                    for (sym, market, tf, hm_range), sockets in groups.items():
-                        eng = self.engines.get(sym)
+                    for (ex, sym, market, tf, hm_range), sockets in groups.items():
+                        eng = self.engines.get((ex, sym))
                         if not eng or not eng.started:
                             continue
                         ver = eng.feed.state_version
@@ -527,18 +554,29 @@ class RadarServer:
             await asyncio.sleep(90.0)
             await self._refresh_catalog()
 
-    async def _refresh_catalog(self) -> None:
+    async def _refresh_catalog(self, exchange: str | None = None) -> None:
         if not self._http_session or self._http_session.closed:
             return
-        try:
-            items = await fetch_mexc_catalog(self._http_session)
-            if items:
-                self.catalog = items
-                self.catalog_map = {it["symbol"]: it for it in items}
-                self._catalog_updated_at = time.time()
-                logger.info("Refreshed MEXC catalog (%d active USDT perpetuals)", len(items))
-        except Exception as exc:
-            logger.warning("Catalog refresh warning: %s", exc)
+        targets = [normalize_exchange(exchange)] if exchange else list(VALID_EXCHANGES)
+
+        async def _load_one(ex: str) -> None:
+            try:
+                items = (
+                    await fetch_okx_catalog(self._http_session)
+                    if ex == "okx"
+                    else await fetch_mexc_catalog(self._http_session)
+                )
+                if items:
+                    for it in items:
+                        it["exchange"] = ex
+                    self.catalogs[ex] = items
+                    self.catalog_maps[ex] = {it["symbol"]: it for it in items}
+                    self._catalog_updated_at[ex] = time.time()
+                    logger.info("Refreshed %s catalog (%d active USDT perpetuals)", ex.upper(), len(items))
+            except Exception as exc:
+                logger.warning("%s catalog refresh warning: %s", ex.upper(), exc)
+
+        await asyncio.gather(*(_load_one(ex) for ex in targets))
 
     async def _alerts_loop(self) -> None:
         """Evaluates ALL user alerts across ALL alerted symbols every 0.5s (even with 0 open tabs) and sends Web Push."""
@@ -647,14 +685,14 @@ class RadarServer:
         return resp
 
     async def handle_health(self, request: web.Request) -> web.Response:
-        btc = self.engines.get(DEFAULT_SYMBOL)
+        btc = self.engines.get((DEFAULT_EXCHANGE, DEFAULT_SYMBOL))
         st = self._get_status(btc) if btc else {}
         return web.Response(
             text=fast_dumps({
                 "ok": True,
                 "uptime_sec": int(time.time() - self._started_at),
-                "catalog_count": len(self.catalog),
-                "active_engines": list(self.engines.keys()),
+                "catalog_counts": {k: len(v) for k, v in self.catalogs.items()},
+                "active_engines": [f"{ex}:{sym}" for ex, sym in self.engines.keys()],
                 "fut_ws": st.get("fut_ws", False),
                 "spot_ws": st.get("spot_ws", False),
                 "latency_ms": st.get("latency_ms", 0),
@@ -667,28 +705,33 @@ class RadarServer:
         )
 
     async def handle_symbols(self, request: web.Request) -> web.Response:
-        """Return live MEXC USDT perpetual futures catalog (600+ coins) for the exchange coin selector."""
-        if not self.catalog or (time.time() - self._catalog_updated_at) > 120.0:
-            await self._refresh_catalog()
+        """Return live USDT perpetual futures catalog for the chosen exchange (mexc or okx)."""
+        ex = normalize_exchange(request.query.get("exchange"))
+        if not self.catalogs.get(ex) or (time.time() - self._catalog_updated_at.get(ex, 0.0)) > 120.0:
+            await self._refresh_catalog(ex)
+        items = self.catalogs.get(ex) or []
         return web.Response(
             text=fast_dumps({
-                "updated_at": int(self._catalog_updated_at),
-                "count": len(self.catalog),
-                "symbols": self.catalog,
+                "exchange": ex,
+                "updated_at": int(self._catalog_updated_at.get(ex, 0.0)),
+                "count": len(items),
+                "symbols": items,
             }),
             content_type="application/json",
         )
 
     async def handle_state(self, request: web.Request) -> web.Response:
+        ex = normalize_exchange(request.query.get("exchange"))
         symbol = request.query.get("symbol", DEFAULT_SYMBOL)
         tf = request.query.get("tf", "1h")
         market = request.query.get("market", "futures")
         hm_range = request.query.get("hm_range", "7d")
-        snap = await self.build_snapshot(symbol=symbol, tf=tf, market=market, hm_range=hm_range)
+        snap = await self.build_snapshot(symbol=symbol, tf=tf, market=market, hm_range=hm_range, exchange=ex)
         return web.Response(text=fast_dumps(snap), content_type="application/json")
 
     async def handle_history(self, request: web.Request) -> web.Response:
         """Return older historical candles before `before` timestamp for infinite scroll-left."""
+        ex = normalize_exchange(request.query.get("exchange"))
         symbol = request.query.get("symbol", DEFAULT_SYMBOL)
         tf = request.query.get("tf", "1h")
         market = request.query.get("market", "futures")
@@ -696,23 +739,24 @@ class RadarServer:
             before_ts = int(request.query.get("before", "0"))
         except ValueError:
             before_ts = 0
-        eng = await self.get_engine(symbol, initial_tf=tf)
+        eng = await self.get_engine(symbol, initial_tf=tf, exchange=ex)
         eff_market = "futures" if (market == "spot" and not eng.feed.has_spot) else market
         older = await eng.feed.fetch_older_klines(market=eff_market, timeframe=tf, before_ts=before_ts)
         return web.Response(
-            text=fast_dumps({"symbol": eng.symbol, "candles": older, "has_more": len(older) >= 50}),
+            text=fast_dumps({"exchange": eng.exchange, "symbol": eng.symbol, "candles": older, "has_more": len(older) >= 50}),
             content_type="application/json",
         )
 
     async def handle_funding(self, request: web.Request) -> web.Response:
-        """Return Coinglass-style Funding Rate (%) + Price history for 1m..8h for the chosen coin."""
+        """Return Coinglass-style Funding Rate (%) + Price history for 1m..8h for the chosen coin & exchange."""
+        ex = normalize_exchange(request.query.get("exchange"))
         symbol = request.query.get("symbol", DEFAULT_SYMBOL)
         tf = request.query.get("tf", "30m")
         if tf not in FUNDING_TF_CONFIG:
             tf = "30m"
-        eng = await self.get_engine(symbol)
+        eng = await self.get_engine(symbol, exchange=ex)
         data = await eng.feed.ensure_funding_history(tf=tf)
-        data = dict(data, symbol=eng.symbol, base=eng.base)
+        data = dict(data, exchange=eng.exchange, symbol=eng.symbol, base=eng.base)
         return web.Response(text=fast_dumps(data), content_type="application/json")
 
     async def handle_vapid_key(self, request: web.Request) -> web.Response:
@@ -765,7 +809,8 @@ class RadarServer:
         ws = web.WebSocketResponse(heartbeat=20.0, compress=False)
         await ws.prepare(request)
 
-        symbol = self._resolve_symbol(request.query.get("symbol", DEFAULT_SYMBOL))
+        ex = normalize_exchange(request.query.get("exchange"))
+        symbol = self._resolve_symbol(request.query.get("symbol", DEFAULT_SYMBOL), ex)
         tf = request.query.get("tf", "1h")
         market = request.query.get("market", "futures")
         hm_range = request.query.get("hm_range", "7d")
@@ -778,6 +823,7 @@ class RadarServer:
             hm_range = "7d"
 
         self.clients[ws] = {
+            "exchange": ex,
             "symbol": symbol,
             "tf": tf,
             "market": market,
@@ -786,10 +832,10 @@ class RadarServer:
         }
 
         try:
-            snap = await self.build_snapshot(symbol=symbol, tf=tf, market=market, hm_range=hm_range)
+            snap = await self.build_snapshot(symbol=symbol, tf=tf, market=market, hm_range=hm_range, exchange=ex)
             await ws.send_str(fast_dumps(snap))
         except Exception as exc:
-            logger.warning("Initial WS snapshot (%s) error: %s", symbol, exc)
+            logger.warning("Initial WS snapshot (%s:%s) error: %s", ex, symbol, exc)
 
         try:
             async for msg in ws:
@@ -799,10 +845,12 @@ class RadarServer:
                     except Exception:
                         continue
                     if cmd.get("action") == "config":
-                        new_sym = self._resolve_symbol(cmd.get("symbol", self.clients[ws]["symbol"]))
+                        new_ex = normalize_exchange(cmd.get("exchange", self.clients[ws]["exchange"]))
+                        new_sym = self._resolve_symbol(cmd.get("symbol", self.clients[ws]["symbol"]), new_ex)
                         new_tf = cmd.get("tf", self.clients[ws]["tf"])
                         new_mkt = cmd.get("market", self.clients[ws]["market"])
                         new_hm = cmd.get("hm_range", self.clients[ws]["hm_range"])
+                        self.clients[ws]["exchange"] = new_ex
                         self.clients[ws]["symbol"] = new_sym
                         if new_tf in TF_SECONDS:
                             self.clients[ws]["tf"] = new_tf
@@ -811,7 +859,7 @@ class RadarServer:
                         if new_hm in HM_RANGE_CONFIG:
                             self.clients[ws]["hm_range"] = new_hm
 
-                        eng = await self.get_engine(new_sym, initial_tf=self.clients[ws]["tf"])
+                        eng = await self.get_engine(new_sym, initial_tf=self.clients[ws]["tf"], exchange=new_ex)
                         if "whale_usd" in cmd:
                             val = float(cmd["whale_usd"])
                             if 5_000 <= val <= 500_000:
@@ -824,6 +872,7 @@ class RadarServer:
                             tf=self.clients[ws]["tf"],
                             market=self.clients[ws]["market"],
                             hm_range=self.clients[ws]["hm_range"],
+                            exchange=new_ex,
                         )
                         await ws.send_str(fast_dumps(snap))
                 elif msg.type == WSMsgType.ERROR:
@@ -843,13 +892,17 @@ class RadarServer:
             json_serialize=lambda obj: json.dumps(obj),
         )
         await self._refresh_catalog()
-        await self.get_engine(DEFAULT_SYMBOL, initial_tf="1h")
+        await self.get_engine(DEFAULT_SYMBOL, initial_tf="1h", exchange=DEFAULT_EXCHANGE)
         await self.alerts.start()
         self._broadcast_task = asyncio.create_task(self._broadcast_loop(), name="broadcast")
         self._prune_task = asyncio.create_task(self._prune_loop(), name="prune")
         self._alert_task = asyncio.create_task(self._alerts_loop(), name="alerts")
         self._catalog_task = asyncio.create_task(self._catalog_loop(), name="catalog")
-        logger.info("RinTradeView Multi-Symbol Engine (%d MEXC pairs) started", len(self.catalog))
+        logger.info(
+            "RinTradeView Multi-Exchange Engine started (MEXC: %d pairs, OKX: %d pairs)",
+            len(self.catalogs["mexc"]),
+            len(self.catalogs["okx"]),
+        )
 
     async def on_cleanup(self, app: web.Application) -> None:
         for task in (self._broadcast_task, self._prune_task, self._alert_task, self._catalog_task):
