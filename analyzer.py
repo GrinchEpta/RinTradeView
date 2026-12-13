@@ -139,6 +139,8 @@ class MarketAnalyzer:
         self.fut_whale_usd: float = 40_000.0 if self.base == "BTC" else 15_000.0
         self.spot_whale_usd: float = 20_000.0 if self.base == "BTC" else 7_500.0
         self._user_whale_override: bool = False
+        self._dom_pattern_cd: dict[str, float] = {}
+        self._dom_last_pattern: dict[str, Any] | None = None
 
     def calibrate_whale_threshold(self, volume_24h_usd: float) -> None:
         """Auto-calibrate default whale threshold to the coin's liquidity unless user overrode it."""
@@ -884,6 +886,267 @@ class MarketAnalyzer:
             "bid_total_fmt": _format_usd(near_bid_total),
             "ask_total_fmt": _format_usd(near_ask_total),
             "step": step,
+        }
+
+    def build_live_dom(
+        self,
+        fut_bids: list[tuple[float, float]],
+        fut_asks: list[tuple[float, float]],
+        current_price: float,
+    ) -> dict[str, Any]:
+        """
+        Build MetaScalp-style real-time Futures DOM snapshot:
+        - Raw nearest 80 Ask & 80 Bid levels for instant client-side step grouping (x1..x25)
+        - Live recent futures trades for animated MetaScalp tape bubbles
+        - 5-minute executed volume clusters by price bucket
+        - Real-time 3-second volume surge & buy/sell spike + near-price whale wall detector
+        """
+        if current_price <= 0:
+            return {
+                "base_step": 1.0,
+                "best_bid": 0.0,
+                "best_ask": 0.0,
+                "mid": 0.0,
+                "spread": 0.0,
+                "spread_pct": 0.0,
+                "auto_large_usd": 100_000.0,
+                "auto_mega_usd": 250_000.0,
+                "asks": [],
+                "bids": [],
+                "trades": [],
+                "clusters": [],
+                "surge": {
+                    "buy_3s": 0.0,
+                    "sell_3s": 0.0,
+                    "total_3s": 0.0,
+                    "baseline_3s": 0.0,
+                    "ratio": 0.0,
+                    "buy_pct": 50.0,
+                    "tps_3s": 0.0,
+                    "pattern": None,
+                },
+            }
+
+        px_dec = _price_decimals(current_price)
+        # Fine base tick step (~0.002% of price, nice 1/2.5/5*10^k: e.g. $1 for BTC, $0.05 for ETH)
+        base_step = _nice_step(current_price * 0.00002)
+
+        # Pre-aggregate full depth into base_step buckets FIRST so client gets deep coverage (120 levels/side)
+        # enabling full 13+13 MetaScalp rows even at x5 / x10 / x25 grouping!
+        ask_bkt: dict[float, float] = {}
+        bid_bkt: dict[float, float] = {}
+        best_ask = 0.0
+        best_bid = 0.0
+        for raw_p, raw_u in fut_asks:
+            p = float(raw_p)
+            u = float(raw_u)
+            if p <= 0 or u < 20.0:
+                continue
+            if best_ask == 0.0 or p < best_ask:
+                best_ask = p
+            bk = round(math.ceil(p / base_step - 1e-9) * base_step, px_dec + 1)
+            ask_bkt[bk] = ask_bkt.get(bk, 0.0) + u
+        for raw_p, raw_u in fut_bids:
+            p = float(raw_p)
+            u = float(raw_u)
+            if p <= 0 or u < 20.0:
+                continue
+            if p > best_bid:
+                best_bid = p
+            bk = round(math.floor(p / base_step + 1e-9) * base_step, px_dec + 1)
+            bid_bkt[bk] = bid_bkt.get(bk, 0.0) + u
+
+        clean_asks = sorted(ask_bkt.items(), key=lambda x: x[0])[:120]
+        clean_bids = sorted(bid_bkt.items(), key=lambda x: x[0], reverse=True)[:120]
+
+        if best_ask <= 0:
+            best_ask = clean_asks[0][0] if clean_asks else current_price
+        if best_bid <= 0:
+            best_bid = clean_bids[0][0] if clean_bids else current_price
+        mid = (best_ask + best_bid) * 0.5 if (best_ask > 0 and best_bid > 0) else current_price
+        spread = max(0.0, best_ask - best_bid)
+        spread_pct = (spread / mid * 100.0) if mid > 0 else 0.0
+
+        # Auto-calibrate Large Order & Mega Wall thresholds from aggregated near-book levels
+        near_u = [u for _, u in clean_asks[:30]] + [u for _, u in clean_bids[:30]]
+        if near_u:
+            med_u = float(np.median(near_u))
+            p85_u = float(np.percentile(near_u, 85))
+            auto_large_usd = max(5_000.0, round(max(med_u * 2.4, p85_u * 1.25) / 1000.0) * 1000.0)
+        else:
+            auto_large_usd = max(10_000.0, self.fut_whale_usd * 2.5)
+        auto_mega_usd = round(auto_large_usd * 2.5, 0)
+
+        # Compact raw level pairs [price, usd]
+        asks_out = [[round(p, px_dec + 1), round(u, 0)] for p, u in clean_asks]
+        bids_out = [[round(p, px_dec + 1), round(u, 0)] for p, u in clean_bids]
+
+        # Real-time trades (last 32 for live MetaScalp bubbles) + 5m volume clusters + 3s/60s surge analysis
+        now = time.time()
+        cut_3s = now - 3.0
+        cut_60s = now - 60.0
+        cut_5m = now - 300.0
+
+        buy_3s = 0.0
+        sell_3s = 0.0
+        cnt_3s = 0
+        vol_60s = 0.0
+        cluster_map: dict[float, list[float]] = {}  # bucket -> [buy_usd, sell_usd]
+        recent_trades: list[dict[str, Any]] = []
+
+        # Walk backward from newest trade (fast O(recent))
+        for tr in reversed(self.futures_trades):
+            if tr.ts < cut_5m:
+                break
+            if len(recent_trades) < 32:
+                recent_trades.append({
+                    "t": int(tr.ts * 1000),
+                    "p": round(tr.price, px_dec + 1),
+                    "u": round(tr.usd, 0),
+                    "s": "b" if tr.side == "buy" else "s",
+                })
+            if tr.ts >= cut_60s:
+                vol_60s += tr.usd
+                if tr.ts >= cut_3s:
+                    cnt_3s += 1
+                    if tr.side == "buy":
+                        buy_3s += tr.usd
+                    else:
+                        sell_3s += tr.usd
+            # Accumulate 5-minute executed clusters within +/- 2.5% of price
+            if abs(tr.price - current_price) <= current_price * 0.025:
+                bk = round(math.floor(tr.price / base_step) * base_step, px_dec + 1)
+                slot = cluster_map.get(bk)
+                if slot is None:
+                    slot = [0.0, 0.0]
+                    cluster_map[bk] = slot
+                if tr.side == "buy":
+                    slot[0] += tr.usd
+                else:
+                    slot[1] += tr.usd
+
+        recent_trades.reverse()
+
+        clusters_out = [
+            {
+                "p": bk,
+                "b": round(v[0], 0),
+                "s": round(v[1], 0),
+                "t": round(v[0] + v[1], 0),
+                "d": round(v[0] - v[1], 0),
+            }
+            for bk, v in sorted(cluster_map.items(), key=lambda kv: kv[0], reverse=True)
+        ][:120]
+
+        total_3s = buy_3s + sell_3s
+        # Baseline 3-second volume from prior 57s (excluding current 3s burst so burst doesn't dilute baseline)
+        prior_57s = max(0.0, vol_60s - total_3s)
+        baseline_3s = max(self.fut_whale_usd * 0.6, (prior_57s / 19.0) if prior_57s > 0 else self.fut_whale_usd)
+        ratio = (total_3s / baseline_3s) if baseline_3s > 0 else 0.0
+        buy_pct = (buy_3s / total_3s * 100.0) if total_3s > 0 else 50.0
+        tps_3s = round(cnt_3s / 3.0, 1)
+
+        # Detect MetaScalp patterns with per-kind cooldown so sounds fire cleanly once per burst
+        surge_floor = max(self.fut_whale_usd * 1.15, 15_000.0)
+        new_pat: dict[str, Any] | None = None
+
+        def _can_fire(kind: str, cd: float = 8.0) -> bool:
+            return (now - self._dom_pattern_cd.get(kind, 0.0)) >= cd
+
+        if total_3s >= surge_floor and ratio >= 2.6:
+            if buy_pct >= 72.0 and _can_fire("buy_surge", 7.0):
+                self._dom_pattern_cd["buy_surge"] = now
+                new_pat = {
+                    "id": f"bs-{int(now * 10)}",
+                    "kind": "buy_surge",
+                    "title": f"ВСПЛЕСК ПОКУПОК {ratio:.1f}×",
+                    "detail": f"+{_format_usd(buy_3s)} за 3с ({buy_pct:.0f}% buy)",
+                    "ts": int(now),
+                }
+            elif buy_pct <= 28.0 and _can_fire("sell_surge", 7.0):
+                self._dom_pattern_cd["sell_surge"] = now
+                new_pat = {
+                    "id": f"ss-{int(now * 10)}",
+                    "kind": "sell_surge",
+                    "title": f"ВСПЛЕСК ПРОДАЖ {ratio:.1f}×",
+                    "detail": f"-{_format_usd(sell_3s)} за 3с ({100.0 - buy_pct:.0f}% sell)",
+                    "ts": int(now),
+                }
+            elif ratio >= 3.5 and _can_fire("vol_climax", 9.0):
+                self._dom_pattern_cd["vol_climax"] = now
+                new_pat = {
+                    "id": f"vc-{int(now * 10)}",
+                    "kind": "vol_climax",
+                    "title": f"АНОМАЛЬНЫЙ ОБЪЁМ {ratio:.1f}×",
+                    "detail": f"{_format_usd(total_3s)} за 3с • борьба {buy_pct:.0f}/{100.0 - buy_pct:.0f}%",
+                    "ts": int(now),
+                }
+
+        # Near-price mega wall check (within 0.35% of spread) if no active volume burst fired this tick
+        if new_pat is None and mid > 0:
+            near_wall_pct = 0.0035
+            top_near_bid = max(
+                ((p, u) for p, u in clean_bids if abs(mid - p) / mid <= near_wall_pct and u >= auto_mega_usd),
+                key=lambda x: x[1],
+                default=None,
+            )
+            top_near_ask = max(
+                ((p, u) for p, u in clean_asks if abs(p - mid) / mid <= near_wall_pct and u >= auto_mega_usd),
+                key=lambda x: x[1],
+                default=None,
+            )
+            if top_near_bid and (not top_near_ask or top_near_bid[1] >= top_near_ask[1]):
+                if _can_fire("whale_bid", 18.0):
+                    self._dom_pattern_cd["whale_bid"] = now
+                    bp, bu = top_near_bid
+                    dist = (bp - mid) / mid * 100.0
+                    new_pat = {
+                        "id": f"wb-{int(now * 10)}",
+                        "kind": "whale_bid",
+                        "title": f"ПЛОТНОСТЬ BUY {_format_usd(bu)}",
+                        "detail": f"Уровень {_format_px(bp)} ({dist:.2f}% от цены)",
+                        "ts": int(now),
+                    }
+            elif top_near_ask and _can_fire("whale_ask", 18.0):
+                self._dom_pattern_cd["whale_ask"] = now
+                ap, au = top_near_ask
+                dist = (ap - mid) / mid * 100.0
+                new_pat = {
+                    "id": f"wa-{int(now * 10)}",
+                    "kind": "whale_ask",
+                    "title": f"ПЛОТНОСТЬ SELL {_format_usd(au)}",
+                    "detail": f"Уровень {_format_px(ap)} (+{dist:.2f}% от цены)",
+                    "ts": int(now),
+                }
+
+        if new_pat is not None:
+            self._dom_last_pattern = new_pat
+        elif self._dom_last_pattern is not None and (now - self._dom_last_pattern["ts"]) > 10.0:
+            self._dom_last_pattern = None
+
+        return {
+            "base_step": base_step,
+            "best_bid": round(best_bid, px_dec + 1),
+            "best_ask": round(best_ask, px_dec + 1),
+            "mid": round(mid, px_dec + 1),
+            "spread": round(spread, px_dec + 2),
+            "spread_pct": round(spread_pct, 4),
+            "auto_large_usd": auto_large_usd,
+            "auto_mega_usd": auto_mega_usd,
+            "asks": asks_out,
+            "bids": bids_out,
+            "trades": recent_trades,
+            "clusters": clusters_out,
+            "surge": {
+                "buy_3s": round(buy_3s, 0),
+                "sell_3s": round(sell_3s, 0),
+                "total_3s": round(total_3s, 0),
+                "baseline_3s": round(baseline_3s, 0),
+                "ratio": round(ratio, 2),
+                "buy_pct": round(buy_pct, 1),
+                "tps_3s": tps_3s,
+                "pattern": self._dom_last_pattern,
+            },
         }
 
     def attach_zone_orders(

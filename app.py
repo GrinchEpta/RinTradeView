@@ -276,6 +276,11 @@ class RadarServer:
             eng.feed.spot_asks if eng.feed.has_spot else [],
             active_price or fut_price or spot_price,
         )
+        liquidity["dom"] = eng.analyzer.build_live_dom(
+            eng.feed.fut_bids,
+            eng.feed.fut_asks,
+            fut_price or active_price,
+        )
 
         # Heavy candle structure analysis is cached for 4.5s unless klines updated
         key = (market, tf)
