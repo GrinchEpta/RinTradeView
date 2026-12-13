@@ -211,7 +211,7 @@ class RadarServer:
             (cfg.get("exchange", DEFAULT_EXCHANGE), cfg.get("symbol", DEFAULT_SYMBOL))
             for cfg in self.clients.values()
         }
-        active_alert_keys = {(DEFAULT_EXCHANGE, s) for s in self.alerts.get_active_symbols()}
+        active_alert_keys = set(self.alerts.get_active_targets())
         pinned = active_client_keys | active_alert_keys | {(DEFAULT_EXCHANGE, DEFAULT_SYMBOL)}
         now = time.time()
 
@@ -583,11 +583,11 @@ class RadarServer:
         while True:
             try:
                 if self.alerts.has_active_alerts():
-                    active_syms = self.alerts.get_active_symbols()
-                    metrics_by_sym: dict[str, dict[str, float]] = {}
+                    active_targets = self.alerts.get_active_targets()
+                    metrics_by_target: dict[tuple[str, str], dict[str, float]] = {}
 
-                    for sym in active_syms:
-                        eng = await self.get_engine(sym)
+                    for ex, sym in active_targets:
+                        eng = await self.get_engine(sym, exchange=ex)
                         fut_p = float(eng.feed.fut_ticker.get("price") or 0.0)
                         spot_p = float(eng.feed.spot_ticker.get("price") or 0.0) if eng.feed.has_spot else 0.0
                         fr_pct = float(eng.feed.fut_ticker.get("funding_rate") or 0.0) * 100.0
@@ -599,6 +599,7 @@ class RadarServer:
                         has_oi = any(
                             al.get("active")
                             and al.get("chart") == "oi"
+                            and normalize_exchange(al.get("exchange")) == ex
                             and normalize_symbol(al.get("symbol")) == sym
                             for entry in self.alerts.clients.values()
                             for al in entry.get("alerts", [])
@@ -607,13 +608,13 @@ class RadarServer:
                             oi_series = await eng.feed.ensure_oi_history("1h")
                             if oi_series:
                                 m["oi"] = float(oi_series[-1].get("oi") or 0.0)
-                        metrics_by_sym[sym] = m
+                        metrics_by_target[(ex, sym)] = m
 
-                    osc_by_sym_tf: dict[tuple[str, str], dict[str, float]] = {}
-                    for sym, tf in self.alerts.get_active_osc_pairs():
+                    osc_by_target: dict[tuple[str, str, str], dict[str, float]] = {}
+                    for ex, sym, tf in self.alerts.get_active_osc_targets():
                         if tf not in TF_SECONDS:
                             continue
-                        eng = await self.get_engine(sym)
+                        eng = await self.get_engine(sym, exchange=ex)
                         candles = await eng.feed.ensure_klines("futures", tf)
                         if candles:
                             osc = eng.analyzer.compute_oscillators(candles)
@@ -623,30 +624,30 @@ class RadarServer:
                             if osc.get("cci"):
                                 entry_osc["cci"] = float(osc["cci"][-1]["value"])
                             if entry_osc:
-                                osc_by_sym_tf[(sym, tf)] = entry_osc
+                                osc_by_target[(ex, sym, tf)] = entry_osc
 
-                    rinsig_by_sym_tf: dict[tuple[str, str], dict[str, Any]] = {}
-                    rs_pairs = self.alerts.get_active_rinsignal_pairs()
-                    if rs_pairs:
+                    rinsig_by_target: dict[tuple[str, str, str], dict[str, Any]] = {}
+                    rs_targets = self.alerts.get_active_rinsignal_targets()
+                    if rs_targets:
                         now_rs = time.time()
-                        for sym, tf in rs_pairs:
+                        for ex, sym, tf in rs_targets:
                             if tf not in TF_SECONDS:
                                 continue
-                            eng = await self.get_engine(sym)
+                            eng = await self.get_engine(sym, exchange=ex)
                             candles = await eng.feed.ensure_klines("futures", tf)
                             if not candles or len(candles) < 62:
                                 continue
                             closed_ts = int(candles[-2]["time"])
                             cached = eng.rinsig_alert_cache.get(tf)
                             if cached and cached[1] == closed_ts and (now_rs - cached[0]) < 15.0:
-                                rinsig_by_sym_tf[(sym, tf)] = cached[2]
+                                rinsig_by_target[(ex, sym, tf)] = cached[2]
                             else:
                                 rs_res = eng.analyzer.compute_rinsignal_pro(candles)
                                 eng.rinsig_alert_cache[tf] = (now_rs, closed_ts, rs_res)
-                                rinsig_by_sym_tf[(sym, tf)] = rs_res
+                                rinsig_by_target[(ex, sym, tf)] = rs_res
 
                     triggered = await self.alerts.evaluate_and_dispatch(
-                        metrics_by_sym, osc_by_sym_tf, rinsig_by_sym_tf
+                        metrics_by_target, osc_by_target, rinsig_by_target
                     )
                     for ev in triggered:
                         payload = fast_dumps({"type": "alert_triggered", "data": ev})

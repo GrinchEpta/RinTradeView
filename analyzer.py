@@ -928,8 +928,10 @@ class MarketAnalyzer:
             }
 
         px_dec = _price_decimals(current_price)
-        # Fine base tick step (~0.002% of price, nice 1/2.5/5*10^k: e.g. $1 for BTC, $0.05 for ETH)
-        base_step = _nice_step(current_price * 0.00002)
+        # Fine base tick step (~0.002% of price, nice 1/2.5/5*10^k), clamped to at least 1 display tick
+        # so micro-price coins like PEPE never collapse to floating-point dust (e.g. 9.99e-11)!
+        min_step = 10.0 ** (-px_dec)
+        base_step = round(max(min_step, _nice_step(current_price * 0.00002)), px_dec + 1)
 
         # Pre-aggregate full depth into base_step buckets FIRST so client gets deep coverage (120 levels/side)
         # enabling full 13+13 MetaScalp rows even at x5 / x10 / x25 grouping!

@@ -49,6 +49,11 @@ CHART_LABELS_RU = {
 }
 
 
+def _norm_ex(raw: Any) -> str:
+    s = str(raw or "mexc").strip().lower()
+    return "okx" if s == "okx" else "mexc"
+
+
 def _norm_sym(raw: Any) -> str:
     s = str(raw or "BTC_USDT").strip().upper().replace("/", "_").replace("-", "_")
     if not s:
@@ -327,11 +332,13 @@ class AlertManager:
             if not (target == target):  # NaN check
                 return None
         aid = str(raw.get("id") or f"al_{int(time.time() * 1000)}").strip()[:64]
+        ex = _norm_ex(raw.get("exchange") or "mexc")
         sym = _norm_sym(raw.get("symbol") or "BTC_USDT")
         tf = str(raw.get("tf") or "1h").strip()
         note = str(raw.get("note") or "").strip()[:80]
         return {
             "id": aid,
+            "exchange": ex,
             "symbol": sym,
             "chart": chart,
             "tf": tf,
@@ -410,29 +417,38 @@ class AlertManager:
         self._save_store()
         return {"ok": True, "has_push": len(entry["subscriptions"]) > 0}
 
-    def get_active_symbols(self) -> set[str]:
-        syms: set[str] = set()
+    def get_active_targets(self) -> set[tuple[str, str]]:
+        targets: set[tuple[str, str]] = set()
         for entry in self.clients.values():
             for al in entry.get("alerts", []):
                 if al.get("active"):
-                    syms.add(_norm_sym(al.get("symbol") or "BTC_USDT"))
-        return syms
+                    targets.add((_norm_ex(al.get("exchange")), _norm_sym(al.get("symbol") or "BTC_USDT")))
+        return targets
 
-    def get_active_osc_pairs(self) -> set[tuple[str, str]]:
-        pairs: set[tuple[str, str]] = set()
+    def get_active_symbols(self) -> set[str]:
+        return {sym for _, sym in self.get_active_targets()}
+
+    def get_active_osc_targets(self) -> set[tuple[str, str, str]]:
+        pairs: set[tuple[str, str, str]] = set()
         for entry in self.clients.values():
             for al in entry.get("alerts", []):
                 if al.get("active") and al.get("chart") in ("rsi", "cci"):
-                    pairs.add((_norm_sym(al.get("symbol") or "BTC_USDT"), al.get("tf") or "1h"))
+                    pairs.add((_norm_ex(al.get("exchange")), _norm_sym(al.get("symbol") or "BTC_USDT"), al.get("tf") or "1h"))
         return pairs
 
-    def get_active_rinsignal_pairs(self) -> set[tuple[str, str]]:
-        pairs: set[tuple[str, str]] = set()
+    def get_active_rinsignal_targets(self) -> set[tuple[str, str, str]]:
+        pairs: set[tuple[str, str, str]] = set()
         for entry in self.clients.values():
             for al in entry.get("alerts", []):
                 if al.get("active") and al.get("chart") == "rinsignal":
-                    pairs.add((_norm_sym(al.get("symbol") or "BTC_USDT"), al.get("tf") or "1h"))
+                    pairs.add((_norm_ex(al.get("exchange")), _norm_sym(al.get("symbol") or "BTC_USDT"), al.get("tf") or "1h"))
         return pairs
+
+    def get_active_osc_pairs(self) -> set[tuple[str, str]]:
+        return {(sym, tf) for _, sym, tf in self.get_active_osc_targets()}
+
+    def get_active_rinsignal_pairs(self) -> set[tuple[str, str]]:
+        return {(sym, tf) for _, sym, tf in self.get_active_rinsignal_targets()}
 
     def get_active_osc_timeframes(self) -> set[str]:
         return {tf for _, tf in self.get_active_osc_pairs()}
@@ -510,13 +526,19 @@ class AlertManager:
 
                 chart = al["chart"]
                 aid = al["id"]
+                ex = _norm_ex(al.get("exchange"))
+                ex_lbl = ex.upper()
                 sym = _norm_sym(al.get("symbol") or "BTC_USDT")
                 base = _sym_base(sym)
 
                 # Special branch: ★ RinSignal Pro confirmed closed-candle LONG / SHORT entry signals!
                 if chart == "rinsignal":
                     tf = al.get("tf") or "1h"
-                    rs_info = rinsig_metrics.get((sym, tf)) or (rinsig_metrics.get(tf) if sym == "BTC_USDT" else None)
+                    rs_info = (
+                        rinsig_metrics.get((ex, sym, tf))
+                        or rinsig_metrics.get((sym, tf))
+                        or (rinsig_metrics.get(tf) if sym == "BTC_USDT" and ex == "mexc" else None)
+                    )
                     if not rs_info or not rs_info.get("latest_closed_ts"):
                         continue
                     latest_closed_ts = int(rs_info["latest_closed_ts"])
@@ -564,12 +586,13 @@ class AlertManager:
                     div_desc = " • Двойная дивергенция RSI+MACD" if is_div else ""
                     note_part = f" • {al['note']}" if al.get("note") else ""
 
-                    title = f"{side_icon}{div_tag} • {base} RinSignal Pro ({tf})"
+                    title = f"{side_icon}{div_tag} • {ex_lbl} {base} RinSignal Pro ({tf})"
                     body = f"Подтверждённый вход по закрытию свечи @ {price_str} (индикатор: {osc_v}){div_desc}{note_part}"
 
                     ev = {
                         "client_id": cid,
                         "alert_id": aid,
+                        "exchange": ex,
                         "symbol": sym,
                         "base": base,
                         "chart": chart,
@@ -603,11 +626,23 @@ class AlertManager:
                 val: float | None = None
                 if chart in ("rsi", "cci"):
                     tf = al.get("tf") or "1h"
-                    tf_map = osc_metrics.get((sym, tf)) or (osc_metrics.get(tf) if sym == "BTC_USDT" else None)
+                    tf_map = (
+                        osc_metrics.get((ex, sym, tf))
+                        or osc_metrics.get((sym, tf))
+                        or (osc_metrics.get(tf) if sym == "BTC_USDT" and ex == "mexc" else None)
+                    )
                     if tf_map and chart in tf_map:
                         val = tf_map[chart]
                 else:
-                    sym_metrics = metrics.get(sym) if isinstance(metrics.get(sym), dict) else (metrics if sym == "BTC_USDT" else None)
+                    sym_metrics = (
+                        metrics.get((ex, sym))
+                        if isinstance(metrics.get((ex, sym)), dict)
+                        else (
+                            metrics.get(sym)
+                            if isinstance(metrics.get(sym), dict)
+                            else (metrics if sym == "BTC_USDT" and ex == "mexc" else None)
+                        )
+                    )
                     if isinstance(sym_metrics, dict):
                         val = sym_metrics.get(chart)
 
@@ -648,12 +683,13 @@ class AlertManager:
                 tgt_str = format_alert_val(chart, target, base)
                 note_part = f" • {al['note']}" if al.get("note") else ""
 
-                title = f"🔔 RinTradeView • {base} {chart_name}{tf_suffix}"
+                title = f"🔔 RinTradeView • {ex_lbl} {base} {chart_name}{tf_suffix}"
                 body = f"Достигнуто {val_str} (цель {cond_sym} {tgt_str}){note_part}"
 
                 ev = {
                     "client_id": cid,
                     "alert_id": aid,
+                    "exchange": ex,
                     "symbol": sym,
                     "base": base,
                     "chart": chart,
