@@ -956,19 +956,42 @@ class MarketAnalyzer:
             bk = round(math.floor(p / base_step + 1e-9) * base_step, px_dec + 1)
             bid_bkt[bk] = bid_bkt.get(bk, 0.0) + u
 
-        clean_asks = sorted(ask_bkt.items(), key=lambda x: x[0])[:120]
-        clean_bids = sorted(bid_bkt.items(), key=lambda x: x[0], reverse=True)[:120]
+        all_asks = sorted(ask_bkt.items(), key=lambda x: x[0])
+        all_bids = sorted(bid_bkt.items(), key=lambda x: x[0], reverse=True)
+
+        # Multi-resolution DOM coverage (compact payload, yet deep enough for full 13+13 rows even at x25!):
+        # - Inner 70 fine base_step levels (100% precision for x1, x2, x5)
+        # - Outer levels aggregated to 5*base_step (up to 140 coarse levels -> +/-$750 on BTC for x5/x10/x25!)
+        outer_step = base_step * 5.0
+
+        def _pack_multi_res(levels: list[tuple[float, float]], is_ask: bool) -> list[tuple[float, float]]:
+            inner = levels[:70]
+            tail = levels[70:]
+            if not tail:
+                return inner
+            outer_map: dict[float, float] = {}
+            for p, u in tail:
+                if is_ask:
+                    bk = round(math.ceil(p / outer_step - 1e-9) * outer_step, px_dec + 1)
+                else:
+                    bk = round(math.floor(p / outer_step + 1e-9) * outer_step, px_dec + 1)
+                outer_map[bk] = outer_map.get(bk, 0.0) + u
+            outer_sorted = sorted(outer_map.items(), key=lambda x: x[0], reverse=(not is_ask))[:140]
+            return inner + outer_sorted
+
+        clean_asks = _pack_multi_res(all_asks, is_ask=True)
+        clean_bids = _pack_multi_res(all_bids, is_ask=False)
 
         if best_ask <= 0:
-            best_ask = clean_asks[0][0] if clean_asks else current_price
+            best_ask = all_asks[0][0] if all_asks else current_price
         if best_bid <= 0:
-            best_bid = clean_bids[0][0] if clean_bids else current_price
+            best_bid = all_bids[0][0] if all_bids else current_price
         mid = (best_ask + best_bid) * 0.5 if (best_ask > 0 and best_bid > 0) else current_price
         spread = max(0.0, best_ask - best_bid)
         spread_pct = (spread / mid * 100.0) if mid > 0 else 0.0
 
-        # Auto-calibrate Large Order & Mega Wall thresholds from aggregated near-book levels
-        near_u = [u for _, u in clean_asks[:30]] + [u for _, u in clean_bids[:30]]
+        # Auto-calibrate Large Order & Mega Wall thresholds from inner near-book levels
+        near_u = [u for _, u in all_asks[:30]] + [u for _, u in all_bids[:30]]
         if near_u:
             med_u = float(np.median(near_u))
             p85_u = float(np.percentile(near_u, 85))

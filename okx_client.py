@@ -441,38 +441,89 @@ class OkxFeedManager:
                         self.fut_ticker["oi_usd"] = oi_ccy * p
                         self.analyzer.record_oi(self.fut_ticker["oi_usd"])
 
-    async def _fetch_depth_rest(self) -> None:
-        reqs = [
-            self._get_json(f"{OKX_REST}/api/v5/market/books", {"instId": self.okx_swap, "sz": "150"}),
-        ]
-        if self.has_spot:
+    async def _fetch_depth_rest(self, preserve_ws_inner: bool = False) -> None:
+        async def _get_fut_book() -> Any:
+            try:
+                d = await self._get_json(f"{OKX_REST}/api/v5/market/books-full", {"instId": self.okx_swap, "sz": "5000"})
+                if isinstance(d, dict) and d.get("data"):
+                    return d
+            except Exception:
+                pass
+            return await self._get_json(f"{OKX_REST}/api/v5/market/books", {"instId": self.okx_swap, "sz": "400"})
+
+        reqs: list[Any] = [_get_fut_book()]
+        if self.has_spot and not preserve_ws_inner:
             reqs.append(self._get_json(f"{OKX_REST}/api/v5/market/books", {"instId": self.okx_spot, "sz": "50"}))
         res = await asyncio.gather(*reqs, return_exceptions=True)
 
         if isinstance(res[0], dict):
             rows = res[0].get("data") or []
             if rows:
-                self._apply_book_payload(rows[0], is_fut=True, is_snapshot=True)
+                self._apply_book_payload(rows[0], is_fut=True, is_snapshot=True, is_ws=False, keep_inner=preserve_ws_inner)
         if len(res) > 1 and isinstance(res[1], dict):
             rows = res[1].get("data") or []
             if rows:
-                self._apply_book_payload(rows[0], is_fut=False, is_snapshot=True)
+                self._apply_book_payload(rows[0], is_fut=False, is_snapshot=True, is_ws=False)
 
-    def _apply_book_payload(self, d: dict[str, Any], is_fut: bool, is_snapshot: bool) -> None:
+    def _apply_book_payload(
+        self,
+        d: dict[str, Any],
+        is_fut: bool,
+        is_snapshot: bool,
+        is_ws: bool = False,
+        keep_inner: bool = False,
+    ) -> None:
         mult = self.contract_size if is_fut else 1.0
         bid_map = self._fut_bid_map if is_fut else self._spot_bid_map
         ask_map = self._fut_ask_map if is_fut else self._spot_ask_map
+        raw_bids = d.get("bids") or []
+        raw_asks = d.get("asks") or []
+
         if is_snapshot:
-            bid_map.clear()
-            ask_map.clear()
-        for lvl in d.get("bids") or []:
+            if is_fut and is_ws and bid_map and ask_map and raw_bids and raw_asks:
+                # WS snapshot covers only the inner ~400 ticks: replace ONLY that inner band
+                # so deeper outer levels from books-full (up to +/-$750) remain intact!
+                ws_min_bid = min(float(lvl[0]) for lvl in raw_bids)
+                ws_max_ask = max(float(lvl[0]) for lvl in raw_asks)
+                for p in [k for k in bid_map.keys() if k >= ws_min_bid]:
+                    bid_map.pop(p, None)
+                for p in [k for k in ask_map.keys() if k <= ws_max_ask]:
+                    ask_map.pop(p, None)
+            elif is_fut and keep_inner and self.fut_ws_connected and bid_map and ask_map:
+                # Periodic deep REST refresh: preserve live WS inner ~0.12% band and refresh deep outer levels!
+                ref_p = self.fut_ticker["price"] or 0.0
+                inner_lo = ref_p * 0.9988 if ref_p > 0 else 0.0
+                inner_hi = ref_p * 1.0012 if ref_p > 0 else float("inf")
+                for p in [k for k in bid_map.keys() if k < inner_lo]:
+                    bid_map.pop(p, None)
+                for p in [k for k in ask_map.keys() if k > inner_hi]:
+                    ask_map.pop(p, None)
+                for lvl in raw_bids:
+                    p = float(lvl[0])
+                    sz = float(lvl[1])
+                    if p > 0 and p < inner_lo and sz > 0:
+                        bid_map[p] = p * sz * mult
+                for lvl in raw_asks:
+                    p = float(lvl[0])
+                    sz = float(lvl[1])
+                    if p > 0 and p > inner_hi and sz > 0:
+                        ask_map[p] = p * sz * mult
+                self._fut_book_dirty = True
+                self.last_fut_update = time.time()
+                self.state_version += 1
+                return
+            else:
+                bid_map.clear()
+                ask_map.clear()
+
+        for lvl in raw_bids:
             p = float(lvl[0])
             sz = float(lvl[1])
             if sz <= 0:
                 bid_map.pop(p, None)
             elif p > 0:
                 bid_map[p] = p * sz * mult
-        for lvl in d.get("asks") or []:
+        for lvl in raw_asks:
             p = float(lvl[0])
             sz = float(lvl[1])
             if sz <= 0:
@@ -954,9 +1005,9 @@ class OkxFeedManager:
                             iid = arg.get("instId")
                             if ch == "books" and iid == self.okx_swap:
                                 act = payload.get("action", "update")
-                                self._apply_book_payload(data[0], is_fut=True, is_snapshot=(act == "snapshot"))
+                                self._apply_book_payload(data[0], is_fut=True, is_snapshot=(act == "snapshot"), is_ws=True)
                             elif ch == "books5" and iid == self.okx_spot:
-                                self._apply_book_payload(data[0], is_fut=False, is_snapshot=True)
+                                self._apply_book_payload(data[0], is_fut=False, is_snapshot=True, is_ws=True)
                             elif ch == "trades":
                                 mkt = "futures" if iid == self.okx_swap else "spot"
                                 for tr in data:
@@ -1009,14 +1060,17 @@ class OkxFeedManager:
                 backoff = min(backoff * 1.8, 15.0)
 
     async def _reconcile_rest_loop(self) -> None:
+        tick_n = 0
         while self._running:
-            await asyncio.sleep(45.0)
+            await asyncio.sleep(15.0)
             if not self._running:
                 break
+            tick_n += 1
             try:
-                if not self.fut_ws_connected or not self._fut_bid_map:
-                    await self._fetch_depth_rest()
-                await self._fetch_funding_and_oi()
+                # Refresh deep outer 5,000-level OKX book every 15s (preserving 100ms live WS inner band!)
+                await self._fetch_depth_rest(preserve_ws_inner=bool(self.fut_ws_connected and self._fut_bid_map))
+                if tick_n % 3 == 0:
+                    await self._fetch_funding_and_oi()
             except asyncio.CancelledError:
                 break
             except Exception:
