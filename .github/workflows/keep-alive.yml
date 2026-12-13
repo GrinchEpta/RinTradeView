@@ -1,0 +1,19 @@
+name: Keep RinTradeView Awake
+
+on:
+  schedule:
+    # Ping every 8 minutes (safely below Render's 15-minute idle spin-down, even with GitHub cron jitter)
+    - cron: "*/8 * * * *"
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Ping RinTradeView /api/health
+        run: |
+          echo "Pinging https://rintradeview.onrender.com/api/health ..."
+          curl -fsS --retry 2 --retry-delay 5 --max-time 60 https://rintradeview.onrender.com/api/health
+          echo ""
+          echo "RinTradeView is awake!"
