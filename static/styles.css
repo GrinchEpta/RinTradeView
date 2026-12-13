@@ -4835,3 +4835,371 @@ html.theme-light .alert-item.rinsig .alert-chart-tag {
   border-color: rgba(16, 185, 129, 0.45);
   color: #10b981;
 }
+
+/* ==================================================================
+   Minimalist Monochrome (Black & White) Button System (All Themes)
+   Unifies EVERY button across desktop, drawers, subcharts & mobile
+   while keeping live market data & custom color pickers intact.
+   ================================================================== */
+:root {
+  --mono-btn-bg: #14171f;
+  --mono-btn-hover: #1f2430;
+  --mono-btn-border: rgba(255, 255, 255, 0.15);
+  --mono-btn-border-hi: rgba(255, 255, 255, 0.48);
+  --mono-btn-fg: #f4f4f5;
+  --mono-btn-muted: #a1a1aa;
+  --mono-active-bg: #f4f4f5;
+  --mono-active-fg: #09090b;
+  --mono-group-bg: rgba(255, 255, 255, 0.04);
+}
+
+html.theme-light {
+  --mono-btn-bg: #ffffff;
+  --mono-btn-hover: #f4f4f5;
+  --mono-btn-border: #d4d4d8;
+  --mono-btn-border-hi: #18181b;
+  --mono-btn-fg: #09090b;
+  --mono-btn-muted: #52525b;
+  --mono-active-bg: #09090b;
+  --mono-active-fg: #ffffff;
+  --mono-group-bg: #f4f4f5;
+}
+
+.ui-ico {
+  display: inline-block;
+  flex-shrink: 0;
+  vertical-align: middle;
+}
+
+/* 1. Topbar Buttons (Install, Alerts, Theme) */
+.btn-theme,
+.install-btn,
+.btn-alerts-top {
+  background: var(--mono-btn-bg) !important;
+  color: var(--mono-btn-fg) !important;
+  border: 1px solid var(--mono-btn-border) !important;
+  box-shadow: none !important;
+}
+
+.btn-theme:hover,
+.install-btn:hover,
+.btn-alerts-top:hover {
+  background: var(--mono-btn-hover) !important;
+  border-color: var(--mono-btn-border-hi) !important;
+  color: var(--mono-btn-fg) !important;
+}
+
+/* 2. Unified Toolbar Triggers (Coin, TF, Draw, Color, Indicators, +Alert, Panel) */
+.dd-trigger,
+.btn-coin-select,
+.btn-ind-bar,
+.btn-add-alert-bar {
+  background: var(--mono-btn-bg) !important;
+  color: var(--mono-btn-fg) !important;
+  border: 1px solid var(--mono-btn-border) !important;
+  box-shadow: none !important;
+}
+
+.dd-trigger:hover,
+.btn-coin-select:hover,
+.btn-ind-bar:hover,
+.btn-add-alert-bar:hover {
+  background: var(--mono-btn-hover) !important;
+  border-color: var(--mono-btn-border-hi) !important;
+  color: var(--mono-btn-fg) !important;
+}
+
+.dd-trigger.active-tool,
+.dd-trigger.open {
+  background: var(--mono-active-bg) !important;
+  color: var(--mono-active-fg) !important;
+  border-color: var(--mono-active-bg) !important;
+}
+
+.coin-badge-dot {
+  color: var(--mono-btn-fg) !important;
+  opacity: 0.65;
+}
+
+.dd-caret {
+  color: var(--mono-btn-muted);
+}
+
+.dd-trigger.active-tool .dd-caret,
+.dd-trigger.open .dd-caret {
+  color: var(--mono-active-fg);
+}
+
+/* 3. Counter Badges on Buttons */
+.alerts-badge,
+.tvb-mini-badge {
+  background: var(--mono-active-bg) !important;
+  color: var(--mono-active-fg) !important;
+}
+
+.dd-trigger.active-tool .alerts-badge {
+  background: var(--mono-active-fg) !important;
+  color: var(--mono-active-bg) !important;
+}
+
+/* 4. Segmented Button Groups (MEXC/OKX, Оба/RSI/CCI, 24ч..2г, Heatmap/Live, 1м..15м, x1..x25, Drawer Tabs) */
+.btn-group {
+  background: var(--mono-group-bg) !important;
+  border-color: var(--mono-btn-border) !important;
+}
+
+.btn-seg {
+  background: transparent !important;
+  color: var(--mono-btn-muted) !important;
+}
+
+.btn-seg:hover:not(.active) {
+  color: var(--mono-btn-fg) !important;
+  background: var(--mono-btn-hover) !important;
+}
+
+.btn-seg.active {
+  background: var(--mono-active-bg) !important;
+  color: var(--mono-active-fg) !important;
+  box-shadow: none !important;
+}
+
+/* 5. Dropdown Menu Items */
+.dd-item {
+  color: var(--mono-btn-fg);
+}
+
+.dd-item:hover {
+  background: var(--mono-btn-hover);
+}
+
+.dd-item.active {
+  background: var(--mono-active-bg) !important;
+  color: var(--mono-active-fg) !important;
+}
+
+.dd-item.active kbd {
+  background: rgba(128, 128, 128, 0.22);
+  color: var(--mono-active-fg);
+}
+
+.draw-item-long,
+.draw-item-short {
+  color: inherit !important;
+}
+
+/* 6. Mini Icon Buttons, Subchart Header Controls & DOM Controls */
+.btn-mini-icon,
+.btn-icon,
+.btn-pane-color,
+.btn-chart-alert,
+.btn-pane-close,
+.btn-dom-ico,
+.dom-snd-test,
+.btn-ind-cfg,
+.ind-acc-reset,
+.ind-cfg-reset,
+.ind-cfg-pill,
+.btn-fill-cur {
+  background: var(--mono-btn-bg) !important;
+  color: var(--mono-btn-fg) !important;
+  border: 1px solid var(--mono-btn-border) !important;
+  display: inline-grid;
+  place-items: center;
+}
+
+.btn-chart-alert {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+}
+
+.btn-fill-cur,
+.ind-cfg-reset,
+.ind-cfg-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.btn-mini-icon:hover:not(:disabled),
+.btn-icon:hover,
+.btn-pane-color:hover,
+.btn-chart-alert:hover,
+.btn-pane-close:hover,
+.btn-dom-ico:hover,
+.dom-snd-test:hover,
+.btn-ind-cfg:hover,
+.ind-acc-reset:hover,
+.ind-cfg-reset:hover,
+.ind-cfg-pill:hover,
+.btn-fill-cur:hover {
+  background: var(--mono-btn-hover) !important;
+  border-color: var(--mono-btn-border-hi) !important;
+  color: var(--mono-btn-fg) !important;
+}
+
+.btn-mini-icon.danger:hover:not(:disabled),
+.btn-pane-close:hover {
+  background: var(--mono-active-bg) !important;
+  border-color: var(--mono-active-bg) !important;
+  color: var(--mono-active-fg) !important;
+}
+
+.btn-dom-ico.active,
+.ind-item-wrap.cfg-open .btn-ind-cfg,
+.ind-cfg-pill.active {
+  background: var(--mono-active-bg) !important;
+  border-color: var(--mono-active-bg) !important;
+  color: var(--mono-active-fg) !important;
+}
+
+/* 7. Drawer Primary / Secondary / Danger Buttons, Chips & Preset Cards */
+.btn-action,
+.alert-chip,
+.preset-card {
+  background: var(--mono-btn-bg) !important;
+  color: var(--mono-btn-fg) !important;
+  border: 1px solid var(--mono-btn-border) !important;
+  box-shadow: none !important;
+}
+
+.btn-action:hover,
+.alert-chip:hover,
+.preset-card:hover {
+  background: var(--mono-btn-hover) !important;
+  border-color: var(--mono-btn-border-hi) !important;
+  color: var(--mono-btn-fg) !important;
+  box-shadow: none !important;
+}
+
+.btn-action.primary,
+.install-cta-btn {
+  background: var(--mono-active-bg) !important;
+  color: var(--mono-active-fg) !important;
+  border: 1px solid var(--mono-active-bg) !important;
+  font-weight: 700;
+}
+
+.btn-action.primary:hover,
+.install-cta-btn:hover {
+  opacity: 0.88;
+  background: var(--mono-active-bg) !important;
+  color: var(--mono-active-fg) !important;
+  border-color: var(--mono-active-bg) !important;
+}
+
+.btn-action.danger {
+  background: var(--mono-btn-bg) !important;
+  color: var(--mono-btn-fg) !important;
+  border: 1px solid var(--mono-btn-border) !important;
+}
+
+.btn-action.danger:hover {
+  background: var(--mono-active-bg) !important;
+  color: var(--mono-active-fg) !important;
+  border-color: var(--mono-active-bg) !important;
+}
+
+.btn-link-sm,
+.btn-link-sm.danger {
+  color: var(--mono-btn-muted) !important;
+}
+
+.btn-link-sm:hover,
+.btn-link-sm.danger:hover {
+  color: var(--mono-btn-fg) !important;
+}
+
+/* 8. Monochrome Toggles, Lock Badge & Coin Fav Star */
+.tv-switch {
+  background: var(--mono-btn-border) !important;
+}
+
+.tv-switch:checked {
+  background: var(--mono-active-bg) !important;
+}
+
+.tv-switch::after {
+  background: #ffffff;
+}
+
+.tv-switch:checked::after {
+  background: var(--mono-active-fg);
+}
+
+#draw-lock-badge button {
+  background: var(--mono-active-bg) !important;
+  color: var(--mono-active-fg) !important;
+}
+
+.coin-fav-btn {
+  color: var(--mono-btn-muted) !important;
+}
+
+.coin-fav-btn.fav {
+  color: var(--mono-btn-fg) !important;
+}
+
+.rinsig-btc-toggle {
+  background: var(--mono-btn-bg) !important;
+  border-color: var(--mono-btn-border) !important;
+  color: var(--mono-btn-fg) !important;
+}
+
+.rinsig-btc-toggle input,
+.push-sound-toggle input,
+.alert-repeat-chk input,
+.ind-cfg-range {
+  accent-color: var(--mono-active-bg);
+}
+
+/* 9. Mobile Bottom Navigation, TradingView Action Bar & Floating Draw Strip */
+.tvb-pill,
+.tvb-ico-btn {
+  color: var(--mono-btn-fg) !important;
+}
+
+.tvb-ico-btn.active {
+  background: var(--mono-active-bg) !important;
+  color: var(--mono-active-fg) !important;
+}
+
+.tvb-ico-btn.active .tvb-mini-badge {
+  background: var(--mono-active-fg) !important;
+  color: var(--mono-active-bg) !important;
+}
+
+.mdb-btn,
+.mdb-btn.mdb-long,
+.mdb-btn.mdb-short,
+.mdb-btn.danger {
+  background: var(--mono-btn-bg) !important;
+  color: var(--mono-btn-fg) !important;
+  border-color: var(--mono-btn-border) !important;
+}
+
+.mdb-btn.active,
+.mdb-btn.done {
+  background: var(--mono-active-bg) !important;
+  color: var(--mono-active-fg) !important;
+  border-color: var(--mono-active-bg) !important;
+}
+
+.mnav-btn {
+  color: var(--mono-btn-muted) !important;
+}
+
+.mnav-btn.active {
+  background: var(--mono-active-bg) !important;
+  color: var(--mono-active-fg) !important;
+}
+
+/* Monochrome subtle exchange badge in MetaScalp DOM header */
+.dom-ex-badge,
+.dom-ex-badge.okx {
+  background: var(--mono-btn-bg) !important;
+  border: 1px solid var(--mono-btn-border) !important;
+  color: var(--mono-btn-fg) !important;
+}

@@ -2826,7 +2826,7 @@
       trend: "╱ Тренд",
       ray: "↗ Луч",
       hline: "― Уровень",
-      brush: "🖌 Кисть",
+      brush: "✎ Кисть",
       rect: "▭ Прям.",
       long: "⫴ Лонг",
       short: "⫵ Шорт",
@@ -4666,10 +4666,13 @@
     return `$${Math.round(a)}`;
   }
 
+  const DOM_VOL_ON_SVG = `<svg class="ui-ico" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>`;
+  const DOM_VOL_OFF_SVG = `<svg class="ui-ico" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>`;
+
   function syncDomControlsUi() {
     const sndBtn = $("btn-dom-sound");
     if (sndBtn) {
-      sndBtn.textContent = domCfg.soundOn ? "🔊" : "🔇";
+      sndBtn.innerHTML = domCfg.soundOn ? DOM_VOL_ON_SVG : DOM_VOL_OFF_SVG;
       sndBtn.classList.toggle("active", domCfg.soundOn);
       sndBtn.title = domCfg.soundOn
         ? "Звуковые сигналы паттернов ВКЛ (нажмите, чтобы выключить)"
@@ -6069,7 +6072,7 @@
     } else if (!pushSupported) {
       card.classList.remove("enabled");
       txt.textContent = "ℹ️ Пуш доступен после добавления на экран «Домой»";
-      btnEn.textContent = "🔔 Проверить разрешения";
+      btnEn.textContent = "Проверить разрешения";
       if (btnTest) btnTest.classList.add("hidden");
     } else if (Notification.permission === "denied") {
       card.classList.remove("enabled");
@@ -6079,7 +6082,7 @@
     } else {
       card.classList.remove("enabled");
       txt.textContent = "🔕 Пуш на телефон не подключён";
-      btnEn.textContent = "🔔 Включить пуш на телефон";
+      btnEn.textContent = "Включить пуш на телефон";
       btnEn.classList.add("primary");
       if (btnTest) btnTest.classList.add("hidden");
     }
