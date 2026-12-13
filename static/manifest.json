@@ -1,7 +1,7 @@
 {
-  "name": "RinTradeView — Ликвидность и Поток Ордеров",
+  "name": "RinTradeView — Крипто-терминал ликвидности и стакана",
   "short_name": "RinTradeView",
-  "description": "Живой анализ Bitcoin на MEXC: зоны S/R, MSB, стакан ликвидности, RSI/CCI, Open Interest и 2D тепловая карта ликвидаций.",
+  "description": "Мультибиржевой крипто-терминал в реальном времени (MEXC + OKX, без API-ключей): график фьючерсов, стакан MetaScalp с голосом Buy/Sell, ★ RinSignal Pro, 18 индикаторов, 2D Heatmap ликвидаций, OI, Funding и Push-уведомления.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
