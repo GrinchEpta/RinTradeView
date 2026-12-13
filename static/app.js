@@ -3382,15 +3382,14 @@
     const latTxt = st.latency_ms > 0 ? ` • ${st.latency_ms} мс` : "";
     const tpsTxt = st.trades_per_sec > 0 ? ` • ${st.trades_per_sec} сд/с` : "";
 
-    if (st.fut_ws && st.spot_ws) {
+    if (st.fut_ws || st.spot_ws) {
       connEl.className = "conn-status live";
-      connTxt.textContent = `FUT+SPOT WS${latTxt}${tpsTxt}`;
-    } else if (st.fut_ws || st.spot_ws) {
-      connEl.className = "conn-status live";
-      connTxt.textContent = `${st.fut_ws ? "FUT" : "SPOT"} WS${latTxt}${tpsTxt}`;
+      connTxt.textContent = st.latency_ms > 0 ? `${st.latency_ms} мс` : "LIVE";
+      connEl.title = `${st.fut_ws && st.spot_ws ? "FUT+SPOT WS" : st.fut_ws ? "FUT WS" : "SPOT WS"}${latTxt}${tpsTxt}`;
     } else {
       connEl.className = "conn-status";
-      connTxt.textContent = "MEXC REST / Переподкл.";
+      connTxt.textContent = st.latency_ms > 0 ? `${st.latency_ms} мс` : "REST";
+      connEl.title = "MEXC REST / Переподключение";
     }
 
     const fut = snap.tickers?.futures || {};
