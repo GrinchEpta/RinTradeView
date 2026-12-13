@@ -107,6 +107,24 @@
     return Number(Number(val).toFixed(Math.min(10, dec)));
   }
 
+  function roundIndVal(v) {
+    const num = Number(v);
+    if (!Number.isFinite(num) || num === 0) return 0;
+    const dec = Math.min(10, Math.max(2, getPriceDecimals(num, false) + 2));
+    return Number(num.toFixed(dec));
+  }
+
+  function fmtSmallSigned(v) {
+    const num = Number(v);
+    if (!Number.isFinite(num) || num === 0) return "0";
+    const sign = num >= 0 ? "+" : "";
+    const a = Math.abs(num);
+    if (a >= 10) return `${sign}${num.toFixed(1)}`;
+    if (a >= 0.1) return `${sign}${num.toFixed(2)}`;
+    const dec = Math.min(8, Math.max(3, getPriceDecimals(a, false) + 1));
+    return `${sign}${num.toFixed(dec)}`;
+  }
+
   function fmtTime(tsSec) {
     const d = new Date(tsSec * 1000);
     return d.toLocaleTimeString("ru-RU", {
@@ -567,7 +585,7 @@
     lineWidth: 1,
     lineStyle: 2,
     axisLabelVisible: true,
-    title: "70",
+    title: "",
   });
   const rsiPriceLine30 = rsiSeries.createPriceLine({
     price: 30,
@@ -575,7 +593,7 @@
     lineWidth: 1,
     lineStyle: 2,
     axisLabelVisible: true,
-    title: "30",
+    title: "",
   });
 
   const cciSeries = oscChart.addLineSeries({
@@ -722,7 +740,14 @@
     lastValueVisible: true,
     priceFormat: {
       type: "custom",
-      formatter: (v) => (v >= 1000 ? `${(v / 1000).toFixed(1)}K` : `${Math.round(v)}`),
+      formatter: (v) => {
+        const a = Math.abs(v);
+        if (a >= 1e12) return `${(v / 1e12).toFixed(2)}T`;
+        if (a >= 1e9) return `${(v / 1e9).toFixed(2)}B`;
+        if (a >= 1e6) return `${(v / 1e6).toFixed(2)}M`;
+        if (a >= 1e3) return `${(v / 1e3).toFixed(1)}K`;
+        return `${Math.round(v)}`;
+      },
     },
   });
 
@@ -797,8 +822,8 @@
     color: "rgba(148, 163, 184, 0.45)",
     lineWidth: 1,
     lineStyle: 2,
-    axisLabelVisible: true,
-    title: "0%",
+    axisLabelVisible: false,
+    title: "",
   });
 
   const fundingPriceSeries = fundingChart.addLineSeries({
@@ -1128,11 +1153,17 @@
     for (const s of [ema20Series, ema50Series, ema200Series, bbUpperSeries, bbMidSeries, bbLowerSeries, vwapSeries, supertrendSeries, ...ribbonSeriesList]) {
       try { s.applyOptions({ priceFormat: pf }); } catch (_) {}
     }
+    const oscPrec = Math.min(10, prec + 1);
+    const oscMinMove = Number((10 ** (-oscPrec)).toFixed(Math.min(10, oscPrec + 1)));
+    const oscPf = { type: "price", precision: oscPrec, minMove: oscMinMove };
+    for (const s of [macdLineSeries, macdSigSeries, macdHistSeries, squeezeHistSeries]) {
+      try { s.applyOptions({ priceFormat: oscPf }); } catch (_) {}
+    }
     oiPriceSeries.applyOptions({
-      priceFormat: { type: "custom", formatter: (v) => fmtAxisPrice(v, isMobile) },
+      priceFormat: { type: "custom", precision: prec, minMove, formatter: (v) => fmtAxisPrice(v, isMobile) },
     });
     fundingPriceSeries.applyOptions({
-      priceFormat: { type: "custom", formatter: (v) => fmtAxisPrice(v, isMobile) },
+      priceFormat: { type: "custom", precision: prec, minMove, formatter: (v) => fmtAxisPrice(v, isMobile) },
     });
   }
 
@@ -1206,6 +1237,13 @@
           rightOffset: isMobile ? 4 : 10,
         },
       });
+    }
+    const rs = state.rinSigData;
+    const wrPill = $("rinsig-wr-pill");
+    if (wrPill && rs && rs.series && rs.series.length) {
+      wrPill.textContent = rs.winrate !== null
+        ? (isMobile ? `${rs.winrate}% (${rs.wins}/${rs.total})` : `Отработка: ${rs.winrate}% (${rs.wins}/${rs.total})`)
+        : (isMobile ? `${rs.signals.length} сигн.` : `Сигналов: ${rs.signals.length}`);
     }
 
     oiChart.applyOptions({
@@ -3398,7 +3436,7 @@
     } else {
       connEl.className = "conn-status";
       connTxt.textContent = st.latency_ms > 0 ? `${st.latency_ms} мс` : "REST";
-      connEl.title = "MEXC REST / Переподключение";
+      connEl.title = `${state.exchange.toUpperCase()} REST / Переподключение`;
     }
 
     const fut = snap.tickers?.futures || {};
@@ -3859,8 +3897,9 @@
       }
 
       const isNarrow = w < 520;
-      const padL = isNarrow ? 34 : 56; // Left vertical Coinglass colorbar legend
-      const padR = isNarrow ? 44 : 66; // Right price axis
+      const isMicroPx = (hm.max_price || 0) > 0 && (hm.max_price || 0) < 0.01;
+      const padL = isNarrow ? 42 : 66; // Left vertical Coinglass colorbar legend
+      const padR = isMicroPx ? (isNarrow ? 58 : 84) : (isNarrow ? 44 : 66); // Right price axis
       const padT = 10;
       const padB = 24; // Bottom time axis
       const pw = Math.max(60, w - padL - padR);
@@ -3912,8 +3951,8 @@
       liqCtx.restore();
 
       // 2. Left Vertical Colorbar Legend (0 -> max_usd, identical to Coinglass)
-      const cbX = isNarrow ? 6 : 14;
-      const cbW = isNarrow ? 8 : 11;
+      const cbX = isNarrow ? 4 : 10;
+      const cbW = isNarrow ? 7 : 10;
       const cbGrad = liqCtx.createLinearGradient(0, padT + ph, 0, padT);
       cbGrad.addColorStop(0.0, "#140930");
       cbGrad.addColorStop(0.25, "#2e155e");
@@ -4449,7 +4488,7 @@
       list.innerHTML = `<div class="empty-msg">${
         state.onlyZoneEvents
           ? "Пока нет крупных сделок внутри ключевых зон — ждём подхода цены..."
-          : "Ожидание крупных рыночных сделок на MEXC..."
+          : `Ожидание крупных рыночных сделок на ${state.exchange.toUpperCase()}...`
       }</div>`;
       return;
     }
@@ -4714,7 +4753,7 @@
 
     const dom = liq.dom;
     if (!dom || (!dom.asks?.length && !dom.bids?.length)) {
-      asksEl.innerHTML = `<div class="empty-msg">Загрузка живого стакана MEXC...</div>`;
+      asksEl.innerHTML = `<div class="empty-msg">Загрузка живого стакана ${state.exchange.toUpperCase()}...</div>`;
       bidsEl.innerHTML = "";
       return;
     }
@@ -4728,8 +4767,8 @@
 
     const fmtStep = (s) => {
       if (s >= 10) return String(Math.round(s));
-      if (s >= 1) return Number(s.toFixed(2)).toString();
-      return Number(s.toFixed(Math.max(2, dec + 1))).toString();
+      if (s >= 1) return s.toFixed(2).replace(/\.?0+$/, "");
+      return s.toFixed(Math.min(10, Math.max(2, dec + 1))).replace(/\.?0+$/, "");
     };
     if ($("dom-step-pill")) $("dom-step-pill").textContent = `Шаг: ${fmtStep(step)}`;
     const surge = dom.surge || {};
@@ -5472,11 +5511,14 @@
     stochChart.applyOptions(mkSubOpts(stochBgCol));
     squeezeChart.applyOptions(mkSubOpts(squeezeBgCol));
 
+    if (chartWrap) chartWrap.style.background = theme.btcBg;
     if (oscWrap) oscWrap.style.background = oscBgCol;
     if (rinsigWrap) rinsigWrap.style.background = rinsigBgCol;
     if (macdWrap) macdWrap.style.background = macdBgCol;
     if (stochWrap) stochWrap.style.background = stochBgCol;
     if (squeezeWrap) squeezeWrap.style.background = squeezeBgCol;
+    if (oiWrap) oiWrap.style.background = theme.oiBg;
+    if (fundingWrap) fundingWrap.style.background = theme.frBg || theme.oiBg;
 
     rsiSeries.applyOptions({ color: theme.rsiColor, lineWidth: Number(theme.rsiW || 2) });
     rsiPriceLine70.applyOptions({ color: hexToRgba(theme.rsiLine70, 0.65), lineStyle: Number(theme.rsiLine70Style ?? 2) });
@@ -5749,8 +5791,8 @@
 
   const ALERT_CHART_SHORT = {
     rinsignal: "★ RinSignal",
-    futures: "BTC ФЬЮЧ",
-    spot: "BTC СПОТ",
+    futures: "ФЬЮЧ",
+    spot: "СПОТ",
     rsi: "RSI",
     cci: "CCI",
     funding: "ФАНДИНГ",
@@ -6154,7 +6196,7 @@
     }
     const counter = $("alerts-list-counter");
     if (counter) {
-      counter.textContent = `Мои уведомления (${activeCount} акт. / ${userAlerts.length})`;
+      counter.textContent = `Уведомления (${activeCount} / ${userAlerts.length})`;
     }
   }
 
@@ -6210,6 +6252,9 @@
     if (hintEl) {
       hintEl.textContent = cur !== null ? `(сейчас ${fmtAlertVal(ck, cur)})` : "";
     }
+    if (targetInp && !isRinSig) {
+      targetInp.placeholder = cur !== null ? `Сейчас ${fmtAlertVal(ck, cur)}` : "Укажите значение";
+    }
 
     if (chipsEl) {
       let chips = [];
@@ -6223,12 +6268,12 @@
       } else if ((ck === "futures" || ck === "spot") && cur) {
         const dec = getPriceDecimals(cur, false);
         chips = [
-          { lbl: "-3%", val: +(cur * 0.97).toFixed(dec), cond: "below" },
-          { lbl: "-1%", val: +(cur * 0.99).toFixed(dec), cond: "below" },
-          { lbl: "-0.5%", val: +(cur * 0.995).toFixed(dec), cond: "below" },
-          { lbl: "+0.5%", val: +(cur * 1.005).toFixed(dec), cond: "above" },
-          { lbl: "+1%", val: +(cur * 1.01).toFixed(dec), cond: "above" },
-          { lbl: "+3%", val: +(cur * 1.03).toFixed(dec), cond: "above" },
+          { lbl: "-3%", val: (cur * 0.97).toFixed(dec), cond: "below" },
+          { lbl: "-1%", val: (cur * 0.99).toFixed(dec), cond: "below" },
+          { lbl: "-0.5%", val: (cur * 0.995).toFixed(dec), cond: "below" },
+          { lbl: "+0.5%", val: (cur * 1.005).toFixed(dec), cond: "above" },
+          { lbl: "+1%", val: (cur * 1.01).toFixed(dec), cond: "above" },
+          { lbl: "+3%", val: (cur * 1.03).toFixed(dec), cond: "above" },
         ];
       } else if (ck === "rsi") {
         chips = [
@@ -6288,12 +6333,14 @@
     listEl.innerHTML = filtered
       .map((al) => {
         const isRinSig = al.chart === "rinsignal";
+        const alEx = (al.exchange || "mexc").toLowerCase();
+        const alExLbl = alEx.toUpperCase();
         const alSym = (al.symbol || "BTC_USDT").toUpperCase();
         const alBase = alSym.replace(/_USDT$/i, "");
-        const chartBase = al.chart === "futures" ? `${alBase} ФЬЮЧ` : al.chart === "spot" ? `${alBase} СПОТ` : isRinSig ? `★ ${alBase} RinSignal` : `${alBase} ${ALERT_CHART_SHORT[al.chart] || al.chart}`;
+        const chartBase = al.chart === "futures" ? `${alExLbl} ${alBase} ФЬЮЧ` : al.chart === "spot" ? `${alExLbl} ${alBase} СПОТ` : isRinSig ? `★ ${alExLbl} ${alBase} RinSignal` : `${alExLbl} ${alBase} ${ALERT_CHART_SHORT[al.chart] || al.chart}`;
         const tag = chartBase + (isRinSig || al.chart === "rsi" || al.chart === "cci" ? ` ${al.tf}` : "");
         const condSym = al.condition === "above" ? "≥" : al.condition === "below" ? "≤" : "↕";
-        const cur = alSym === state.symbol ? getLiveMetricForAlertChart(al.chart) : null;
+        const cur = alEx === state.exchange && alSym === state.symbol ? getLiveMetricForAlertChart(al.chart) : null;
         let distHtml = "";
         if (!isRinSig && cur !== null && cur !== 0 && (al.chart === "futures" || al.chart === "spot" || al.chart === "oi")) {
           const pct = ((al.target - cur) / cur) * 100;
@@ -6474,6 +6521,7 @@
 
     const newAlert = {
       id: "al_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 6),
+      exchange: state.exchange,
       symbol: state.symbol,
       chart: chartKey,
       tf: tfVal,
@@ -6493,8 +6541,8 @@
     if ($("alert-target")) $("alert-target").value = "";
     if ($("alert-note")) $("alert-note").value = "";
     const toastMsg = isRinSig
-      ? `🔔 Пуш ★ ${state.base} RinSignal Pro (${tfVal}) добавлен! Ждём подтверждённый сигнал по закрытию свечи.`
-      : `🔔 Уведомление добавлено: ${state.base} ${ALERT_CHART_SHORT[chartKey]} ${fmtAlertVal(chartKey, targetNum)}`;
+      ? `🔔 Пуш ★ ${state.exchange.toUpperCase()} ${state.base} RinSignal Pro (${tfVal}) добавлен! Ждём подтверждённый сигнал по закрытию свечи.`
+      : `🔔 Уведомление добавлено: ${state.exchange.toUpperCase()} ${state.base} ${ALERT_CHART_SHORT[chartKey]} ${fmtAlertVal(chartKey, targetNum)}`;
     showPwaToast(toastMsg);
   });
 
@@ -6582,10 +6630,10 @@
     let ema = 0;
     for (let i = 0; i < period; i++) ema += candles[i].close;
     ema /= period;
-    const out = [{ time: candles[period - 1].time, value: Number(ema.toFixed(2)) }];
+    const out = [{ time: candles[period - 1].time, value: roundIndVal(ema) }];
     for (let i = period; i < candles.length; i++) {
       ema = candles[i].close * k + ema * (1 - k);
-      out.push({ time: candles[i].time, value: Number(ema.toFixed(2)) });
+      out.push({ time: candles[i].time, value: roundIndVal(ema) });
     }
     return out;
   }
@@ -6604,9 +6652,9 @@
       }
       const sd = Math.sqrt(sq / period);
       const t = candles[i].time;
-      mid.push({ time: t, value: Number(mean.toFixed(2)) });
-      upper.push({ time: t, value: Number((mean + mult * sd).toFixed(2)) });
-      lower.push({ time: t, value: Number((mean - mult * sd).toFixed(2)) });
+      mid.push({ time: t, value: roundIndVal(mean) });
+      upper.push({ time: t, value: roundIndVal(mean + mult * sd) });
+      lower.push({ time: t, value: roundIndVal(mean - mult * sd) });
     }
     return { upper, mid, lower };
   }
@@ -6629,7 +6677,7 @@
         pvSum -= pvArr[i - win];
         vSum -= vArr[i - win];
       }
-      out.push({ time: c.time, value: Number((pvSum / Math.max(1e-6, vSum)).toFixed(2)) });
+      out.push({ time: c.time, value: roundIndVal(pvSum / Math.max(1e-6, vSum)) });
     }
     return out;
   }
@@ -6671,7 +6719,7 @@
       const val = dir === 1 ? finalLower : finalUpper;
       out.push({
         time: candles[i].time,
-        value: Number(val.toFixed(2)),
+        value: roundIndVal(val),
         color: dir === 1 ? (theme.stUpColor || "#10b981") : (theme.stDownColor || "#ef4444"),
       });
     }
@@ -6698,9 +6746,9 @@
           ? hexToRgba(theme.macdHistUp || "#10b981", h >= prevH ? 0.85 : 0.42)
           : hexToRgba(theme.macdHistDown || "#ef4444", h <= prevH ? 0.85 : 0.42);
         prevH = h;
-        macd.push({ time: t, value: Number(m.toFixed(2)) });
-        signal.push({ time: t, value: Number(sig.toFixed(2)) });
-        hist.push({ time: t, value: Number(h.toFixed(2)), color: hCol });
+        macd.push({ time: t, value: roundIndVal(m) });
+        signal.push({ time: t, value: roundIndVal(sig) });
+        hist.push({ time: t, value: roundIndVal(h), color: hCol });
       }
     }
     return { macd, signal, hist };
@@ -6772,7 +6820,7 @@
         : (mom <= prevMom ? sqDn : shiftHex(sqDn, -38));
       prevMom = mom;
       const t = candles[i].time;
-      hist.push({ time: t, value: Number(mom.toFixed(1)), color: col });
+      hist.push({ time: t, value: roundIndVal(mom), color: col });
       dots.push({ time: t, value: 0, color: sqzOn ? (theme.sqzOnColor || "#ef4444") : (theme.sqzOffColor || "#22c55e") });
     }
     return { hist, dots, lastSqueeze };
@@ -6917,7 +6965,7 @@
     // 4. Composite silky smooth 0..100 oscillator (72% smoothed RSI + 28% normalized MACD momentum)
     const osc = new Array(n).fill(50);
     for (let i = 34; i < n; i++) {
-      let maxAbs = 1e-6;
+      let maxAbs = 1e-12;
       const startW = Math.max(26, i - 49);
       for (let j = startW; j <= i; j++) {
         const a = Math.abs(macdH[j]);
@@ -7396,8 +7444,8 @@
           macdSigSeries.setData(padSeriesToCandles(candles, m.signal));
           const lm = m.macd[m.macd.length - 1].value;
           const ls = m.signal[m.signal.length - 1].value;
-          if ($("macd-val")) $("macd-val").textContent = `MACD: ${lm >= 0 ? "+" : ""}${lm.toFixed(1)}`;
-          if ($("macd-sig-val")) $("macd-sig-val").textContent = `Sig: ${ls >= 0 ? "+" : ""}${ls.toFixed(1)}`;
+          if ($("macd-val")) $("macd-val").textContent = `MACD: ${fmtSmallSigned(lm)}`;
+          if ($("macd-sig-val")) $("macd-sig-val").textContent = `Sig: ${fmtSmallSigned(ls)}`;
         } else {
           macdHistSeries.setData([]);
           macdLineSeries.setData([]);
@@ -7435,7 +7483,7 @@
           const lastH = sq.hist[sq.hist.length - 1].value;
           const mv = $("squeeze-val");
           if (mv) {
-            mv.textContent = `Mom: ${lastH >= 0 ? "+" : ""}${lastH.toFixed(0)}`;
+            mv.textContent = `Mom: ${fmtSmallSigned(lastH)}`;
             mv.className = `osc-pill ${lastH >= 0 ? "oversold" : "overbought"}`;
           }
           const sv = $("squeeze-state-val");

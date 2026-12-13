@@ -242,6 +242,7 @@ body {
   max-width: 94vw;
   height: 100vh;
   background: var(--panel);
+  color: var(--text);
   border-left: 1px solid var(--border);
   z-index: 180;
   display: flex;
@@ -437,9 +438,10 @@ body {
   padding: 5px 8px;
   border-radius: 8px;
   background: var(--panel);
+  color: var(--text);
   border: 1px solid transparent;
   cursor: pointer;
-  transition: border-color 0.14s ease, background 0.14s ease;
+  transition: border-color 0.14s ease;
 }
 
 .color-row:hover {
@@ -3290,42 +3292,45 @@ body.resizing-chart {
   /* Keep RinSignal Pro subchart header cleanly on ONE row on smartphones */
   #rinsig-card .subchart-header {
     flex-wrap: nowrap;
-    gap: 4px;
+    gap: 3px;
+    padding: 4px 6px;
     overflow: hidden;
   }
 
   #rinsig-card .subchart-left {
     flex-wrap: nowrap;
     min-width: 0;
-    gap: 4px;
+    gap: 3px;
     overflow: hidden;
   }
 
   #rinsig-card .subchart-title {
     white-space: nowrap;
-    font-size: 10.5px;
+    font-size: 10px;
   }
 
   #rinsig-card .osc-pill {
     white-space: nowrap;
-    font-size: 9.5px;
+    font-size: 9px;
     padding: 1px 4px;
+    flex-shrink: 0;
   }
 
   #rinsig-card .subchart-right-tools {
     flex-wrap: nowrap;
     flex-shrink: 0;
-    gap: 4px;
+    gap: 3px;
   }
 
   #rinsig-card .rinsig-btc-toggle {
-    font-size: 10px;
-    gap: 3px;
+    font-size: 9.5px;
+    gap: 2px;
+    padding: 1px 4px;
     white-space: nowrap;
   }
 
   #rinsig-card .btn-chart-alert {
-    padding: 2px 5px;
+    padding: 2px 4px;
     font-size: 10px;
   }
 
@@ -3777,12 +3782,20 @@ html.theme-light .alert-item.rinsig .alert-chart-tag {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
+}
+
+.alerts-list-head .theme-section-title {
+  white-space: nowrap;
+  border-bottom: none;
+  padding-bottom: 0;
+  font-size: 10px;
 }
 
 .alerts-bulk-btns {
   display: inline-flex;
-  gap: 8px;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 .btn-link-sm {
@@ -3793,6 +3806,7 @@ html.theme-light .alert-item.rinsig .alert-chart-tag {
   font-weight: 600;
   cursor: pointer;
   padding: 2px 4px;
+  white-space: nowrap;
 }
 
 .btn-link-sm:hover {
@@ -3806,7 +3820,7 @@ html.theme-light .alert-item.rinsig .alert-chart-tag {
 .alerts-filter-bar {
   width: 100%;
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(3, 1fr);
 }
 
 .alerts-list {

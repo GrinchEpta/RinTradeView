@@ -11,7 +11,7 @@
   <link rel="manifest" href="/manifest.json?v=16" />
   <link rel="icon" type="image/png" href="/static/favicon.png?v=16" />
   <link rel="apple-touch-icon" href="/static/icon-192.png?v=16" />
-  <link rel="stylesheet" href="/static/styles.css?v=44" />
+  <link rel="stylesheet" href="/static/styles.css?v=46" />
   <script src="https://unpkg.com/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js"></script>
 </head>
 <body data-mtab="chart">
@@ -384,7 +384,6 @@
               <select id="alert-chart">
                 <option value="rinsignal">★ RinSignal Pro (Точки входа)</option>
                 <option value="futures">BTC Фьючерсы</option>
-                <option value="spot">BTC Спот</option>
                 <option value="rsi">RSI (14)</option>
                 <option value="cci">CCI (20)</option>
               </select>
@@ -456,7 +455,7 @@
 
           <div class="btn-group tiny alerts-filter-bar" id="alerts-filter-group">
             <button type="button" class="btn-seg active" data-afilt="all">Все</button>
-            <button type="button" class="btn-seg" data-afilt="btc">BTC</button>
+            <button type="button" class="btn-seg" data-afilt="btc">Цена</button>
             <button type="button" class="btn-seg" data-afilt="osc">Сигналы/RSI</button>
           </div>
 
@@ -500,7 +499,7 @@
         </div>
 
         <div class="theme-section">
-          <div class="theme-section-title">Плотности, Зоны и Структура (MEXC)</div>
+          <div class="theme-section-title">Плотности, Зоны и Структура</div>
           <div class="ind-catalog-list" id="ind-smc-list">
             <label class="ind-row" data-ind-name="плотности стакан ликвидность заявки стены">
               <div class="ind-row-info">
@@ -566,7 +565,7 @@
         </div>
 
         <div class="theme-section">
-          <div class="theme-section-title">На графике BTC (Overlay)</div>
+          <div class="theme-section-title">На графике цены (Overlay)</div>
           <div class="ind-catalog-list" id="ind-overlay-list">
             <label class="ind-row" data-ind-name="ema 20 скользящая средняя">
               <div class="ind-row-info">
@@ -1086,7 +1085,7 @@
               <span class="badge-muted" id="zones-count">0 зон</span>
             </div>
             <div class="zones-list" id="zones-list">
-              <div class="empty-msg">Загрузка зон с MEXC...</div>
+              <div class="empty-msg">Загрузка ключевых зон...</div>
             </div>
           </div>
 
@@ -1106,7 +1105,7 @@
               </div>
             </div>
             <div class="tape-list" id="tape-list">
-              <div class="empty-msg">Ожидание крупных сделок на MEXC...</div>
+              <div class="empty-msg">Ожидание крупных рыночных сделок...</div>
             </div>
           </div>
         </div>
@@ -1287,7 +1286,7 @@
               <span>Заявки / Цена</span>
             </div>
             <div class="dom-half asks" id="dom-asks">
-              <div class="empty-msg">Подключение к стакану MEXC...</div>
+              <div class="empty-msg">Подключение к живому стакану...</div>
             </div>
             <div class="dom-spread-bar" id="dom-spread-bar">
               <span class="dom-mid-price mono" id="dom-mid-price">—</span>
@@ -1344,7 +1343,7 @@
 
     <!-- TradingView-Style Smartphone Quick Bar (sits right above the 4-tab navigation!) -->
     <div class="tv-mobile-bar" id="tv-mobile-bar" aria-label="Панель инструментов TradingView">
-      <button type="button" class="tvb-pill tvb-coin-btn" id="tvb-market" title="Выбрать фьючерсную монету MEXC">
+      <button type="button" class="tvb-pill tvb-coin-btn" id="tvb-market" title="Выбрать фьючерсную монету (MEXC / OKX)">
         <span id="tvb-market-label">BTC Фьюч</span>
         <span class="tvb-caret">▾</span>
       </button>
@@ -1388,6 +1387,6 @@
     <div id="pwa-toast" class="pwa-toast hidden"></div>
   </div>
 
-  <script src="/static/app.js?v=44"></script>
+  <script src="/static/app.js?v=46"></script>
 </body>
 </html>
