@@ -4475,6 +4475,7 @@
   let domCfg = {
     mult: 1,
     soundOn: false,
+    voiceOn: true,
     volume: 75,
     largeUsd: 0,
     sndBuy: true,
@@ -4504,6 +4505,46 @@
     return domAudioCtx;
   }
 
+  let cachedEnVoice = null;
+  function pickEnglishVoice() {
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) return null;
+    try {
+      const voices = window.speechSynthesis.getVoices() || [];
+      if (!voices.length) return cachedEnVoice;
+      cachedEnVoice =
+        voices.find((v) => /^en-US$/i.test(v.lang) && /google|natural|david|aria|zira|samantha/i.test(v.name)) ||
+        voices.find((v) => /^en-US$/i.test(v.lang)) ||
+        voices.find((v) => /^en/i.test(v.lang)) ||
+        voices[0] ||
+        null;
+      return cachedEnVoice;
+    } catch (_) {
+      return null;
+    }
+  }
+  if (typeof window !== "undefined" && "speechSynthesis" in window) {
+    try {
+      pickEnglishVoice();
+      window.speechSynthesis.onvoiceschanged = () => pickEnglishVoice();
+    } catch (_) {}
+  }
+
+  function speakDomWord(word, kind) {
+    if (!domCfg.voiceOn) return;
+    if (typeof window === "undefined" || !("speechSynthesis" in window) || typeof SpeechSynthesisUtterance === "undefined") return;
+    try {
+      window.speechSynthesis.cancel();
+      const utt = new SpeechSynthesisUtterance(word);
+      utt.lang = "en-US";
+      const v = pickEnglishVoice();
+      if (v) utt.voice = v;
+      utt.volume = Math.max(0.15, Math.min(1, Number(domCfg.volume || 75) / 100));
+      utt.rate = 1.06;
+      utt.pitch = kind === "buy_surge" ? 1.06 : 0.9;
+      window.speechSynthesis.speak(utt);
+    } catch (_) {}
+  }
+
   function playDomPatternSound(kind, force = false) {
     if (!force) {
       if (!domCfg.soundOn) return;
@@ -4512,10 +4553,19 @@
       if (kind === "vol_climax" && !domCfg.sndVol) return;
       if ((kind === "whale_bid" || kind === "whale_ask") && !domCfg.sndWall) return;
     }
+
+    // Voice callout for anomalous Buy / Sell volume surges ("Buy" / "Sell")
+    if (kind === "buy_surge") {
+      speakDomWord("Buy", kind);
+    } else if (kind === "sell_surge") {
+      speakDomWord("Sell", kind);
+    }
+
     const ctx = getDomAudioCtx();
     if (!ctx) return;
     const now = ctx.currentTime;
-    const vol = Math.max(0.05, Math.min(1, Number(domCfg.volume || 75) / 100)) * 0.24;
+    const voiceDuck = domCfg.voiceOn && (kind === "buy_surge" || kind === "sell_surge") ? 0.55 : 1.0;
+    const vol = Math.max(0.05, Math.min(1, Number(domCfg.volume || 75) / 100)) * 0.24 * voiceDuck;
 
     const tone = (freq, startOff, dur, type = "triangle", gainMul = 1.0) => {
       const osc = ctx.createOscillator();
@@ -4580,6 +4630,7 @@
     if ($("dom-large-sel")) $("dom-large-sel").value = String(domCfg.largeUsd || 0);
     if ($("dom-snd-vol-rng")) $("dom-snd-vol-rng").value = String(domCfg.volume || 75);
     if ($("dom-snd-vol-lbl")) $("dom-snd-vol-lbl").textContent = `${domCfg.volume || 75}%`;
+    if ($("dom-voice-on")) $("dom-voice-on").checked = Boolean(domCfg.voiceOn);
     if ($("dom-snd-buy")) $("dom-snd-buy").checked = Boolean(domCfg.sndBuy);
     if ($("dom-snd-sell")) $("dom-snd-sell").checked = Boolean(domCfg.sndSell);
     if ($("dom-snd-vol")) $("dom-snd-vol").checked = Boolean(domCfg.sndVol);
@@ -5061,6 +5112,7 @@
   });
 
   [
+    ["dom-voice-on", "voiceOn"],
     ["dom-snd-buy", "sndBuy"],
     ["dom-snd-sell", "sndSell"],
     ["dom-snd-vol", "sndVol"],

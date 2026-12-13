@@ -11,7 +11,7 @@
   <link rel="manifest" href="/manifest.json?v=16" />
   <link rel="icon" type="image/png" href="/static/favicon.png?v=16" />
   <link rel="apple-touch-icon" href="/static/icon-192.png?v=16" />
-  <link rel="stylesheet" href="/static/styles.css?v=41" />
+  <link rel="stylesheet" href="/static/styles.css?v=42" />
   <script src="https://unpkg.com/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js"></script>
 </head>
 <body data-mtab="chart">
@@ -1227,14 +1227,20 @@
                 <span id="dom-snd-vol-lbl">75%</span>
               </div>
             </div>
+            <div class="dom-cfg-line">
+              <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
+                <input type="checkbox" id="dom-voice-on" checked />
+                <span>🗣 Голосовая озвучка «Buy» / «Sell»</span>
+              </label>
+            </div>
             <div class="dom-snd-grid">
               <div class="dom-snd-item">
-                <label><input type="checkbox" id="dom-snd-buy" checked /> 🟢 Всплеск покупок</label>
-                <button type="button" class="dom-snd-test" data-test-snd="buy_surge" title="Прослушать звук">▶</button>
+                <label><input type="checkbox" id="dom-snd-buy" checked /> 🟢 Покупки («Buy»)</label>
+                <button type="button" class="dom-snd-test" data-test-snd="buy_surge" title="Прослушать «Buy»">▶</button>
               </div>
               <div class="dom-snd-item">
-                <label><input type="checkbox" id="dom-snd-sell" checked /> 🔴 Всплеск продаж</label>
-                <button type="button" class="dom-snd-test" data-test-snd="sell_surge" title="Прослушать звук">▶</button>
+                <label><input type="checkbox" id="dom-snd-sell" checked /> 🔴 Продажи («Sell»)</label>
+                <button type="button" class="dom-snd-test" data-test-snd="sell_surge" title="Прослушать «Sell»">▶</button>
               </div>
               <div class="dom-snd-item">
                 <label><input type="checkbox" id="dom-snd-vol" checked /> ⚡ Аномал. объём</label>
@@ -1375,6 +1381,6 @@
     <div id="pwa-toast" class="pwa-toast hidden"></div>
   </div>
 
-  <script src="/static/app.js?v=41"></script>
+  <script src="/static/app.js?v=42"></script>
 </body>
 </html>
