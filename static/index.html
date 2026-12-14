@@ -11,7 +11,7 @@
   <link rel="manifest" href="/manifest.json?v=16" />
   <link rel="icon" type="image/png" href="/static/favicon.png?v=16" />
   <link rel="apple-touch-icon" href="/static/icon-192.png?v=16" />
-  <link rel="stylesheet" href="/static/styles.css?v=58" />
+  <link rel="stylesheet" href="/static/styles.css?v=59" />
   <script src="https://unpkg.com/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js"></script>
 </head>
 <body data-mtab="chart">
@@ -95,53 +95,92 @@
       </div>
 
       <div class="theme-drawer-body">
+        <div class="install-sec-lbl">Нативные приложения (отдельные вкладки)</div>
+
+        <div class="install-dl-grid">
+          <div class="install-dl-card" data-platform="desktop">
+            <div class="install-dl-top">
+              <span class="install-dl-ico">
+                <svg class="ui-ico" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+              </span>
+              <div>
+                <div class="install-plat-title">Windows ПК (.exe)</div>
+                <div class="install-plat-sub">Отдельные вкладки графиков (Ctrl+T), как TradingView Desktop</div>
+              </div>
+            </div>
+            <a id="btn-dl-win-exe" class="install-dl-btn primary" href="https://github.com/GrinchEpta/RinTradeView/releases/download/apps-latest/RinTradeView-Windows.exe" target="_blank" rel="noopener">
+              <svg class="ui-ico" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              <span>Скачать для Windows (.exe)</span>
+            </a>
+          </div>
+
+          <div class="install-dl-card" data-platform="android">
+            <div class="install-dl-top">
+              <span class="install-dl-ico">
+                <svg class="ui-ico" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2" width="14" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
+              </span>
+              <div>
+                <div class="install-plat-title">Android (.apk)</div>
+                <div class="install-plat-sub">Нативное приложение с отдельными вкладками и автообновлением</div>
+              </div>
+            </div>
+            <a id="btn-dl-android-apk" class="install-dl-btn primary" href="https://github.com/GrinchEpta/RinTradeView/releases/download/apps-latest/RinTradeView-Android.apk" target="_blank" rel="noopener">
+              <svg class="ui-ico" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              <span>Скачать для Android (.apk)</span>
+            </a>
+          </div>
+        </div>
+
+        <div class="install-sec-lbl" style="margin-top:6px">Браузерная версия (PWA — ПК, Android, iPhone)</div>
+
         <div id="install-native-box" class="install-native-box hidden">
-          <div class="install-native-txt">Ваш браузер поддерживает мгновенную установку в 1 клик:</div>
-          <button id="btn-install-native" class="btn-action primary install-cta-btn">Установить приложение сейчас</button>
+          <div class="install-native-txt">Мгновенная установка браузерной версии (PWA) в 1 клик:</div>
+          <button id="btn-install-native" class="btn-action primary install-cta-btn">Установить браузерную версию (PWA)</button>
+        </div>
+
+        <div class="install-platform-card" data-platform="desktop">
+          <div class="install-plat-head">
+            <span class="install-plat-ico">
+              <svg class="ui-ico" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+            </span>
+            <div>
+              <div class="install-plat-title">ПК / Ноутбук (Chrome / Edge / Яндекс)</div>
+              <div class="install-plat-sub">Лёгкая PWA-версия прямо из браузера</div>
+            </div>
+          </div>
+          <ol class="install-steps">
+            <li>Нажмите на иконку установки справа в адресной строке браузера.</li>
+            <li>Или меню <strong>⋮ → «Сохранить и поделиться» → «Установить как приложение»</strong>.</li>
+          </ol>
         </div>
 
         <div class="install-platform-card" data-platform="android">
           <div class="install-plat-head">
-            <span class="install-plat-ico">🤖</span>
+            <span class="install-plat-ico">
+              <svg class="ui-ico" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2" width="14" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
+            </span>
             <div>
-              <div class="install-plat-title">Android (Chrome / Яндекс / Edge)</div>
-              <div class="install-plat-sub">Иконка на экране + Push-уведомления</div>
+              <div class="install-plat-title">Android PWA (Chrome / Яндекс)</div>
+              <div class="install-plat-sub">Иконка на экране + фоновые Push-уведомления</div>
             </div>
           </div>
           <ol class="install-steps">
-            <li>Нажмите на меню браузера <strong>⋮</strong> (три точки в углу).</li>
-            <li>Выберите <strong>«Установить приложение»</strong> или <strong>«Добавить на главный экран»</strong>.</li>
-            <li>Подтвердите установку — иконка <strong>RinTradeView</strong> появится среди приложений.</li>
+            <li>Нажмите на меню браузера <strong>⋮</strong> и выберите <strong>«Установить приложение»</strong>.</li>
           </ol>
         </div>
 
         <div class="install-platform-card" data-platform="ios">
           <div class="install-plat-head">
-            <span class="install-plat-ico">🍎</span>
+            <span class="install-plat-ico">
+              <svg class="ui-ico" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2" width="14" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
+            </span>
             <div>
-              <div class="install-plat-title">iPhone / iPad (Safari)</div>
+              <div class="install-plat-title">iPhone / iPad (Safari PWA)</div>
               <div class="install-plat-sub">Полноэкранный режим + Push на iOS 16.4+</div>
             </div>
           </div>
           <ol class="install-steps">
-            <li>Откройте сайт в <strong>Safari</strong> и нажмите кнопку <strong>«Поделиться» (↑)</strong> внизу экрана.</li>
-            <li>Пролистайте вниз и нажмите <strong>«На экран „Домой“»</strong>.</li>
-            <li>Нажмите <strong>«Добавить»</strong> в правом верхнем углу.</li>
-          </ol>
-        </div>
-
-        <div class="install-platform-card" data-platform="desktop">
-          <div class="install-plat-head">
-            <span class="install-plat-ico">💻</span>
-            <div>
-              <div class="install-plat-title">ПК / Ноутбук (Chrome / Edge / Яндекс)</div>
-              <div class="install-plat-sub">Отдельное окно и ярлык на рабочем столе</div>
-            </div>
-          </div>
-          <ol class="install-steps">
-            <li>Нажмите на иконку установки <strong>⊕ / 📥</strong> справа в адресной строке браузера.</li>
-            <li>Или откройте меню <strong>⋮ → «Сохранить и поделиться» → «Установить страницу как приложение»</strong>.</li>
-            <li>Нажмите <strong>«Установить»</strong> — программа откроется в отдельном окне.</li>
+            <li>Нажмите <strong>«Поделиться» (↑)</strong> внизу экрана → <strong>«На экран „Домой“»</strong> → <strong>«Добавить»</strong>.</li>
           </ol>
         </div>
       </div>
@@ -1701,6 +1740,6 @@
     <div id="pwa-toast" class="pwa-toast hidden"></div>
   </div>
 
-  <script src="/static/app.js?v=58"></script>
+  <script src="/static/app.js?v=59"></script>
 </body>
 </html>

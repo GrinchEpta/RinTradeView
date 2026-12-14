@@ -5850,3 +5850,81 @@ html.theme-light .draw-floating-bar {
   }
 }
 
+/* =========================================================================
+   v59: Native App Download Cards (.exe & .apk) inside Install Drawer
+   ========================================================================= */
+.install-sec-lbl {
+  font-size: 10.5px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+  margin: 2px 0 8px;
+}
+
+.install-dl-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.install-dl-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+}
+
+.install-dl-card.recommended {
+  border-color: var(--text);
+}
+
+.install-dl-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.install-dl-ico {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.install-dl-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  width: 100%;
+  height: 36px;
+  border-radius: 9px;
+  border: 1px solid var(--text);
+  background: var(--text);
+  color: var(--panel) !important;
+  font-size: 12.5px;
+  font-weight: 700;
+  text-decoration: none;
+  cursor: pointer;
+  transition: opacity 0.14s ease, transform 0.12s ease;
+}
+
+.install-dl-btn:hover {
+  opacity: 0.9;
+}
+
+.install-dl-btn:active {
+  transform: scale(0.99);
+}
+

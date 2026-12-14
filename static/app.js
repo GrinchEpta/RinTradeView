@@ -9442,7 +9442,7 @@
       openCoinDrawer(false);
       if (typeof openNewsDrawer === "function") openNewsDrawer(false);
       $("install-native-box")?.classList.toggle("hidden", !deferredInstallPrompt);
-      document.querySelectorAll(".install-platform-card").forEach((card) => {
+      document.querySelectorAll(".install-platform-card, .install-dl-card").forEach((card) => {
         card.classList.toggle("recommended", card.dataset.platform === detectedPlatform);
       });
     }
@@ -9490,12 +9490,8 @@
   });
 
   if (installBtn) {
-    installBtn.addEventListener("click", async () => {
-      if (deferredInstallPrompt) {
-        await triggerNativeInstall();
-      } else {
-        openInstallDrawer(true);
-      }
+    installBtn.addEventListener("click", () => {
+      openInstallDrawer(true);
     });
   }
 
@@ -10822,9 +10818,11 @@
   });
 
   // ------------------------------------------------------------------
-  // v58: Native Desktop (.exe) & Android (.apk) Per-Tab Workspace Bridge
+  // v59: Native Desktop (.exe) & Android (.apk) Per-Tab Workspace Bridge
   // ------------------------------------------------------------------
-  let lastNativeMetaSig = "";
+  let lastNativeCoreSig = "";
+  let lastNativeFullSig = "";
+  let lastNativePricePushTs = 0;
   function notifyNativeTabMeta(price = null, chgPct = null) {
     const pxNum = Number(price || state.lastFutPrice || 0);
     const pxStr = pxNum > 0 ? fmtPrice(pxNum) : "";
@@ -10832,7 +10830,8 @@
     const shortTitle = pxStr
       ? `${state.base} ${state.tf} · ${pxStr}`
       : `${state.base} ${state.tf}`;
-    document.title = `${shortTitle} • ${state.exchange.toUpperCase()} • RinTradeView`;
+    const fullTitle = `${shortTitle} • ${state.exchange.toUpperCase()} • RinTradeView`;
+    if (document.title !== fullTitle) document.title = fullTitle;
 
     const payload = {
       type: "tab_meta",
@@ -10851,9 +10850,14 @@
       border: theme.border || "#222e44",
       isLight: isLightHex(theme.appBg || "#0a0e16"),
     };
-    const sig = JSON.stringify(payload);
-    if (sig === lastNativeMetaSig) return;
-    lastNativeMetaSig = sig;
+    const coreSig = `${payload.exchange}|${payload.symbol}|${payload.tf}|${payload.appBg}|${payload.panelBg}|${payload.text}|${payload.border}|${payload.isLight}`;
+    const fullSig = `${coreSig}|${payload.price}`;
+    const now = Date.now();
+    if (fullSig === lastNativeFullSig) return;
+    if (coreSig === lastNativeCoreSig && (now - lastNativePricePushTs) < 1000) return;
+    lastNativeCoreSig = coreSig;
+    lastNativeFullSig = fullSig;
+    lastNativePricePushTs = now;
     try {
       if (window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === "function") {
         window.chrome.webview.postMessage(payload);
@@ -10861,7 +10865,7 @@
     } catch (_) {}
     try {
       if (window.RinAndroid && typeof window.RinAndroid.onTabMeta === "function") {
-        window.RinAndroid.onTabMeta(sig);
+        window.RinAndroid.onTabMeta(JSON.stringify(payload));
       }
     } catch (_) {}
   }
