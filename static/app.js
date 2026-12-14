@@ -41,7 +41,12 @@
       msb: true,
       liq: true,
       whales: true,
+      news: true,
     },
+    newsData: { past: [], upcoming: [], base: savedSym.replace(/_USDT$/i, ""), updated_at: 0 },
+    newsFilter: "all",
+    selectedNewsId: null,
+    hoveredNewsId: null,
     snapshot: null,
     candles: [],
     oscTimes: [],
@@ -1875,9 +1880,12 @@
       overlayCtx.restore();
     }
 
-    // 6. User-drawn TradingView lines & Price Alert bell lines on BTC chart
+    // 6. User-drawn TradingView lines, Price Alert bell lines & News/Calendar Event markers
     drawUserDrawings("btc", overlayCtx, 0, plotW, plotH);
     drawAlertLines("btc", overlayCtx, 0, plotW, plotH);
+    if (typeof drawChartNewsEvents === "function") {
+      drawChartNewsEvents(overlayCtx, plotW, plotH);
+    }
 
     overlayCtx.restore();
   }
@@ -5325,6 +5333,8 @@
         toggleHeatmapFullscreen(false);
         return;
       }
+      if (typeof openNewsDrawer === "function") openNewsDrawer(false);
+      if (typeof hideChartNewsTooltip === "function") hideChartNewsTooltip();
       setDrawTool("cursor");
     } else if ((e.key === "Delete" || e.key === "Backspace") && state.selectedDrawId) {
       e.preventDefault();
@@ -5394,10 +5404,12 @@
   }
 
   function syncLayerCheckboxes() {
-    ["zones", "compactZones", "poc", "msb", "liq", "whales"].forEach((k) => {
+    ["zones", "compactZones", "poc", "msb", "liq", "whales", "news"].forEach((k) => {
       const fx = document.querySelector(`#indicators-drawer input[data-layer-ind="${k}"]`);
       if (fx) fx.checked = Boolean(state.layers[k]);
     });
+    if ($("news-on-chart-drawer")) $("news-on-chart-drawer").checked = Boolean(state.layers.news);
+    if ($("news-on-chart-tab")) $("news-on-chart-tab").checked = Boolean(state.layers.news);
   }
   syncLayerCheckboxes();
 
@@ -5620,6 +5632,7 @@
       openIndicatorsDrawer(false);
       openInstallDrawer(false);
       openCoinDrawer(false);
+      if (typeof openNewsDrawer === "function") openNewsDrawer(false);
     }
     $("theme-backdrop")?.classList.toggle("is-open", open);
     $("theme-drawer")?.classList.toggle("is-open", open);
@@ -6412,6 +6425,7 @@
       openIndicatorsDrawer(false);
       openInstallDrawer(false);
       openCoinDrawer(false);
+      if (typeof openNewsDrawer === "function") openNewsDrawer(false);
       syncCoinLabelsUi();
       if (presetChart && $("alert-chart")) {
         $("alert-chart").value = presetChart;
@@ -7918,6 +7932,7 @@
       openAlertsDrawer(false);
       openInstallDrawer(false);
       openCoinDrawer(false);
+      if (typeof openNewsDrawer === "function") openNewsDrawer(false);
       const s = $("ind-search");
       if (s) s.value = "";
       document.querySelectorAll(".ind-row, .ind-item-wrap").forEach((r) => r.classList.remove("search-hidden"));
@@ -7996,6 +8011,10 @@
         state.lastMarkersHash = "";
         if (state.snapshot) updateMarkers(state.snapshot.chart_markers || []);
       } else {
+        if (lk === "news") {
+          if (!state.layers.news && typeof hideChartNewsTooltip === "function") hideChartNewsTooltip();
+          if (typeof updateNextEventPill === "function") updateNextEventPill();
+        }
         scheduleOverlayDraw();
       }
       return;
@@ -8217,6 +8236,9 @@
     if ($("fr-price-lbl")) $("fr-price-lbl").textContent = `Цена ${base}`;
     if ($("flow-fut-lbl")) $("flow-fut-lbl").textContent = `Фьючерсы ${futDisp}`;
     if ($("flow-spot-lbl")) $("flow-spot-lbl").textContent = state.hasSpot ? `Спот ${spotSym}` : "Спот (нет)";
+    if ($("news-drawer-coin-tab")) $("news-drawer-coin-tab").textContent = base;
+    if ($("news-tab-coin-btn")) $("news-tab-coin-btn").textContent = base;
+    if ($("news-drawer-sub")) $("news-drawer-sub").textContent = `Крипторынок, макро и события по ${base}`;
     const domExBadge = $("dom-ex-badge");
     if (domExBadge) {
       domExBadge.textContent = exName;
@@ -8352,6 +8374,7 @@
       openAlertsDrawer(false);
       openIndicatorsDrawer(false);
       openInstallDrawer(false);
+      if (typeof openNewsDrawer === "function") openNewsDrawer(false);
       browseExchange = state.exchange;
       syncCoinLabelsUi();
       if (!(coinCatalogs[browseExchange] || []).length) {
@@ -8413,6 +8436,7 @@
 
     sendConfig();
     fetchFundingHistory(state.frTf);
+    if (typeof fetchNewsData === "function") fetchNewsData(true);
     renderCoinList();
   }
 
@@ -8512,6 +8536,7 @@
       openAlertsDrawer(false);
       openIndicatorsDrawer(false);
       openCoinDrawer(false);
+      if (typeof openNewsDrawer === "function") openNewsDrawer(false);
       $("install-native-box")?.classList.toggle("hidden", !deferredInstallPrompt);
       document.querySelectorAll(".install-platform-card").forEach((card) => {
         card.classList.toggle("recommended", card.dataset.platform === detectedPlatform);
@@ -8570,6 +8595,605 @@
     });
   }
 
+  // ------------------------------------------------------------------
+  // Crypto News, Geopolitics & Upcoming Macro Calendar Engine (v48)
+  // ------------------------------------------------------------------
+  let chartNewsHitboxes = [];
+  let newsTooltipPinnedId = null;
+
+  function fmtNewsCountdown(tsSec) {
+    const diff = Math.round(tsSec - Date.now() / 1000);
+    if (diff <= 0) return "сейчас";
+    const mins = Math.floor(diff / 60);
+    if (mins < 60) return `через ${mins}м`;
+    const hrs = Math.floor(mins / 60);
+    const remM = mins % 60;
+    if (hrs < 24) return remM > 0 ? `через ${hrs}ч ${remM}м` : `через ${hrs}ч`;
+    const days = Math.floor(hrs / 24);
+    const remH = hrs % 24;
+    return remH > 0 ? `через ${days}д ${remH}ч` : `через ${days}д`;
+  }
+
+  function fmtNewsShortCountdown(tsSec) {
+    const diff = Math.round(tsSec - Date.now() / 1000);
+    if (diff <= 0) return "сейчас";
+    const mins = Math.floor(diff / 60);
+    if (mins < 60) return `${mins}м`;
+    const hrs = Math.floor(mins / 60);
+    if (hrs < 24) return `${hrs}ч`;
+    return `${Math.floor(hrs / 24)}д`;
+  }
+
+  function fmtNewsDateTime(tsSec) {
+    const d = new Date(tsSec * 1000);
+    const dateStr = d.toLocaleDateString("ru-RU", { day: "2-digit", month: "short" });
+    const timeStr = d.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+    return `${dateStr}, ${timeStr}`;
+  }
+
+  function shortEventChip(title) {
+    const t = String(title || "");
+    const tl = t.toLowerCase();
+    if (tl.includes("fomc") || tl.includes("ставке фрс") || tl.includes("заявление фрс")) return "FOMC";
+    if (tl.includes("пауэлл") || tl.includes("powell")) return "Пауэлл";
+    if (tl.includes("core cpi") || tl.includes("базовая инфляция")) return "Core CPI";
+    if (tl.includes("cpi") || tl.includes("инфляция в сша")) return "CPI";
+    if (tl.includes("core ppi")) return "Core PPI";
+    if (tl.includes("ppi")) return "PPI";
+    if (tl.includes("pce")) return "PCE";
+    if (tl.includes("nfp") || tl.includes("non-farm") || tl.includes("рынок труда")) return "NFP";
+    if (tl.includes("безработиц") || tl.includes("jobless") || tl.includes("unemployment")) return "Jobless";
+    if (tl.includes("розничн") || tl.includes("retail")) return "Retail";
+    if (tl.includes("ввп") || tl.includes("gdp")) return "GDP";
+    if (tl.includes("ism")) return "ISM";
+    if (tl.includes("опцион")) return "Опционы";
+    if (tl.includes("cme")) return "CME Gap";
+    return t.length > 16 ? t.slice(0, 15) + "…" : t;
+  }
+
+  function findNewsById(id) {
+    if (!id) return null;
+    const nd = state.newsData || {};
+    return (nd.upcoming || []).find((x) => x.id === id) || (nd.past || []).find((x) => x.id === id) || null;
+  }
+
+  function drawChartNewsEvents(ctx, plotW, plotH) {
+    chartNewsHitboxes = [];
+    if (!state.layers.news || !state.candles.length) return;
+    const nd = state.newsData || {};
+    const past = Array.isArray(nd.past) ? nd.past : [];
+    const upcoming = Array.isArray(nd.upcoming) ? nd.upcoming : [];
+    if (!past.length && !upcoming.length) return;
+
+    const meta = getTargetMeta("btc");
+    const isMob = window.innerWidth <= 768;
+    const isLight = isLightHex(theme.btcBg);
+    const trackY = plotH - (isMob ? 13 : 16);
+    const markerR = isMob ? 7 : 8.5;
+
+    // 1. Past News Markers (clustered cleanly within 22px horizontally so candles stay uncluttered)
+    const pastClusters = [];
+    const visiblePast = [];
+    for (const ev of past) {
+      const x = dataTimeToX(meta, ev.ts);
+      if (x === null || x < 14 || x > plotW - 14) continue;
+      visiblePast.push({ ev, x });
+    }
+    visiblePast.sort((a, b) => a.x - b.x);
+    for (const entry of visiblePast) {
+      const prev = pastClusters[pastClusters.length - 1];
+      if (prev && Math.abs(entry.x - prev.x) < (isMob ? 18 : 24)) {
+        prev.items.push(entry.ev);
+        // Promote higher impact or coin-specific item to cluster lead
+        const curScore = (entry.ev.impact === "high" ? 2 : 0) + (entry.ev.category === "coin" ? 1 : 0);
+        const bestScore = (prev.lead.impact === "high" ? 2 : 0) + (prev.lead.category === "coin" ? 1 : 0);
+        if (curScore > bestScore) prev.lead = entry.ev;
+      } else {
+        pastClusters.push({ x: entry.x, lead: entry.ev, items: [entry.ev] });
+      }
+    }
+
+    ctx.save();
+    for (const cl of pastClusters) {
+      const lead = cl.lead;
+      const isActive = cl.items.some((it) => it.id === state.hoveredNewsId || it.id === state.selectedNewsId);
+      let ringCol = isLight ? "#18181b" : "#e4e4e7";
+      let glyph = lead.category === "macro" ? "⚡" : "N";
+      if (lead.sentiment === "bullish") {
+        ringCol = theme.bull || "#10b981";
+        glyph = "▲";
+      } else if (lead.sentiment === "bearish") {
+        ringCol = theme.bear || "#ef4444";
+        glyph = "▼";
+      } else if (lead.category === "macro") {
+        ringCol = "#f59e0b";
+        glyph = "⚡";
+      }
+
+      if (isActive) {
+        ctx.save();
+        ctx.strokeStyle = hexToRgba(ringCol, 0.55);
+        ctx.lineWidth = 1;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(Math.round(cl.x) + 0.5, 4);
+        ctx.lineTo(Math.round(cl.x) + 0.5, trackY - markerR - 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      ctx.beginPath();
+      ctx.arc(cl.x, trackY, isActive ? markerR + 1.5 : markerR, 0, Math.PI * 2);
+      ctx.fillStyle = isActive ? ringCol : (isLight ? "rgba(255,255,255,0.94)" : "rgba(15,20,30,0.92)");
+      ctx.fill();
+      ctx.lineWidth = isActive ? 2 : 1.5;
+      ctx.strokeStyle = ringCol;
+      ctx.stroke();
+
+      ctx.fillStyle = isActive ? "#ffffff" : ringCol;
+      ctx.font = `800 ${isMob ? 8 : 9}px -apple-system, Segoe UI, sans-serif`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(glyph, cl.x, trackY + 0.5);
+
+      if (cl.items.length > 1) {
+        const cntTxt = String(cl.items.length);
+        ctx.beginPath();
+        ctx.arc(cl.x + markerR - 1, trackY - markerR + 1, 5.2, 0, Math.PI * 2);
+        ctx.fillStyle = isLight ? "#09090b" : "#f4f4f5";
+        ctx.fill();
+        ctx.fillStyle = isLight ? "#ffffff" : "#09090b";
+        ctx.font = "800 7.5px ui-monospace, Consolas, monospace";
+        ctx.fillText(cntTxt, cl.x + markerR - 1, trackY - markerR + 1.5);
+      }
+
+      chartNewsHitboxes.push({
+        x: cl.x,
+        y: trackY,
+        r: markerR + 5,
+        items: cl.items,
+        lead,
+        isFuture: false,
+      });
+    }
+
+    // 2. Upcoming (Future) Events projected cleanly to the right of the last candle
+    let lastFutureLabelRight = -999;
+    for (const ev of upcoming) {
+      const x = dataTimeToX(meta, ev.ts);
+      if (x === null || x < 16 || x > plotW - 10) continue;
+      const isHi = ev.impact === "high";
+      const isActive = ev.id === state.hoveredNewsId || ev.id === state.selectedNewsId;
+      const col = isHi ? "#f59e0b" : (isLight ? "#52525b" : "#a1a1aa");
+
+      // Dashed vertical event line across the chart
+      ctx.save();
+      ctx.strokeStyle = hexToRgba(col, isActive ? 0.85 : (isHi ? 0.48 : 0.3));
+      ctx.lineWidth = isActive ? 1.6 : 1;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(Math.round(x) + 0.5, 4);
+      ctx.lineTo(Math.round(x) + 0.5, plotH - 2);
+      ctx.stroke();
+      ctx.restore();
+
+      const chipText = `${shortEventChip(ev.title)} · ${fmtNewsShortCountdown(ev.ts)}`;
+      ctx.font = `700 ${isMob ? 8.5 : 9.5}px -apple-system, Segoe UI, sans-serif`;
+      const tw = ctx.measureText(chipText).width;
+      const pw = tw + 14;
+      const ph = isMob ? 15 : 17;
+      let bx = Math.max(6, Math.min(plotW - pw - 4, x - pw / 2));
+      let by = trackY - ph / 2;
+      if (bx < lastFutureLabelRight + 4) {
+        by -= ph + 4;
+      }
+      lastFutureLabelRight = bx + pw;
+
+      ctx.fillStyle = isActive
+        ? col
+        : (isLight ? "rgba(255,255,255,0.95)" : "rgba(18,22,31,0.94)");
+      ctx.strokeStyle = col;
+      ctx.lineWidth = isActive ? 1.8 : 1.2;
+      ctx.beginPath();
+      ctx.roundRect(bx, by, pw, ph, 6);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = isActive ? "#09090b" : (isHi ? (isLight ? "#92400e" : "#fcd34d") : (isLight ? "#18181b" : "#e4e4e7"));
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(chipText, bx + pw / 2, by + ph / 2 + 0.5);
+
+      chartNewsHitboxes.push({
+        x: bx + pw / 2,
+        y: by + ph / 2,
+        w: pw,
+        h: ph,
+        r: Math.max(pw / 2, ph / 2) + 4,
+        items: [ev],
+        lead: ev,
+        isFuture: true,
+      });
+    }
+    ctx.restore();
+  }
+
+  function hitTestChartNews(localX, localY) {
+    for (let i = chartNewsHitboxes.length - 1; i >= 0; i--) {
+      const hb = chartNewsHitboxes[i];
+      if (hb.w && hb.h) {
+        if (Math.abs(localX - hb.x) <= hb.w / 2 + 5 && Math.abs(localY - hb.y) <= hb.h / 2 + 5) {
+          return hb;
+        }
+      } else {
+        const dx = localX - hb.x;
+        const dy = localY - hb.y;
+        if (dx * dx + dy * dy <= hb.r * hb.r) {
+          return hb;
+        }
+      }
+    }
+    return null;
+  }
+
+  function hideChartNewsTooltip() {
+    const tt = $("chart-news-tooltip");
+    if (tt) tt.classList.add("hidden");
+    newsTooltipPinnedId = null;
+    if (state.hoveredNewsId) {
+      state.hoveredNewsId = null;
+      scheduleOverlayDraw();
+    }
+  }
+
+  function showChartNewsTooltip(hb, pin = false) {
+    const tt = $("chart-news-tooltip");
+    if (!tt || !hb || !hb.lead) return;
+    const ev = hb.lead;
+    const extraCount = hb.items.length - 1;
+    const isFut = Boolean(ev.is_future);
+    const badgeCls = isFut ? "upcoming" : (ev.sentiment === "bullish" ? "bullish" : ev.sentiment === "bearish" ? "bearish" : "");
+    const badgeLbl = isFut
+      ? `Предстоит · ${fmtNewsCountdown(ev.ts)}`
+      : (ev.sentiment === "bullish" ? "Позитив" : ev.sentiment === "bearish" ? "Негатив" : ev.category === "macro" ? "Макро" : state.base);
+
+    const macroNums = (ev.forecast || ev.previous)
+      ? `<div class="news-macro-nums">${ev.forecast ? `<span>Прогноз: <strong>${escapeHtml(ev.forecast)}</strong></span>` : ""}${ev.previous ? `<span>Пред.: ${escapeHtml(ev.previous)}</span>` : ""}</div>`
+      : "";
+    const noteHtml = ev.note ? `<div class="cnt-note">${escapeHtml(ev.note)}</div>` : "";
+    const linkHtml = ev.url
+      ? `<a href="${escapeHtml(ev.url)}" target="_blank" rel="noopener noreferrer">Источник ↗</a>`
+      : `<span>${escapeHtml(ev.source || "Календарь")}</span>`;
+
+    tt.innerHTML = `
+      <div class="cnt-head">
+        <span class="news-tag ${badgeCls}">${escapeHtml(badgeLbl)}</span>
+        <span class="news-time">${escapeHtml(fmtNewsDateTime(ev.ts))}</span>
+      </div>
+      <div class="cnt-title">${escapeHtml(ev.title)}</div>
+      ${macroNums}
+      ${noteHtml}
+      <div class="cnt-foot">
+        <span>${escapeHtml(ev.source || "")}${extraCount > 0 ? ` (+ ещё ${extraCount})` : ""}</span>
+        ${linkHtml}
+      </div>
+    `;
+    tt.classList.remove("hidden");
+
+    const rect = chartWrap.getBoundingClientRect();
+    const ttW = Math.min(300, rect.width - 16);
+    const left = Math.max(8, Math.min(rect.width - ttW - 8, hb.x - ttW / 2));
+    const top = Math.max(8, hb.y - tt.offsetHeight - 16);
+    tt.style.left = `${left}px`;
+    tt.style.top = `${top}px`;
+
+    if (pin) newsTooltipPinnedId = ev.id;
+  }
+
+  chartWrap.addEventListener("mousemove", (e) => {
+    if (state.drawTool !== "cursor" || draggingHandle || newsTooltipPinnedId) return;
+    if (!state.layers.news || !chartNewsHitboxes.length) return;
+    const rect = chartWrap.getBoundingClientRect();
+    const lx = e.clientX - rect.left;
+    const ly = e.clientY - rect.top;
+    const hb = hitTestChartNews(lx, ly);
+    if (hb) {
+      chartWrap.style.cursor = "pointer";
+      if (state.hoveredNewsId !== hb.lead.id) {
+        state.hoveredNewsId = hb.lead.id;
+        scheduleOverlayDraw();
+      }
+      showChartNewsTooltip(hb, false);
+    } else if (state.hoveredNewsId) {
+      chartWrap.style.cursor = "";
+      hideChartNewsTooltip();
+    }
+  });
+
+  chartWrap.addEventListener("mouseleave", () => {
+    if (!newsTooltipPinnedId) {
+      chartWrap.style.cursor = "";
+      hideChartNewsTooltip();
+    }
+  });
+
+  chartWrap.addEventListener("click", (e) => {
+    if (e.target.closest("#chart-news-tooltip") || e.target.closest("#chart-next-event-pill")) return;
+    if (state.drawTool !== "cursor" || draggingHandle) return;
+    const rect = chartWrap.getBoundingClientRect();
+    const lx = e.clientX - rect.left;
+    const ly = e.clientY - rect.top;
+    const hb = hitTestChartNews(lx, ly);
+    if (hb) {
+      state.selectedNewsId = hb.lead.id;
+      state.hoveredNewsId = hb.lead.id;
+      scheduleOverlayDraw();
+      showChartNewsTooltip(hb, true);
+      renderNewsViews();
+    } else if (newsTooltipPinnedId) {
+      hideChartNewsTooltip();
+    }
+  });
+
+  function openNewsDrawer(open) {
+    $("news-backdrop")?.classList.toggle("is-open", open);
+    $("news-drawer")?.classList.toggle("is-open", open);
+    if (open) {
+      openThemeDrawer(false);
+      openAlertsDrawer(false);
+      openIndicatorsDrawer(false);
+      openInstallDrawer(false);
+      openCoinDrawer(false);
+      renderNewsViews();
+    }
+  }
+
+  function focusNewsOnChart(evId) {
+    const ev = findNewsById(evId);
+    if (!ev || !state.candles.length) return;
+
+    if (!state.layers.news) {
+      state.layers.news = true;
+      saveLayersState();
+      syncLayerCheckboxes();
+    }
+    state.selectedNewsId = ev.id;
+    state.hoveredNewsId = ev.id;
+
+    // On mobile, jump straight to the Chart tab so user sees the marker immediately
+    if (window.innerWidth <= 768 && document.body.dataset.mtab !== "chart") {
+      document.body.dataset.mtab = "chart";
+      $("mobile-nav")?.querySelectorAll("button").forEach((b) => b.classList.toggle("active", b.dataset.mtab === "chart"));
+      layoutMobileChartPanes();
+      resizeChart();
+    }
+    openNewsDrawer(false);
+
+    const stepSec = TF_SEC_MAP[state.loadedTf || state.tf] || 3600;
+    const n = state.candles.length;
+    const lastT = state.candles[n - 1].time;
+    const curRange = chart.timeScale().getVisibleLogicalRange();
+    const span = curRange ? Math.max(24, curRange.to - curRange.from) : 85;
+
+    let targetLogical = n - 1;
+    if (ev.ts >= lastT) {
+      const barsAhead = (ev.ts - lastT) / stepSec;
+      const rightPad = Math.min(Math.max(12, barsAhead + 8), Math.max(25, span * 0.65));
+      chart.timeScale().setVisibleLogicalRange({
+        from: Math.max(0, n - 1 - (span - rightPad)),
+        to: n - 1 + rightPad,
+      });
+    } else {
+      let lo = 0, hi = n - 1;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (state.candles[mid].time < ev.ts) lo = mid + 1;
+        else hi = mid;
+      }
+      targetLogical = lo;
+      chart.timeScale().setVisibleLogicalRange({
+        from: targetLogical - span * 0.5,
+        to: targetLogical + span * 0.5,
+      });
+    }
+
+    scheduleOverlayDraw();
+    renderNewsViews();
+    requestAnimationFrame(() => {
+      const hb = chartNewsHitboxes.find((h) => h.items.some((it) => it.id === ev.id));
+      if (hb) showChartNewsTooltip(hb, true);
+    });
+  }
+
+  function renderNewsCardHtml(ev) {
+    const isFut = Boolean(ev.is_future);
+    const cardCls = [
+      "news-item",
+      isFut ? "future" : (ev.sentiment || "neutral"),
+      ev.id === state.selectedNewsId ? "selected" : "",
+    ].filter(Boolean).join(" ");
+
+    const catTag = ev.category === "macro"
+      ? "Макро"
+      : ev.category === "coin"
+      ? state.base
+      : "Рынок";
+    const sentBadge = isFut
+      ? `<span class="news-tag upcoming">${escapeHtml(fmtNewsCountdown(ev.ts))}</span>`
+      : ev.sentiment === "bullish"
+      ? `<span class="news-tag bullish">Позитив</span>`
+      : ev.sentiment === "bearish"
+      ? `<span class="news-tag bearish">Негатив</span>`
+      : "";
+    const impBadge = ev.impact === "high" ? `<span class="news-tag high">Важно</span>` : "";
+
+    const titleEl = ev.url
+      ? `<a class="news-title-link" href="${escapeHtml(ev.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(ev.title)}</a>`
+      : `<div class="news-title-link">${escapeHtml(ev.title)}</div>`;
+
+    const macroNums = (ev.forecast || ev.previous)
+      ? `<div class="news-macro-nums">${ev.forecast ? `<span>Прогноз: <strong>${escapeHtml(ev.forecast)}</strong></span>` : ""}${ev.previous ? `<span>Пред.: ${escapeHtml(ev.previous)}</span>` : ""}</div>`
+      : "";
+    const noteHtml = ev.note ? `<div class="news-note">${escapeHtml(ev.note)}</div>` : "";
+    const extBtn = ev.url
+      ? `<a class="btn-news-locate" href="${escapeHtml(ev.url)}" target="_blank" rel="noopener noreferrer">Читать ↗</a>`
+      : "";
+
+    return `
+      <article class="${cardCls}" data-nid="${escapeHtml(ev.id)}">
+        <div class="news-item-top">
+          <div class="news-badges">
+            ${impBadge}
+            ${sentBadge}
+            <span class="news-tag">${escapeHtml(catTag)}</span>
+          </div>
+          <span class="news-time">${escapeHtml(fmtNewsDateTime(ev.ts))}</span>
+        </div>
+        ${titleEl}
+        ${macroNums}
+        ${noteHtml}
+        <div class="news-item-foot">
+          <span class="news-source">${escapeHtml(ev.source || "Crypto News")}</span>
+          <div class="news-card-btns">
+            <button type="button" class="btn-news-locate" data-locate-news="${escapeHtml(ev.id)}">На графике</button>
+            ${extBtn}
+          </div>
+        </div>
+      </article>
+    `;
+  }
+
+  function updateNextEventPill() {
+    const pill = $("chart-next-event-pill");
+    if (!pill) return;
+    const upcoming = state.newsData?.upcoming || [];
+    const nowSec = Date.now() / 1000;
+    const nextEv = upcoming.find((e) => e.ts > nowSec && e.impact === "high") || upcoming.find((e) => e.ts > nowSec);
+    if (!nextEv || !state.layers.news) {
+      pill.classList.add("hidden");
+      return;
+    }
+    pill.innerHTML = `<span class="ne-dot"></span><span>${escapeHtml(fmtNewsCountdown(nextEv.ts))} · ${escapeHtml(shortEventChip(nextEv.title))}</span>`;
+    pill.dataset.nextId = nextEv.id;
+    pill.classList.remove("hidden");
+  }
+
+  function renderNewsViews() {
+    const nd = state.newsData || {};
+    const upcoming = Array.isArray(nd.upcoming) ? nd.upcoming : [];
+    const past = Array.isArray(nd.past) ? nd.past : [];
+    const filt = state.newsFilter || "all";
+
+    const badge = $("news-upcoming-badge");
+    if (badge) {
+      badge.textContent = String(upcoming.length);
+      badge.classList.toggle("hidden", upcoming.length === 0);
+    }
+    if ($("news-count-badge")) {
+      $("news-count-badge").textContent = `${upcoming.length} предст. · ${past.length} новост.`;
+    }
+    updateNextEventPill();
+
+    let htmlStr = "";
+    if (filt === "upcoming") {
+      htmlStr = upcoming.length
+        ? upcoming.map(renderNewsCardHtml).join("")
+        : `<div class="empty-msg">Нет запланированных событий в ближайшем окне.</div>`;
+    } else if (filt === "coin") {
+      const coinItems = past.filter((x) => x.category === "coin");
+      htmlStr = coinItems.length
+        ? coinItems.map(renderNewsCardHtml).join("")
+        : `<div class="empty-msg">Свежих новостей именно по ${escapeHtml(state.base)} пока нет — показаны общие во вкладке «Все».</div>`;
+    } else if (filt === "macro") {
+      const upMacro = upcoming.filter((x) => x.category === "macro");
+      const pastMacro = past.filter((x) => x.category === "macro");
+      if (upMacro.length) htmlStr += `<div class="news-section-sep">Предстоящие макро-события</div>` + upMacro.map(renderNewsCardHtml).join("");
+      if (pastMacro.length) htmlStr += `<div class="news-section-sep">Прошедшие макро и геополитика</div>` + pastMacro.slice(0, 35).map(renderNewsCardHtml).join("");
+      if (!htmlStr) htmlStr = `<div class="empty-msg">Макро-событий пока нет.</div>`;
+    } else {
+      if (upcoming.length) {
+        htmlStr += `<div class="news-section-sep">Предстоящие события (${upcoming.length})</div>` + upcoming.slice(0, 6).map(renderNewsCardHtml).join("");
+      }
+      if (past.length) {
+        htmlStr += `<div class="news-section-sep">Последние новости крипторынка и ${escapeHtml(state.base)}</div>` + past.slice(0, 45).map(renderNewsCardHtml).join("");
+      }
+      if (!htmlStr) htmlStr = `<div class="empty-msg">Загрузка новостей...</div>`;
+    }
+
+    if ($("news-drawer-list")) $("news-drawer-list").innerHTML = htmlStr;
+    if ($("news-tab-list")) $("news-tab-list").innerHTML = htmlStr;
+  }
+
+  async function fetchNewsData(force = false) {
+    const targetSym = state.symbol;
+    const targetEx = state.exchange;
+    try {
+      const resp = await fetch(`/api/news?exchange=${encodeURIComponent(targetEx)}&symbol=${encodeURIComponent(targetSym)}`);
+      if (!resp.ok) return;
+      const data = await resp.json();
+      if (targetSym !== state.symbol && !force) return;
+      if (data && data.ok) {
+        state.newsData = data;
+        renderNewsViews();
+        scheduleOverlayDraw();
+      }
+    } catch (_) {}
+  }
+
+  function setNewsFilter(filt) {
+    state.newsFilter = filt || "all";
+    for (const gid of ["news-drawer-filters", "news-tab-filters"]) {
+      $(gid)?.querySelectorAll("button[data-nfilt]").forEach((b) => {
+        b.classList.toggle("active", b.dataset.nfilt === state.newsFilter);
+      });
+    }
+    renderNewsViews();
+  }
+
+  $("btn-news-open")?.addEventListener("click", () => openNewsDrawer(true));
+  $("btn-news-close")?.addEventListener("click", () => openNewsDrawer(false));
+  $("news-backdrop")?.addEventListener("click", () => openNewsDrawer(false));
+  $("btn-news-refresh-drawer")?.addEventListener("click", () => fetchNewsData(true));
+  $("btn-news-refresh-tab")?.addEventListener("click", () => fetchNewsData(true));
+
+  for (const fid of ["news-drawer-filters", "news-tab-filters"]) {
+    $(fid)?.addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-nfilt]");
+      if (btn) setNewsFilter(btn.dataset.nfilt);
+    });
+  }
+
+  for (const cid of ["news-on-chart-drawer", "news-on-chart-tab"]) {
+    $(cid)?.addEventListener("change", (e) => {
+      state.layers.news = Boolean(e.target.checked);
+      saveLayersState();
+      syncLayerCheckboxes();
+      if (!state.layers.news) hideChartNewsTooltip();
+      updateNextEventPill();
+      scheduleOverlayDraw();
+    });
+  }
+
+  for (const lid of ["news-drawer-list", "news-tab-list"]) {
+    $(lid)?.addEventListener("click", (e) => {
+      const locBtn = e.target.closest("button[data-locate-news]");
+      if (locBtn) {
+        focusNewsOnChart(locBtn.dataset.locateNews);
+      }
+    });
+  }
+
+  $("chart-next-event-pill")?.addEventListener("click", () => {
+    setNewsFilter("upcoming");
+    if (window.innerWidth <= 768) {
+      document.body.dataset.mtab = "news";
+      $("mobile-nav")?.querySelectorAll("button").forEach((b) => b.classList.toggle("active", b.dataset.mtab === "news"));
+      window.scrollTo({ top: 0, behavior: "instant" });
+    } else {
+      openNewsDrawer(true);
+    }
+  });
+
   // Boot
   applyTheme(theme, false);
   resizeChart();
@@ -8582,5 +9206,8 @@
   fetchStateFallback();
   fetchFundingHistory(state.frTf);
   setInterval(() => fetchFundingHistory(state.frTf), 35000);
+  fetchNewsData(true);
+  setInterval(() => fetchNewsData(false), 180000);
+  setInterval(() => updateNextEventPill(), 60000);
   connectWs();
 })();
