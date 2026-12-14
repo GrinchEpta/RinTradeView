@@ -2,8 +2,8 @@ name: Keep RinTradeView Awake
 
 on:
   schedule:
-    # Run every 5 minutes + double-ping (0m and +3m) to stay well under Render's 15m sleep even with GitHub cron jitter
-    - cron: "*/5 * * * *"
+    # Off-peak minutes (:13 and :43) avoid GitHub's :00/:05 cron drop-zone; acts as cold-start backup for app.py's built-in 9m keep-alive
+    - cron: "13,43 * * * *"
   workflow_dispatch:
 
 concurrency:
@@ -13,17 +13,11 @@ concurrency:
 jobs:
   ping:
     runs-on: ubuntu-latest
-    timeout-minutes: 6
+    timeout-minutes: 3
     steps:
-      - name: Ping #1 — RinTradeView /api/health
+      - name: Wake / Verify RinTradeView
         run: |
-          echo "[1/2] Pinging https://rintradeview.onrender.com/api/health ..."
+          echo "Pinging https://rintradeview.onrender.com/api/health ..."
           curl -fsS --retry 2 --retry-delay 5 --max-time 60 https://rintradeview.onrender.com/api/health
           echo ""
-      - name: Wait 3 minutes & Ping #2
-        run: |
-          sleep 180
-          echo "[2/2] Pinging https://rintradeview.onrender.com/api/health ..."
-          curl -fsS --retry 2 --retry-delay 5 --max-time 60 https://rintradeview.onrender.com/api/health
-          echo ""
-          echo "RinTradeView kept awake!"
+          echo "RinTradeView is awake!"
