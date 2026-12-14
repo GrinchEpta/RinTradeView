@@ -273,6 +273,9 @@ class AlertManager:
         self.clients: dict[str, dict[str, Any]] = {}
         # In-memory last observed value per alert_id to detect crossings cleanly
         self._last_values: dict[str, float] = {}
+        # Recent triggered events queue per client_id for native Android background polling
+        self._event_seq: int = 0
+        self._recent_events: dict[str, list[dict[str, Any]]] = {}
         self._session: aiohttp.ClientSession | None = None
         self._load_store()
 
@@ -720,6 +723,22 @@ class AlertManager:
         if dirty:
             self._save_store()
 
+        if triggered_events:
+            for ev in triggered_events:
+                self._event_seq += 1
+                ev["seq"] = self._event_seq
+                ev_cid = str(ev.get("client_id") or "default")
+                q = self._recent_events.setdefault(ev_cid, [])
+                q.append({
+                    "seq": self._event_seq,
+                    "alert_id": ev.get("alert_id", ""),
+                    "title": ev.get("title", "🔔 RinTradeView"),
+                    "body": ev.get("body", ""),
+                    "ts": ev.get("triggered_at", int(time.time())),
+                })
+                if len(q) > 40:
+                    del q[:-40]
+
         if push_jobs:
             await self.start()
             assert self._session is not None
@@ -745,3 +764,16 @@ class AlertManager:
                 self._save_store()
 
         return triggered_events
+
+    def poll_events(self, client_id: str, since_seq: int = 0) -> dict[str, Any]:
+        """Return newly triggered alert events for a native mobile client since `since_seq`."""
+        cid = str(client_id or "").strip()[:80] or "default"
+        q = self._recent_events.get(cid) or []
+        if since_seq <= 0:
+            # Initial handshake: return current cursor without replaying historical events
+            return {"ok": True, "latest_seq": self._event_seq, "events": []}
+        # Handle server restart where client's saved seq is greater than fresh server _event_seq
+        if since_seq > self._event_seq:
+            return {"ok": True, "latest_seq": self._event_seq, "events": list(q[-5:])}
+        new_evs = [e for e in q if int(e.get("seq", 0)) > since_seq]
+        return {"ok": True, "latest_seq": self._event_seq, "events": new_evs}

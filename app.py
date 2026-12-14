@@ -934,6 +934,17 @@ class RadarServer:
         res = self.alerts.remove_subscription(cid, ep)
         return web.Response(text=fast_dumps(res), content_type="application/json")
 
+    async def handle_alerts_poll(self, request: web.Request) -> web.Response:
+        cid = str(request.query.get("cid") or "").strip()[:80]
+        try:
+            since_seq = int(request.query.get("since", "0"))
+        except Exception:
+            since_seq = 0
+        res = self.alerts.poll_events(cid, since_seq)
+        resp = web.Response(text=fast_dumps(res), content_type="application/json")
+        resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+        return resp
+
     async def handle_push_test(self, request: web.Request) -> web.Response:
         try:
             body = fast_loads(await request.read())
@@ -1094,6 +1105,7 @@ def create_app() -> web.Application:
     app.router.add_get("/api/news", radar.handle_news)
     app.router.add_get("/api/push/vapid-key", radar.handle_vapid_key)
     app.router.add_post("/api/alerts/sync", radar.handle_alerts_sync)
+    app.router.add_get("/api/alerts/poll", radar.handle_alerts_poll)
     app.router.add_post("/api/push/subscribe", radar.handle_push_subscribe)
     app.router.add_post("/api/push/unsubscribe", radar.handle_push_unsubscribe)
     app.router.add_post("/api/push/test", radar.handle_push_test)
