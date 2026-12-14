@@ -11,7 +11,7 @@
   <link rel="manifest" href="/manifest.json?v=16" />
   <link rel="icon" type="image/png" href="/static/favicon.png?v=16" />
   <link rel="apple-touch-icon" href="/static/icon-192.png?v=16" />
-  <link rel="stylesheet" href="/static/styles.css?v=48" />
+  <link rel="stylesheet" href="/static/styles.css?v=49" />
   <script src="https://unpkg.com/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js"></script>
 </head>
 <body data-mtab="chart">
@@ -494,6 +494,7 @@
         <div class="ind-quick-sets" id="ind-quick-sets">
           <button type="button" class="alert-chip" data-indset="empty">Пустой график</button>
           <button type="button" class="alert-chip" data-indset="signal">★ RinSignal Pro</button>
+          <button type="button" class="alert-chip" data-indset="smc">Smart Money (FVG+ADX)</button>
           <button type="button" class="alert-chip" data-indset="tv">RSI + Squeeze</button>
           <button type="button" class="alert-chip" data-indset="trend">Ribbon + EMA</button>
         </div>
@@ -647,6 +648,46 @@
               </div>
               <input type="checkbox" class="tv-switch" data-ind="supertrend" />
             </label>
+            <label class="ind-row" data-ind-name="fvg имбаланс fair value gap sweep сбор стопов ликвидность smart money">
+              <div class="ind-row-info">
+                <span class="ind-dot" style="background:linear-gradient(135deg,#10b981,#ef4444)"></span>
+                <div>
+                  <div class="ind-name">FVG + Сбор ликвидности (Sweeps)</div>
+                  <div class="ind-desc">Незакрытые имбалансы и снятие стопов за свингами</div>
+                </div>
+              </div>
+              <input type="checkbox" class="tv-switch" data-ind="fvg" />
+            </label>
+            <label class="ind-row" data-ind-name="vpvr профиль объема volume profile vah val poc">
+              <div class="ind-row-info">
+                <span class="ind-dot" style="background:#06b6d4"></span>
+                <div>
+                  <div class="ind-name">Профиль объёма (VPVR + VAH/VAL)</div>
+                  <div class="ind-desc">Гистограмма объёма видимого участка + 70% Value Area</div>
+                </div>
+              </div>
+              <input type="checkbox" class="tv-switch" data-ind="vpvr" />
+            </label>
+            <label class="ind-row" data-ind-name="pdh pdl pwh pwl уровни дня недели хай лой магниты">
+              <div class="ind-row-info">
+                <span class="ind-dot" style="background:#f59e0b"></span>
+                <div>
+                  <div class="ind-name">Уровни дня и недели (PDH/PDL/PWH/PWL)</div>
+                  <div class="ind-desc">Максимумы и минимумы прошлого дня и недели</div>
+                </div>
+              </div>
+              <input type="checkbox" class="tv-switch" data-ind="levels" />
+            </label>
+            <label class="ind-row" data-ind-name="atr trailing stop chandelier exit стоп лосс волатильность">
+              <div class="ind-row-info">
+                <span class="ind-dot" style="background:#22c55e"></span>
+                <div>
+                  <div class="ind-name">ATR Trailing Stop (Chandelier Exit)</div>
+                  <div class="ind-desc">Умный динамический стоп-лосс по волатильности</div>
+                </div>
+              </div>
+              <input type="checkbox" class="tv-switch" data-ind="atrstop" />
+            </label>
           </div>
         </div>
 
@@ -712,6 +753,26 @@
                 </div>
               </div>
               <input type="checkbox" class="tv-switch" data-ind="squeeze" />
+            </label>
+            <label class="ind-row" data-ind-name="adx di+ di- сила тренда флэт боковик фильтр">
+              <div class="ind-row-info">
+                <span class="ind-dot" style="background:#facc15"></span>
+                <div>
+                  <div class="ind-name">ADX (14) + DI+ / DI- (Фильтр флэта)</div>
+                  <div class="ind-desc">Показывает силу тренда (&gt;25) или флэт (&lt;20)</div>
+                </div>
+              </div>
+              <input type="checkbox" class="tv-switch" data-ind="adx" />
+            </label>
+            <label class="ind-row" data-ind-name="volume delta объемная дельта cvd поглощение покупки продажи">
+              <div class="ind-row-info">
+                <span class="ind-dot" style="background:linear-gradient(135deg,#10b981,#ef4444)"></span>
+                <div>
+                  <div class="ind-name">Объёмная дельта (Volume Delta)</div>
+                  <div class="ind-desc">Разница покупок и продаж по свечам + поглощение</div>
+                </div>
+              </div>
+              <input type="checkbox" class="tv-switch" data-ind="delta" />
             </label>
           </div>
         </div>
@@ -1060,6 +1121,48 @@
             <div id="squeeze-chart"></div>
           </div>
           <div class="resize-handle" data-target="squeeze-wrap" data-key="squeeze" data-default="145" data-min="90" data-max="420" title="Потяните вверх/вниз для изменения размера"><span></span></div>
+        </div>
+
+        <!-- Dynamic Indicator Pane: ADX (14) + DI+ / DI- (Trend vs Range Filter) -->
+        <div class="subchart-card card ind-pane-hidden" id="adx-card" data-mobile-tab="chart">
+          <div class="subchart-header">
+            <div class="subchart-left">
+              <span class="subchart-title">ADX (14) &amp; DI±</span>
+              <span class="osc-pill" id="adx-val">ADX: —</span>
+              <span class="osc-pill" id="adx-state-val">—</span>
+            </div>
+            <div class="subchart-right-tools">
+              <button type="button" class="btn-pane-color" data-open-ind-color="adx" title="Настроить цвета ADX" aria-label="Настроить цвета">
+                <svg class="ui-ico" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+              </button>
+              <button type="button" class="btn-pane-close" data-close-pane="adx" title="Убрать ADX">✕</button>
+            </div>
+          </div>
+          <div class="ind-sub-wrap" id="adx-wrap">
+            <div id="adx-chart"></div>
+          </div>
+          <div class="resize-handle" data-target="adx-wrap" data-key="adx" data-default="135" data-min="90" data-max="420" title="Потяните вверх/вниз для изменения размера"><span></span></div>
+        </div>
+
+        <!-- Dynamic Indicator Pane: Volume Delta & Absorption -->
+        <div class="subchart-card card ind-pane-hidden" id="delta-card" data-mobile-tab="chart">
+          <div class="subchart-header">
+            <div class="subchart-left">
+              <span class="subchart-title">Объёмная дельта (Delta)</span>
+              <span class="osc-pill" id="delta-val">Delta: —</span>
+              <span class="osc-pill" id="delta-state-val">—</span>
+            </div>
+            <div class="subchart-right-tools">
+              <button type="button" class="btn-pane-color" data-open-ind-color="delta" title="Настроить цвета Volume Delta" aria-label="Настроить цвета">
+                <svg class="ui-ico" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+              </button>
+              <button type="button" class="btn-pane-close" data-close-pane="delta" title="Убрать Volume Delta">✕</button>
+            </div>
+          </div>
+          <div class="ind-sub-wrap" id="delta-wrap">
+            <div id="delta-chart"></div>
+          </div>
+          <div class="resize-handle" data-target="delta-wrap" data-key="delta" data-default="135" data-min="90" data-max="420" title="Потяните вверх/вниз для изменения размера"><span></span></div>
         </div>
       </section>
 
@@ -1491,6 +1594,6 @@
     <div id="pwa-toast" class="pwa-toast hidden"></div>
   </div>
 
-  <script src="/static/app.js?v=48"></script>
+  <script src="/static/app.js?v=49"></script>
 </body>
 </html>

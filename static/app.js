@@ -53,6 +53,8 @@
     rsiDivergences: [],
     rinSigData: { series: [], signals: [], softSignals: [], winrate: null, wins: 0, total: 0 },
     ribbonData: null,
+    fvgData: { gaps: [], sweeps: [] },
+    keyLevelsData: null,
     rinSigShowBtcArrows: true,
     loadedTf: "1h",
     events: [],
@@ -390,6 +392,34 @@
     sqzDownColor: "#ef4444",
     sqzOnColor: "#ef4444",
     sqzOffColor: "#22c55e",
+    // v49: 6 Pro Confirmation Indicators
+    fvgBullColor: "#10b981",
+    fvgBearColor: "#ef4444",
+    fvgAlpha: 18,
+    sweepBullColor: "#22c55e",
+    sweepBearColor: "#f43f5e",
+    vpvrBuyColor: "#10b981",
+    vpvrSellColor: "#ef4444",
+    vpvrVaColor: "#06b6d4",
+    vpvrAlpha: 28,
+    lvlDayColor: "#f59e0b",
+    lvlWeekColor: "#a855f7",
+    lvlW: 1.2,
+    lvlStyle: 2,
+    atrStopUpColor: "#22c55e",
+    atrStopDownColor: "#ef4444",
+    atrStopW: 1.8,
+    atrStopStyle: 2,
+    adxBg: "#0c111b",
+    adxColor: "#facc15",
+    adxW: 2,
+    adxDiPlusColor: "#22c55e",
+    adxDiMinusColor: "#ef4444",
+    adxLevelColor: "#94a3b8",
+    deltaBg: "#0c111b",
+    deltaUpColor: "#10b981",
+    deltaDownColor: "#ef4444",
+    deltaLineColor: "#38bdf8",
   };
 
   function canvasDash(styleVal) {
@@ -412,6 +442,7 @@
   const IND_RECOMPUTE_KEYS = new Set([
     "ribbonBull", "ribbonBear", "stUpColor", "stDownColor",
     "macdHistUp", "macdHistDown", "sqzUpColor", "sqzDownColor", "sqzOnColor", "sqzOffColor",
+    "atrStopUpColor", "atrStopDownColor", "deltaUpColor", "deltaDownColor",
   ]);
 
   function loadTheme() {
@@ -426,6 +457,8 @@
         macdBg: baseOscBg,
         stochBg: baseOscBg,
         squeezeBg: baseOscBg,
+        adxBg: baseOscBg,
+        deltaBg: baseOscBg,
         ...s,
       };
     } catch (_) {
@@ -538,6 +571,7 @@
   const bbLowerSeries = chart.addLineSeries({ ...overlayIndOpts, color: "rgba(14, 165, 233, 0.72)", lineWidth: 1.2 });
   const vwapSeries = chart.addLineSeries({ ...overlayIndOpts, color: "#ec4899", lineWidth: 1.6 });
   const supertrendSeries = chart.addLineSeries({ ...overlayIndOpts, color: "#10b981", lineWidth: 2 });
+  const atrStopSeries = chart.addLineSeries({ ...overlayIndOpts, color: "#22c55e", lineWidth: 1.8, lineStyle: 2 });
   const RIBBON_PERIODS = [13, 18, 24, 32, 42, 55];
   const ribbonSeriesList = RIBBON_PERIODS.map((_, idx) =>
     chart.addLineSeries({ ...overlayIndOpts, color: "#22d3ee", lineWidth: idx === 0 || idx === RIBBON_PERIODS.length - 1 ? 1.4 : 1 })
@@ -692,12 +726,46 @@
   const squeezeHistSeries = squeezeChart.addHistogramSeries({ priceLineVisible: false, lastValueVisible: true });
   const squeezeZeroSeries = squeezeChart.addLineSeries({ color: "#22c55e", lineWidth: 2, priceLineVisible: false, lastValueVisible: false });
 
+  const adxWrap = $("adx-wrap");
+  const adxChart = createIndicatorSubChart($("adx-chart"));
+  const adxLineSeries = adxChart.addLineSeries({ color: "#facc15", lineWidth: 2, priceLineVisible: false, lastValueVisible: true });
+  const adxDiPlusSeries = adxChart.addLineSeries({ color: "#22c55e", lineWidth: 1.3, priceLineVisible: false, lastValueVisible: false });
+  const adxDiMinusSeries = adxChart.addLineSeries({ color: "#ef4444", lineWidth: 1.3, priceLineVisible: false, lastValueVisible: false });
+  const adxLine20 = adxLineSeries.createPriceLine({ price: 20, color: "rgba(148, 163, 184, 0.35)", lineWidth: 1, lineStyle: 2, axisLabelVisible: false, title: "" });
+  const adxLine25 = adxLineSeries.createPriceLine({ price: 25, color: "rgba(250, 204, 21, 0.5)", lineWidth: 1, lineStyle: 2, axisLabelVisible: true, title: "" });
+
+  const deltaWrap = $("delta-wrap");
+  const deltaChart = createIndicatorSubChart($("delta-chart"));
+  const fmtSignedVolCompact = (v) => {
+    const n = Number(v || 0);
+    const s = n >= 0 ? "+" : "-";
+    const a = Math.abs(n);
+    if (a >= 1e9) return `${s}${(a / 1e9).toFixed(2)}B`;
+    if (a >= 1e6) return `${s}${(a / 1e6).toFixed(2)}M`;
+    if (a >= 1e3) return `${s}${(a / 1e3).toFixed(1)}K`;
+    return `${s}${Math.round(a)}`;
+  };
+  const deltaHistSeries = deltaChart.addHistogramSeries({
+    priceLineVisible: false,
+    lastValueVisible: true,
+    priceFormat: { type: "custom", formatter: fmtSignedVolCompact },
+  });
+  const deltaEmaSeries = deltaChart.addLineSeries({
+    color: "#38bdf8",
+    lineWidth: 1.5,
+    priceLineVisible: false,
+    lastValueVisible: false,
+    priceFormat: { type: "custom", formatter: fmtSignedVolCompact },
+  });
+
   const syncedSubCharts = [
     { chart: oscChart, wrap: oscWrap, cardId: "osc-card" },
     { chart: rinsigChart, wrap: rinsigWrap, cardId: "rinsig-card" },
     { chart: macdChart, wrap: macdWrap, cardId: "macd-card" },
     { chart: stochChart, wrap: stochWrap, cardId: "stoch-card" },
     { chart: squeezeChart, wrap: squeezeWrap, cardId: "squeeze-card" },
+    { chart: adxChart, wrap: adxWrap, cardId: "adx-card" },
+    { chart: deltaChart, wrap: deltaWrap, cardId: "delta-card" },
   ];
 
   // ------------------------------------------------------------------
@@ -912,6 +980,7 @@
     }
     if (forceAll || !activeInds.vwap) vwapSeries.setData([]);
     if (forceAll || !activeInds.supertrend) supertrendSeries.setData([]);
+    if (forceAll || !activeInds.atrstop) atrStopSeries.setData([]);
     if (forceAll || !activeInds.ribbon) {
       for (const rs of ribbonSeriesList) rs.setData([]);
     }
@@ -1138,6 +1207,8 @@
   attachSmartMobileAxisTouch(macdWrap, macdChart, false);
   attachSmartMobileAxisTouch(stochWrap, stochChart, false);
   attachSmartMobileAxisTouch(squeezeWrap, squeezeChart, false);
+  attachSmartMobileAxisTouch(adxWrap, adxChart, false);
+  attachSmartMobileAxisTouch(deltaWrap, deltaChart, false);
   attachSmartMobileAxisTouch(oiWrap, oiChart, false);
   attachSmartMobileAxisTouch(fundingWrap, fundingChart, false);
 
@@ -1155,7 +1226,7 @@
 
     const pf = { type: "price", precision: prec, minMove };
     candleSeries.applyOptions({ priceFormat: pf });
-    for (const s of [ema20Series, ema50Series, ema200Series, bbUpperSeries, bbMidSeries, bbLowerSeries, vwapSeries, supertrendSeries, ...ribbonSeriesList]) {
+    for (const s of [ema20Series, ema50Series, ema200Series, bbUpperSeries, bbMidSeries, bbLowerSeries, vwapSeries, supertrendSeries, atrStopSeries, ...ribbonSeriesList]) {
       try { s.applyOptions({ priceFormat: pf }); } catch (_) {}
     }
     const oscPrec = Math.min(10, prec + 1);
@@ -1227,7 +1298,7 @@
     rsiSeries.applyOptions({ priceFormat: oscFmt });
     cciSeries.applyOptions({ priceFormat: oscFmt });
 
-    for (const subC of [rinsigChart, macdChart, stochChart, squeezeChart]) {
+    for (const subC of [rinsigChart, macdChart, stochChart, squeezeChart, adxChart, deltaChart]) {
       subC.applyOptions({
         ...getUnlockedChartOpts(),
         layout: {
@@ -1354,7 +1425,7 @@
       }
     }
 
-    for (const [subW, subC] of [[macdWrap, macdChart], [stochWrap, stochChart], [squeezeWrap, squeezeChart]]) {
+    for (const [subW, subC] of [[macdWrap, macdChart], [stochWrap, stochChart], [squeezeWrap, squeezeChart], [adxWrap, adxChart], [deltaWrap, deltaChart]]) {
       if (!subW) continue;
       const sr = subW.getBoundingClientRect();
       if (sr.width > 50 && sr.height > 30) {
@@ -1393,6 +1464,8 @@
   if (macdWrap) ro.observe(macdWrap);
   if (stochWrap) ro.observe(stochWrap);
   if (squeezeWrap) ro.observe(squeezeWrap);
+  if (adxWrap) ro.observe(adxWrap);
+  if (deltaWrap) ro.observe(deltaWrap);
   ro.observe(oiWrap);
   ro.observe(liqWrap);
   ro.observe(fundingWrap);
@@ -1550,6 +1623,17 @@
           : hexToRgba(theme.ribbonBearCloud || theme.ribbonBear || "#ec4899", Math.min(0.8, rbAlpha * 1.08));
         overlayCtx.fill();
       }
+    }
+
+    // 0b. VPVR (Visible Range Volume Profile + VAH / VAL), FVG + Liquidity Sweeps, PDH/PDL/PWH/PWL Levels
+    if (activeInds.vpvr && typeof drawVpvrOverlay === "function") {
+      drawVpvrOverlay(overlayCtx, plotW, plotH);
+    }
+    if (activeInds.fvg && typeof drawFvgAndSweepsOverlay === "function") {
+      drawFvgAndSweepsOverlay(overlayCtx, plotW, plotH);
+    }
+    if (activeInds.levels && typeof drawKeyLevelsOverlay === "function") {
+      drawKeyLevelsOverlay(overlayCtx, plotW, plotH);
     }
 
     // 1. Order Book Liquidity Heatmap Bars (sleek narrow ribbon hugging the far-right edge!)
@@ -5482,6 +5566,7 @@
     bbMidSeries.applyOptions({ color: hexToRgba(theme.bbMidColor || "#38bdf8", 0.72), lineWidth: Math.max(1, bbWidth * 0.85), lineStyle: Number(theme.bbMidStyle ?? 2) });
     vwapSeries.applyOptions({ color: theme.vwapColor, lineWidth: Number(theme.vwapW || 1.6), lineStyle: Number(theme.vwapStyle ?? 0) });
     supertrendSeries.applyOptions({ color: theme.stUpColor, lineWidth: Number(theme.stW || 2) });
+    atrStopSeries.applyOptions({ color: theme.atrStopUpColor, lineWidth: Number(theme.atrStopW || 1.8), lineStyle: Number(theme.atrStopStyle ?? 2) });
     const rbEdgeW = Number(theme.ribbonW || 1.4);
     ribbonSeriesList.forEach((rs, idx) => {
       rs.applyOptions({ lineWidth: idx === 0 || idx === ribbonSeriesList.length - 1 ? rbEdgeW : Math.max(1, rbEdgeW * 0.7) });
@@ -5519,12 +5604,16 @@
     const macdBgCol = theme.macdBg || oscBgCol;
     const stochBgCol = theme.stochBg || oscBgCol;
     const squeezeBgCol = theme.squeezeBg || oscBgCol;
+    const adxBgCol = theme.adxBg || oscBgCol;
+    const deltaBgCol = theme.deltaBg || oscBgCol;
 
     oscChart.applyOptions(mkSubOpts(oscBgCol));
     rinsigChart.applyOptions(mkSubOpts(rinsigBgCol));
     macdChart.applyOptions(mkSubOpts(macdBgCol));
     stochChart.applyOptions(mkSubOpts(stochBgCol));
     squeezeChart.applyOptions(mkSubOpts(squeezeBgCol));
+    adxChart.applyOptions(mkSubOpts(adxBgCol));
+    deltaChart.applyOptions(mkSubOpts(deltaBgCol));
 
     if (chartWrap) chartWrap.style.background = theme.btcBg;
     if (oscWrap) oscWrap.style.background = oscBgCol;
@@ -5532,6 +5621,8 @@
     if (macdWrap) macdWrap.style.background = macdBgCol;
     if (stochWrap) stochWrap.style.background = stochBgCol;
     if (squeezeWrap) squeezeWrap.style.background = squeezeBgCol;
+    if (adxWrap) adxWrap.style.background = adxBgCol;
+    if (deltaWrap) deltaWrap.style.background = deltaBgCol;
     if (oiWrap) oiWrap.style.background = theme.oiBg;
     if (fundingWrap) fundingWrap.style.background = theme.frBg || theme.oiBg;
 
@@ -5555,6 +5646,12 @@
     stochPriceLine20.applyOptions({ color: hexToRgba(theme.stochLine20, 0.6), lineStyle: Number(theme.stochLine20Style ?? 2) });
 
     squeezeZeroSeries.applyOptions({ color: theme.sqzOffColor });
+    adxLineSeries.applyOptions({ color: theme.adxColor, lineWidth: Number(theme.adxW || 2) });
+    adxDiPlusSeries.applyOptions({ color: theme.adxDiPlusColor });
+    adxDiMinusSeries.applyOptions({ color: theme.adxDiMinusColor });
+    adxLine20.applyOptions({ color: hexToRgba(theme.adxLevelColor || "#94a3b8", 0.35) });
+    adxLine25.applyOptions({ color: hexToRgba(theme.adxLevelColor || "#94a3b8", 0.72) });
+    deltaEmaSeries.applyOptions({ color: theme.deltaLineColor });
 
     // 3. Open Interest (OI) chart
     oiChart.applyOptions({
@@ -5658,7 +5755,7 @@
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
       const targetId = btn.dataset.openIndColor;
-      const indMap = { osc: "rsi", rinsignal: "rinsignal", macd: "macd", stoch: "stoch", squeeze: "squeeze" };
+      const indMap = { osc: "rsi", rinsignal: "rinsignal", macd: "macd", stoch: "stoch", squeeze: "squeeze", adx: "adx", delta: "delta" };
       if (indMap[targetId] && typeof openIndicatorsDrawer === "function") {
         openIndicatorsDrawer(true, indMap[targetId]);
       } else {
@@ -5679,6 +5776,8 @@
         macdBg: p.oscBg,
         stochBg: p.oscBg,
         squeezeBg: p.oscBg,
+        adxBg: p.oscBg,
+        deltaBg: p.oscBg,
         liqBidColor: p.bull,
         liqAskColor: p.bear,
         zoneSupColor: p.bull,
@@ -6616,12 +6715,18 @@
     vwap: false,
     ribbon: false,
     supertrend: false,
+    fvg: false,
+    vpvr: false,
+    levels: false,
+    atrstop: false,
     rinsignal: false,
     rsi: true,
     cci: true,
     macd: false,
     stoch: false,
     squeeze: false,
+    adx: false,
+    delta: false,
   };
 
   function loadIndicatorsState() {
@@ -7282,6 +7387,7 @@
     bbLowerSeries.applyOptions({ visible: Boolean(activeInds.bb) });
     vwapSeries.applyOptions({ visible: Boolean(activeInds.vwap) });
     supertrendSeries.applyOptions({ visible: Boolean(activeInds.supertrend) });
+    atrStopSeries.applyOptions({ visible: Boolean(activeInds.atrstop) });
     for (const rs of ribbonSeriesList) {
       rs.applyOptions({ visible: Boolean(activeInds.ribbon) });
     }
@@ -7323,6 +7429,8 @@
     $("macd-card")?.classList.toggle("ind-pane-hidden", !activeInds.macd);
     $("stoch-card")?.classList.toggle("ind-pane-hidden", !activeInds.stoch);
     $("squeeze-card")?.classList.toggle("ind-pane-hidden", !activeInds.squeeze);
+    $("adx-card")?.classList.toggle("ind-pane-hidden", !activeInds.adx);
+    $("delta-card")?.classList.toggle("ind-pane-hidden", !activeInds.delta);
 
     // Sync catalog switches & active badge count
     let cnt = 0;
@@ -7360,6 +7468,11 @@
         stochDSeries.setData([]);
         squeezeHistSeries.setData([]);
         squeezeZeroSeries.setData([]);
+        adxLineSeries.setData([]);
+        adxDiPlusSeries.setData([]);
+        adxDiMinusSeries.setData([]);
+        deltaHistSeries.setData([]);
+        deltaEmaSeries.setData([]);
       });
       return;
     }
@@ -7382,6 +7495,9 @@
       }
       if (activeInds.vwap) vwapSeries.setData(calcRollingVwap(candles, 24));
       if (activeInds.supertrend) supertrendSeries.setData(calcSuperTrend(candles, 10, 3));
+      if (activeInds.atrstop) atrStopSeries.setData(calcAtrTrailingStop(candles, 22, 3.0));
+      state.fvgData = activeInds.fvg ? calcFvgAndSweeps(candles) : { gaps: [], sweeps: [] };
+      state.keyLevelsData = activeInds.levels ? calcKeyLevels(candles) : null;
       if (activeInds.ribbon) {
         const rb = calcTrendRibbon(candles);
         state.ribbonData = rb.cloud;
@@ -7515,6 +7631,74 @@
       } else {
         squeezeHistSeries.setData([]);
         squeezeZeroSeries.setData([]);
+      }
+
+      if (activeInds.adx) {
+        const ax = calcAdx(candles, 14);
+        if (ax.adx.length) {
+          adxLineSeries.setData(padSeriesToCandles(candles, ax.adx));
+          adxDiPlusSeries.setData(padSeriesToCandles(candles, ax.diPlus));
+          adxDiMinusSeries.setData(padSeriesToCandles(candles, ax.diMinus));
+          const la = ax.adx[ax.adx.length - 1].value;
+          const lp = ax.diPlus[ax.diPlus.length - 1].value;
+          const lm = ax.diMinus[ax.diMinus.length - 1].value;
+          const av = $("adx-val");
+          if (av) av.textContent = `ADX: ${la.toFixed(1)}`;
+          const asv = $("adx-state-val");
+          if (asv) {
+            if (la < 20) {
+              asv.textContent = "Флэт (боковик)";
+              asv.className = "osc-pill";
+            } else if (lp >= lm) {
+              asv.textContent = la >= 25 ? "Сильный тренд ↑" : "Тренд ↑";
+              asv.className = "osc-pill oversold";
+            } else {
+              asv.textContent = la >= 25 ? "Сильный тренд ↓" : "Тренд ↓";
+              asv.className = "osc-pill overbought";
+            }
+          }
+        } else {
+          adxLineSeries.setData([]);
+          adxDiPlusSeries.setData([]);
+          adxDiMinusSeries.setData([]);
+        }
+      } else {
+        adxLineSeries.setData([]);
+        adxDiPlusSeries.setData([]);
+        adxDiMinusSeries.setData([]);
+      }
+
+      if (activeInds.delta) {
+        const vd = calcVolumeDelta(candles);
+        if (vd.hist.length) {
+          deltaHistSeries.setData(padSeriesToCandles(candles, vd.hist));
+          deltaEmaSeries.setData(padSeriesToCandles(candles, vd.ema));
+          const ld = vd.hist[vd.hist.length - 1].value;
+          const dv = $("delta-val");
+          if (dv) {
+            dv.textContent = `Delta: ${fmtSignedVolCompact(ld)}`;
+            dv.className = `osc-pill ${ld >= 0 ? "oversold" : "overbought"}`;
+          }
+          const dsv = $("delta-state-val");
+          if (dsv) {
+            if (vd.absorption === "bull") {
+              dsv.textContent = "Поглощение ↑";
+              dsv.className = "osc-pill oversold";
+            } else if (vd.absorption === "bear") {
+              dsv.textContent = "Поглощение ↓";
+              dsv.className = "osc-pill overbought";
+            } else {
+              dsv.textContent = ld >= 0 ? "Покупатели" : "Продавцы";
+              dsv.className = `osc-pill ${ld >= 0 ? "oversold" : "overbought"}`;
+            }
+          }
+        } else {
+          deltaHistSeries.setData([]);
+          deltaEmaSeries.setData([]);
+        }
+      } else {
+        deltaHistSeries.setData([]);
+        deltaEmaSeries.setData([]);
       }
     });
 
@@ -7718,6 +7902,63 @@
         { type: "color", key: "sqzDownColor", label: "Импульс вниз" },
         { type: "color", key: "sqzOnColor", label: "Точки сжатия (ON)" },
         { type: "color", key: "sqzOffColor", label: "Точки выхода (OFF)" },
+      ],
+    },
+    fvg: {
+      dotKey: "fvgBullColor",
+      fields: [
+        { type: "color", key: "fvgBullColor", label: "Бычий имбаланс (FVG ↑)" },
+        { type: "color", key: "fvgBearColor", label: "Медвежий имбаланс (FVG ↓)" },
+        { type: "alpha", key: "fvgAlpha", label: "Прозрачность зон FVG", min: 6, max: 55 },
+        { type: "color", key: "sweepBullColor", label: "Сбор ликвидности (SWEEP ↑)" },
+        { type: "color", key: "sweepBearColor", label: "Сбор ликвидности (SWEEP ↓)" },
+      ],
+    },
+    vpvr: {
+      dotKey: "vpvrVaColor",
+      fields: [
+        { type: "color", key: "vpvrBuyColor", label: "Покупки профиля (Buy)" },
+        { type: "color", key: "vpvrSellColor", label: "Продажи профиля (Sell)" },
+        { type: "color", key: "vpvrVaColor", label: "Границы VAH / VAL (70%)" },
+        { type: "alpha", key: "vpvrAlpha", label: "Прозрачность гистограммы", min: 10, max: 65 },
+      ],
+    },
+    levels: {
+      dotKey: "lvlDayColor",
+      fields: [
+        { type: "color", key: "lvlDayColor", label: "Уровни дня (PDH / PDL)" },
+        { type: "color", key: "lvlWeekColor", label: "Уровни недели (PWH / PWL)" },
+        { type: "width", key: "lvlW", label: "Толщина линий", opts: [1, 1.2, 2, 3] },
+        { type: "style", key: "lvlStyle", label: "Стиль линий" },
+      ],
+    },
+    atrstop: {
+      dotKey: "atrStopUpColor",
+      fields: [
+        { type: "color", key: "atrStopUpColor", label: "Стоп-лосс ЛОНГ" },
+        { type: "color", key: "atrStopDownColor", label: "Стоп-лосс ШОРТ" },
+        { type: "width", key: "atrStopW", label: "Толщина линии", opts: [1, 1.8, 2.5, 3] },
+        { type: "style", key: "atrStopStyle", label: "Стиль линии" },
+      ],
+    },
+    adx: {
+      dotKey: "adxColor",
+      fields: [
+        { type: "color", key: "adxBg", label: "Фон панели ADX" },
+        { type: "color", key: "adxColor", label: "Линия силы тренда ADX" },
+        { type: "width", key: "adxW", label: "Толщина ADX", opts: [1, 2, 3] },
+        { type: "color", key: "adxDiPlusColor", label: "Линия быков (DI+)" },
+        { type: "color", key: "adxDiMinusColor", label: "Линия медведей (DI-)" },
+        { type: "color", key: "adxLevelColor", label: "Уровень 20 / 25" },
+      ],
+    },
+    delta: {
+      dotKey: "deltaUpColor",
+      fields: [
+        { type: "color", key: "deltaBg", label: "Фон панели Delta" },
+        { type: "color", key: "deltaUpColor", label: "Дельта покупок (+)" },
+        { type: "color", key: "deltaDownColor", label: "Дельта продаж (-)" },
+        { type: "color", key: "deltaLineColor", label: "Тренд дельты (EMA)" },
       ],
     },
   };
@@ -7979,6 +8220,8 @@
       { card: $("macd-card"), wrap: macdWrap, defH: 135 },
       { card: $("stoch-card"), wrap: stochWrap, defH: 135 },
       { card: $("squeeze-card"), wrap: squeezeWrap, defH: 145 },
+      { card: $("adx-card"), wrap: adxWrap, defH: 135 },
+      { card: $("delta-card"), wrap: deltaWrap, defH: 135 },
     ];
     if (!isMobileChart) return;
     const primary = document.querySelector(".primary-column");
@@ -8046,6 +8289,13 @@
     } else if (setName === "signal") {
       // Screenshot-5 Pro Setup: Trend Ribbon + RinSignal Pro (filtered RSI+MACD Long/Short!)
       activeInds.ribbon = true;
+      activeInds.rinsignal = true;
+    } else if (setName === "smc") {
+      // Smart Money Confluence Setup: FVG + Sweeps + VPVR + PDH/PDL + ADX + RinSignal Pro
+      activeInds.fvg = true;
+      activeInds.vpvr = true;
+      activeInds.levels = true;
+      activeInds.adx = true;
       activeInds.rinsignal = true;
     } else if (setName === "tv") {
       activeInds.rsi = true;
@@ -8593,6 +8843,479 @@
         openInstallDrawer(true);
       }
     });
+  }
+
+  // ------------------------------------------------------------------
+  // v49: 6 Pro Confirmation Indicators (FVG+Sweeps, VPVR, PDH/PDL/PWH/PWL, ATR Stop, ADX, Volume Delta)
+  // ------------------------------------------------------------------
+  function calcAtrTrailingStop(candles, period = 22, mult = 3.0) {
+    const n = candles.length;
+    if (n < period + 2) return [];
+    const tr = new Array(n).fill(0);
+    for (let i = 1; i < n; i++) {
+      const c = candles[i], pc = candles[i - 1].close;
+      tr[i] = Math.max(c.high - c.low, Math.abs(c.high - pc), Math.abs(c.low - pc));
+    }
+    const atr = new Array(n).fill(0);
+    let s = 0;
+    for (let i = 1; i <= period; i++) s += tr[i];
+    atr[period] = s / period;
+    for (let i = period + 1; i < n; i++) {
+      atr[i] = (atr[i - 1] * (period - 1) + tr[i]) / period;
+    }
+
+    const out = [];
+    let longStop = 0, shortStop = 0, dir = 1;
+    for (let i = period; i < n; i++) {
+      let hi = -Infinity, lo = Infinity;
+      for (let j = i - period + 1; j <= i; j++) {
+        if (candles[j].high > hi) hi = candles[j].high;
+        if (candles[j].low < lo) lo = candles[j].low;
+      }
+      const rawLong = hi - mult * atr[i];
+      const rawShort = lo + mult * atr[i];
+      if (i === period) {
+        longStop = rawLong;
+        shortStop = rawShort;
+        dir = candles[i].close >= (hi + lo) * 0.5 ? 1 : -1;
+      } else {
+        const pc = candles[i - 1].close;
+        longStop = pc > longStop ? Math.max(rawLong, longStop) : rawLong;
+        shortStop = pc < shortStop ? Math.min(rawShort, shortStop) : rawShort;
+        if (dir === 1 && candles[i].close < longStop) dir = -1;
+        else if (dir === -1 && candles[i].close > shortStop) dir = 1;
+      }
+      const val = dir === 1 ? longStop : shortStop;
+      out.push({
+        time: candles[i].time,
+        value: roundIndVal(val),
+        color: dir === 1 ? (theme.atrStopUpColor || "#22c55e") : (theme.atrStopDownColor || "#ef4444"),
+      });
+    }
+    return out;
+  }
+
+  function calcFvgAndSweeps(candles) {
+    const n = candles.length;
+    if (n < 20) return { gaps: [], sweeps: [] };
+
+    // Quick ATR(14) for noise-free FVG sizing
+    const atr = new Array(n).fill(0);
+    for (let i = 1; i < n; i++) {
+      const c = candles[i], pc = candles[i - 1].close;
+      const tr = Math.max(c.high - c.low, Math.abs(c.high - pc), Math.abs(c.low - pc));
+      atr[i] = i <= 14 ? tr : (atr[i - 1] * 13 + tr) / 14;
+    }
+
+    // 1. Unmitigated Fair Value Gaps (FVG)
+    const rawGaps = [];
+    const scanStart = Math.max(2, n - 260);
+    for (let i = scanStart; i < n; i++) {
+      const minGap = atr[i] * 0.18;
+      if (candles[i].low > candles[i - 2].high + minGap) {
+        const gLo = candles[i - 2].high;
+        const gHi = candles[i].low;
+        let mitigated = false;
+        for (let k = i + 1; k < n; k++) {
+          if (candles[k].low <= gLo + (gHi - gLo) * 0.25) { mitigated = true; break; }
+        }
+        if (!mitigated) {
+          rawGaps.push({ side: "bull", startTime: candles[i - 1].time, low: gLo, high: gHi });
+        }
+      } else if (candles[i].high < candles[i - 2].low - minGap) {
+        const gHi = candles[i - 2].low;
+        const gLo = candles[i].high;
+        let mitigated = false;
+        for (let k = i + 1; k < n; k++) {
+          if (candles[k].high >= gHi - (gHi - gLo) * 0.25) { mitigated = true; break; }
+        }
+        if (!mitigated) {
+          rawGaps.push({ side: "bear", startTime: candles[i - 1].time, low: gLo, high: gHi });
+        }
+      }
+    }
+    const gaps = rawGaps.slice(-10);
+
+    // 2. Liquidity Sweeps (Stop-Hunts above swing highs / below swing lows with rejection close)
+    const L = 5, R = 3;
+    const swingHighs = [], swingLows = [];
+    for (let i = Math.max(L, n - 240); i < n - R; i++) {
+      let isH = true, isL = true;
+      for (let j = i - L; j <= i + R; j++) {
+        if (j === i) continue;
+        if (candles[j].high >= candles[i].high) isH = false;
+        if (candles[j].low <= candles[i].low) isL = false;
+      }
+      if (isH) swingHighs.push({ idx: i, time: candles[i].time, price: candles[i].high, swept: false });
+      if (isL) swingLows.push({ idx: i, time: candles[i].time, price: candles[i].low, swept: false });
+    }
+
+    const sweeps = [];
+    for (let i = Math.max(L + R + 1, n - 200); i < n; i++) {
+      const c = candles[i];
+      for (let s = swingHighs.length - 1; s >= 0; s--) {
+        const sw = swingHighs[s];
+        if (sw.swept || sw.idx >= i - R) continue;
+        if (i - sw.idx > 90) break;
+        if (c.high > sw.price && c.close < sw.price) {
+          sw.swept = true;
+          sweeps.push({ side: "bear", fromTime: sw.time, toTime: c.time, level: sw.price, wick: c.high });
+          break;
+        }
+      }
+      for (let s = swingLows.length - 1; s >= 0; s--) {
+        const sw = swingLows[s];
+        if (sw.swept || sw.idx >= i - R) continue;
+        if (i - sw.idx > 90) break;
+        if (c.low < sw.price && c.close > sw.price) {
+          sw.swept = true;
+          sweeps.push({ side: "bull", fromTime: sw.time, toTime: c.time, level: sw.price, wick: c.low });
+          break;
+        }
+      }
+    }
+    return { gaps, sweeps: sweeps.slice(-10) };
+  }
+
+  function calcKeyLevels(candles) {
+    if (!candles || candles.length < 10) return null;
+    const lastT = candles[candles.length - 1].time;
+    const curDay = Math.floor(lastT / 86400);
+    const prevDay = curDay - 1;
+    // ISO Monday-based UTC week bucket (1970-01-01 was Thursday -> +3 days aligns Monday to 0)
+    const weekOf = (ts) => Math.floor((Math.floor(ts / 86400) + 3) / 7);
+    const curWeek = weekOf(lastT);
+    const prevWeek = curWeek - 1;
+
+    let pdh = -Infinity, pdl = Infinity, hasDay = false;
+    let pwh = -Infinity, pwl = Infinity, hasWeek = false;
+    for (const c of candles) {
+      const d = Math.floor(c.time / 86400);
+      if (d === prevDay) {
+        hasDay = true;
+        if (c.high > pdh) pdh = c.high;
+        if (c.low < pdl) pdl = c.low;
+      }
+      const w = weekOf(c.time);
+      if (w === prevWeek) {
+        hasWeek = true;
+        if (c.high > pwh) pwh = c.high;
+        if (c.low < pwl) pwl = c.low;
+      }
+    }
+    return {
+      pdh: hasDay ? pdh : null,
+      pdl: hasDay ? pdl : null,
+      pwh: hasWeek ? pwh : null,
+      pwl: hasWeek ? pwl : null,
+    };
+  }
+
+  function calcAdx(candles, period = 14) {
+    const n = candles.length;
+    if (n < period * 2 + 2) return { adx: [], diPlus: [], diMinus: [] };
+    const tr = new Array(n).fill(0);
+    const dmP = new Array(n).fill(0);
+    const dmM = new Array(n).fill(0);
+    for (let i = 1; i < n; i++) {
+      const c = candles[i], p = candles[i - 1];
+      tr[i] = Math.max(c.high - c.low, Math.abs(c.high - p.close), Math.abs(c.low - p.close));
+      const up = c.high - p.high;
+      const dn = p.low - c.low;
+      dmP[i] = up > dn && up > 0 ? up : 0;
+      dmM[i] = dn > up && dn > 0 ? dn : 0;
+    }
+
+    let sTr = 0, sP = 0, sM = 0;
+    for (let i = 1; i <= period; i++) { sTr += tr[i]; sP += dmP[i]; sM += dmM[i]; }
+    const dxArr = new Array(n).fill(0);
+    const diPOut = [], diMOut = [], adxOut = [];
+    for (let i = period; i < n; i++) {
+      if (i > period) {
+        sTr = sTr - sTr / period + tr[i];
+        sP = sP - sP / period + dmP[i];
+        sM = sM - sM / period + dmM[i];
+      }
+      const dip = sTr > 1e-12 ? (100 * sP) / sTr : 0;
+      const dim = sTr > 1e-12 ? (100 * sM) / sTr : 0;
+      const denom = dip + dim;
+      dxArr[i] = denom > 1e-12 ? (100 * Math.abs(dip - dim)) / denom : 0;
+      diPOut.push({ time: candles[i].time, value: Number(dip.toFixed(1)) });
+      diMOut.push({ time: candles[i].time, value: Number(dim.toFixed(1)) });
+    }
+
+    let adxVal = 0;
+    for (let i = period; i < period * 2; i++) adxVal += dxArr[i];
+    adxVal /= period;
+    adxOut.push({ time: candles[period * 2 - 1].time, value: Number(adxVal.toFixed(1)) });
+    for (let i = period * 2; i < n; i++) {
+      adxVal = (adxVal * (period - 1) + dxArr[i]) / period;
+      adxOut.push({ time: candles[i].time, value: Number(adxVal.toFixed(1)) });
+    }
+    return { adx: adxOut, diPlus: diPOut, diMinus: diMOut };
+  }
+
+  function calcVolumeDelta(candles) {
+    const n = candles.length;
+    if (n < 10) return { hist: [], ema: [], absorption: null };
+    const upCol = theme.deltaUpColor || "#10b981";
+    const dnCol = theme.deltaDownColor || "#ef4444";
+    const hist = [], ema = [];
+    const k = 2 / (9 + 1);
+    let emaV = 0;
+    for (let i = 0; i < n; i++) {
+      const c = candles[i];
+      const rng = c.high - c.low;
+      const buyShare = rng > 1e-12 ? (c.close - c.low) / rng : (c.close >= c.open ? 0.65 : 0.35);
+      const d = (c.volume || 0) * (2 * buyShare - 1);
+      emaV = i === 0 ? d : d * k + emaV * (1 - k);
+      hist.push({ time: c.time, value: roundIndVal(d), color: d >= 0 ? hexToRgba(upCol, 0.82) : hexToRgba(dnCol, 0.82) });
+      ema.push({ time: c.time, value: roundIndVal(emaV) });
+    }
+
+    // Detect bullish / bearish absorption on last closed or live candle
+    let absorption = null;
+    const last = candles[n - 1];
+    const lastD = hist[n - 1].value;
+    const rng = Math.max(1e-12, last.high - last.low);
+    const lowWick = (Math.min(last.open, last.close) - last.low) / rng;
+    const upWick = (last.high - Math.max(last.open, last.close)) / rng;
+    if (last.close <= last.open && lowWick >= 0.42 && lastD > 0) absorption = "bull";
+    else if (last.close >= last.open && upWick >= 0.42 && lastD < 0) absorption = "bear";
+    return { hist, ema, absorption };
+  }
+
+  function drawVpvrOverlay(ctx, plotW, plotH) {
+    const candles = state.candles;
+    if (!candles.length) return;
+    const lr = chart.timeScale().getVisibleLogicalRange();
+    if (!lr) return;
+    const i0 = Math.max(0, Math.floor(lr.from));
+    const i1 = Math.min(candles.length - 1, Math.ceil(lr.to));
+    if (i1 - i0 < 4) return;
+
+    let minP = Infinity, maxP = -Infinity;
+    for (let i = i0; i <= i1; i++) {
+      if (candles[i].low < minP) minP = candles[i].low;
+      if (candles[i].high > maxP) maxP = candles[i].high;
+    }
+    const span = maxP - minP;
+    if (span <= 0) return;
+
+    const BINS = 38;
+    const buyBins = new Float64Array(BINS);
+    const sellBins = new Float64Array(BINS);
+    let totalVol = 0;
+    for (let i = i0; i <= i1; i++) {
+      const c = candles[i];
+      const v = Math.max(0, c.volume || 0) * c.close;
+      if (v <= 0) continue;
+      const b0 = Math.max(0, Math.min(BINS - 1, Math.floor(((c.low - minP) / span) * BINS)));
+      const b1 = Math.max(0, Math.min(BINS - 1, Math.floor(((c.high - minP) / span) * BINS)));
+      const rng = c.high - c.low;
+      const buyFrac = rng > 1e-12 ? Math.max(0.1, Math.min(0.9, (c.close - c.low) / rng)) : (c.close >= c.open ? 0.65 : 0.35);
+      const count = b1 - b0 + 1;
+      const perBin = v / count;
+      for (let b = b0; b <= b1; b++) {
+        buyBins[b] += perBin * buyFrac;
+        sellBins[b] += perBin * (1 - buyFrac);
+      }
+      totalVol += v;
+    }
+    if (totalVol <= 0) return;
+
+    let maxBinVol = 0, pocBin = 0;
+    const totBins = new Float64Array(BINS);
+    for (let b = 0; b < BINS; b++) {
+      totBins[b] = buyBins[b] + sellBins[b];
+      if (totBins[b] > maxBinVol) { maxBinVol = totBins[b]; pocBin = b; }
+    }
+    if (maxBinVol <= 0) return;
+
+    // Expand 70% Value Area around POC
+    let vaVol = totBins[pocBin];
+    let loBin = pocBin, hiBin = pocBin;
+    const targetVa = totalVol * 0.7;
+    while (vaVol < targetVa && (loBin > 0 || hiBin < BINS - 1)) {
+      const upV = hiBin + 1 < BINS ? totBins[hiBin + 1] : -1;
+      const dnV = loBin - 1 >= 0 ? totBins[loBin - 1] : -1;
+      if (upV >= dnV && hiBin + 1 < BINS) { hiBin++; vaVol += totBins[hiBin]; }
+      else if (loBin - 1 >= 0) { loBin--; vaVol += totBins[loBin]; }
+      else break;
+    }
+
+    const maxW = Math.min(plotW < 520 ? 52 : 120, plotW * 0.16);
+    const alpha = Math.max(0.08, Math.min(0.7, Number(theme.vpvrAlpha ?? 28) / 100));
+    const buyCol = theme.vpvrBuyColor || "#10b981";
+    const sellCol = theme.vpvrSellColor || "#ef4444";
+    const vaCol = theme.vpvrVaColor || "#06b6d4";
+
+    ctx.save();
+    for (let b = 0; b < BINS; b++) {
+      if (totBins[b] <= 0) continue;
+      const pLo = minP + (b / BINS) * span;
+      const pHi = minP + ((b + 1) / BINS) * span;
+      const yTop = candleSeries.priceToCoordinate(pHi);
+      const yBot = candleSeries.priceToCoordinate(pLo);
+      if (yTop === null || yBot === null) continue;
+      const bh = Math.max(1.5, Math.abs(yBot - yTop) - 1);
+      const y = Math.min(yTop, yBot);
+      if (y > plotH || y + bh < 0) continue;
+
+      const inVa = b >= loBin && b <= hiBin;
+      const a = inVa ? alpha : alpha * 0.45;
+      const fullW = (totBins[b] / maxBinVol) * maxW;
+      const bW = fullW * (buyBins[b] / totBins[b]);
+      const sW = fullW - bW;
+      // Draw neatly on the right side (just left of any thin liquidity ribbon)
+      ctx.fillStyle = hexToRgba(sellCol, a);
+      ctx.fillRect(plotW - fullW, y, sW, bh);
+      ctx.fillStyle = hexToRgba(buyCol, a);
+      ctx.fillRect(plotW - bW, y, bW, bh);
+    }
+
+    // Draw VAH & VAL dashed lines
+    const vahP = minP + ((hiBin + 1) / BINS) * span;
+    const valP = minP + (loBin / BINS) * span;
+    for (const [lbl, px] of [["VAH", vahP], ["VAL", valP]]) {
+      const yy = candleSeries.priceToCoordinate(px);
+      if (yy === null || yy < 8 || yy > plotH - 18) continue;
+      ctx.save();
+      ctx.strokeStyle = hexToRgba(vaCol, 0.72);
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(0, yy);
+      ctx.lineTo(plotW, yy);
+      ctx.stroke();
+      ctx.restore();
+
+      ctx.font = "700 9px ui-monospace, Consolas, monospace";
+      const tw = ctx.measureText(lbl).width;
+      ctx.fillStyle = hexToRgba(theme.btcBg, 0.85);
+      ctx.fillRect(plotW - tw - 10, yy - 7, tw + 6, 13);
+      ctx.fillStyle = vaCol;
+      ctx.textAlign = "right";
+      ctx.textBaseline = "middle";
+      ctx.fillText(lbl, plotW - 7, yy);
+    }
+    ctx.restore();
+  }
+
+  function drawFvgAndSweepsOverlay(ctx, plotW, plotH) {
+    const fd = state.fvgData;
+    if (!fd) return;
+    const meta = getTargetMeta("btc");
+    const fvgAlpha = Math.max(0.06, Math.min(0.6, Number(theme.fvgAlpha ?? 18) / 100));
+    const isCompact = plotW < 520;
+
+    ctx.save();
+    for (const g of fd.gaps || []) {
+      const x0 = dataTimeToX(meta, g.startTime);
+      const yTop = candleSeries.priceToCoordinate(g.high);
+      const yBot = candleSeries.priceToCoordinate(g.low);
+      if (x0 === null || yTop === null || yBot === null) continue;
+      const sx = Math.max(0, x0);
+      if (sx >= plotW) continue;
+      const top = Math.min(yTop, yBot);
+      const h = Math.max(3, Math.abs(yBot - yTop));
+      if (top > plotH || top + h < 0) continue;
+
+      const col = g.side === "bull" ? (theme.fvgBullColor || "#10b981") : (theme.fvgBearColor || "#ef4444");
+      ctx.fillStyle = hexToRgba(col, fvgAlpha);
+      ctx.fillRect(sx, top, plotW - sx, h);
+      ctx.strokeStyle = hexToRgba(col, Math.min(0.85, fvgAlpha * 2.4));
+      ctx.lineWidth = 1;
+      ctx.strokeRect(sx + 0.5, top + 0.5, plotW - sx - 1, h - 1);
+
+      if (h >= 10 && plotW - sx > 44) {
+        ctx.font = "700 8.5px ui-monospace, Consolas, monospace";
+        ctx.fillStyle = hexToRgba(col, 0.92);
+        ctx.textAlign = "left";
+        ctx.textBaseline = "middle";
+        ctx.fillText(g.side === "bull" ? "FVG ↑" : "FVG ↓", sx + 5, top + h / 2);
+      }
+    }
+
+    for (const sw of fd.sweeps || []) {
+      const x0 = dataTimeToX(meta, sw.fromTime);
+      const x1 = dataTimeToX(meta, sw.toTime);
+      const yLvl = candleSeries.priceToCoordinate(sw.level);
+      const yWick = candleSeries.priceToCoordinate(sw.wick);
+      if (x0 === null || x1 === null || yLvl === null || yWick === null) continue;
+      if (x1 < 0 || x0 > plotW) continue;
+      const col = sw.side === "bull" ? (theme.sweepBullColor || "#22c55e") : (theme.sweepBearColor || "#f43f5e");
+
+      ctx.save();
+      ctx.strokeStyle = hexToRgba(col, 0.8);
+      ctx.lineWidth = 1.2;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.moveTo(Math.max(0, x0), yLvl);
+      ctx.lineTo(Math.min(plotW, x1), yLvl);
+      ctx.stroke();
+      ctx.restore();
+
+      const lbl = isCompact ? (sw.side === "bull" ? "SW↑" : "SW↓") : (sw.side === "bull" ? "SWEEP ↑" : "SWEEP ↓");
+      ctx.font = "800 8.5px ui-monospace, Consolas, monospace";
+      const tw = ctx.measureText(lbl).width;
+      const bx = Math.max(4, Math.min(plotW - tw - 10, x1 - tw / 2 - 4));
+      const by = sw.side === "bull" ? Math.min(plotH - 22, yWick + 4) : Math.max(4, yWick - 16);
+      ctx.fillStyle = hexToRgba(col, 0.92);
+      ctx.beginPath();
+      ctx.roundRect(bx, by, tw + 8, 13, 4);
+      ctx.fill();
+      ctx.fillStyle = "#ffffff";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(lbl, bx + (tw + 8) / 2, by + 6.5);
+    }
+    ctx.restore();
+  }
+
+  function drawKeyLevelsOverlay(ctx, plotW, plotH) {
+    const kl = state.keyLevelsData;
+    if (!kl) return;
+    const isCompact = plotW < 520;
+    const dayCol = theme.lvlDayColor || "#f59e0b";
+    const weekCol = theme.lvlWeekColor || "#a855f7";
+    const lw = Number(theme.lvlW || 1.2);
+    const dash = canvasDash(theme.lvlStyle ?? 2);
+
+    const rows = [
+      { key: "PDH", p: kl.pdh, col: dayCol },
+      { key: "PDL", p: kl.pdl, col: dayCol },
+      { key: "PWH", p: kl.pwh, col: weekCol },
+      { key: "PWL", p: kl.pwl, col: weekCol },
+    ];
+
+    ctx.save();
+    for (const r of rows) {
+      if (r.p === null || !Number.isFinite(r.p)) continue;
+      const y = candleSeries.priceToCoordinate(r.p);
+      if (y === null || y < 8 || y > plotH - 18) continue;
+
+      ctx.save();
+      ctx.strokeStyle = hexToRgba(r.col, 0.78);
+      ctx.lineWidth = lw;
+      ctx.setLineDash(dash);
+      ctx.beginPath();
+      ctx.moveTo(0, Math.round(y) + 0.5);
+      ctx.lineTo(plotW, Math.round(y) + 0.5);
+      ctx.stroke();
+      ctx.restore();
+
+      const lbl = isCompact ? r.key : `${r.key} ${fmtPrice(r.p)}`;
+      ctx.font = "700 9.5px ui-monospace, Consolas, monospace";
+      const tw = ctx.measureText(lbl).width;
+      ctx.fillStyle = hexToRgba(theme.btcBg, 0.88);
+      ctx.fillRect(6, y - 7, tw + 8, 14);
+      ctx.fillStyle = r.col;
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillText(lbl, 10, y);
+    }
+    ctx.restore();
   }
 
   // ------------------------------------------------------------------
