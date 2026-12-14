@@ -1601,31 +1601,50 @@
     applyResponsiveChartScales();
     const axisTrim = getMobileAxisTrim();
     const vpMaxW = Math.max(240, document.documentElement.clientWidth - 10);
+    const dpr = window.devicePixelRatio || 1;
+    let resizedAnyOverlay = false;
+
     const rect = chartWrap.getBoundingClientRect();
     const w = Math.max(200, Math.min(Math.floor(rect.width), vpMaxW));
     const h = Math.max(130, Math.floor(rect.height));
     if (rect.width > 50) {
-      chart.applyOptions({ width: w + axisTrim, height: h });
-
-      const dpr = window.devicePixelRatio || 1;
-      overlayCanvas.width = Math.floor(w * dpr);
-      overlayCanvas.height = Math.floor(h * dpr);
-      overlayCanvas.style.width = w + "px";
-      overlayCanvas.style.height = h + "px";
-      overlayCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const targetW = w + axisTrim;
+      if (chartWrap._lastW !== targetW || chartWrap._lastH !== h) {
+        chartWrap._lastW = targetW;
+        chartWrap._lastH = h;
+        chart.applyOptions({ width: targetW, height: h });
+      }
+      const pw = Math.floor(w * dpr);
+      const ph = Math.floor(h * dpr);
+      if (overlayCanvas.width !== pw || overlayCanvas.height !== ph) {
+        overlayCanvas.width = pw;
+        overlayCanvas.height = ph;
+        overlayCanvas.style.width = w + "px";
+        overlayCanvas.style.height = h + "px";
+        overlayCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        resizedAnyOverlay = true;
+      }
     }
 
     const oscRect = oscWrap.getBoundingClientRect();
     if (oscRect.width > 50 && oscRect.height > 30) {
       const ow = Math.max(200, Math.min(Math.floor(oscRect.width), vpMaxW));
       const oh = Math.max(60, Math.floor(oscRect.height));
-      oscChart.applyOptions({ width: ow, height: oh });
-      const dpr = window.devicePixelRatio || 1;
-      oscOverlayCanvas.width = Math.floor(ow * dpr);
-      oscOverlayCanvas.height = Math.floor(oh * dpr);
-      oscOverlayCanvas.style.width = ow + "px";
-      oscOverlayCanvas.style.height = oh + "px";
-      oscOverlayCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      if (oscWrap._lastW !== ow || oscWrap._lastH !== oh) {
+        oscWrap._lastW = ow;
+        oscWrap._lastH = oh;
+        oscChart.applyOptions({ width: ow, height: oh });
+      }
+      const opw = Math.floor(ow * dpr);
+      const oph = Math.floor(oh * dpr);
+      if (oscOverlayCanvas.width !== opw || oscOverlayCanvas.height !== oph) {
+        oscOverlayCanvas.width = opw;
+        oscOverlayCanvas.height = oph;
+        oscOverlayCanvas.style.width = ow + "px";
+        oscOverlayCanvas.style.height = oh + "px";
+        oscOverlayCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        resizedAnyOverlay = true;
+      }
     }
 
     if (rinsigWrap) {
@@ -1633,14 +1652,22 @@
       if (rr.width > 50 && rr.height > 30) {
         const rw = Math.max(200, Math.min(Math.floor(rr.width), vpMaxW));
         const rh = Math.max(60, Math.floor(rr.height));
-        rinsigChart.applyOptions({ width: rw, height: rh });
+        if (rinsigWrap._lastW !== rw || rinsigWrap._lastH !== rh) {
+          rinsigWrap._lastW = rw;
+          rinsigWrap._lastH = rh;
+          rinsigChart.applyOptions({ width: rw, height: rh });
+        }
         if (rinsigOverlayCanvas && rinsigOverlayCtx) {
-          const dpr = window.devicePixelRatio || 1;
-          rinsigOverlayCanvas.width = Math.floor(rw * dpr);
-          rinsigOverlayCanvas.height = Math.floor(rh * dpr);
-          rinsigOverlayCanvas.style.width = rw + "px";
-          rinsigOverlayCanvas.style.height = rh + "px";
-          rinsigOverlayCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          const rpw = Math.floor(rw * dpr);
+          const rph = Math.floor(rh * dpr);
+          if (rinsigOverlayCanvas.width !== rpw || rinsigOverlayCanvas.height !== rph) {
+            rinsigOverlayCanvas.width = rpw;
+            rinsigOverlayCanvas.height = rph;
+            rinsigOverlayCanvas.style.width = rw + "px";
+            rinsigOverlayCanvas.style.height = rh + "px";
+            rinsigOverlayCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            resizedAnyOverlay = true;
+          }
         }
       }
     }
@@ -1649,30 +1676,46 @@
       if (!subW) continue;
       const sr = subW.getBoundingClientRect();
       if (sr.width > 50 && sr.height > 30) {
-        subC.applyOptions({
-          width: Math.max(200, Math.min(Math.floor(sr.width), vpMaxW)),
-          height: Math.max(60, Math.floor(sr.height)),
-        });
+        const sw = Math.max(200, Math.min(Math.floor(sr.width), vpMaxW));
+        const sh = Math.max(60, Math.floor(sr.height));
+        if (subW._lastW !== sw || subW._lastH !== sh) {
+          subW._lastW = sw;
+          subW._lastH = sh;
+          subC.applyOptions({ width: sw, height: sh });
+        }
       }
     }
 
     const oiRect = oiWrap.getBoundingClientRect();
     if (oiRect.width > 50) {
-      oiChart.applyOptions({
-        width: Math.max(200, Math.min(Math.floor(oiRect.width), vpMaxW)),
-        height: Math.max(100, Math.floor(oiRect.height)),
-      });
+      const oiw = Math.max(200, Math.min(Math.floor(oiRect.width), vpMaxW));
+      const oih = Math.max(100, Math.floor(oiRect.height));
+      if (oiWrap._lastW !== oiw || oiWrap._lastH !== oih) {
+        oiWrap._lastW = oiw;
+        oiWrap._lastH = oih;
+        oiChart.applyOptions({ width: oiw, height: oih });
+      }
     }
 
     const frRect = fundingWrap.getBoundingClientRect();
     if (frRect.width > 50) {
-      fundingChart.applyOptions({
-        width: Math.max(200, Math.min(Math.floor(frRect.width), vpMaxW)),
-        height: Math.max(100, Math.floor(frRect.height)),
-      });
+      const frw = Math.max(200, Math.min(Math.floor(frRect.width), vpMaxW));
+      const frh = Math.max(100, Math.floor(frRect.height));
+      if (fundingWrap._lastW !== frw || fundingWrap._lastH !== frh) {
+        fundingWrap._lastW = frw;
+        fundingWrap._lastH = frh;
+        fundingChart.applyOptions({ width: frw, height: frh });
+      }
     }
 
-    scheduleOverlayDraw();
+    // Redraw overlays synchronously right after a real canvas resize so there is NEVER a 1-frame blank flash!
+    if (resizedAnyOverlay) {
+      try { drawOverlay(); } catch (_) {}
+      try { drawOscOverlay(); } catch (_) {}
+      try { drawRinSigOverlay(); } catch (_) {}
+    } else {
+      scheduleOverlayDraw();
+    }
   }
 
   window.addEventListener("resize", () => requestAnimationFrame(resizeChart));
@@ -8044,9 +8087,26 @@
     });
   }
 
-  function recomputeAllIndicators(skipRangeSync = false) {
+  let lastIndSetSig = "";
+
+  function applySeriesDataSmart(series, arr, incremental) {
+    if (!arr || !arr.length) {
+      if (!incremental) series.setData([]);
+      return;
+    }
+    if (incremental) {
+      try {
+        series.update(arr[arr.length - 1]);
+        return;
+      } catch (_) {}
+    }
+    series.setData(arr);
+  }
+
+  function recomputeAllIndicators(skipRangeSync = false, isLiveTick = false) {
     const candles = state.candles;
     if (!candles || candles.length < 15) {
+      lastIndSetSig = "";
       withRangeSyncPaused(() => {
         clearOverlaySeries(true);
         rinsigSeries.setData([]);
@@ -8066,25 +8126,30 @@
       return;
     }
 
-    const prevRange = !skipRangeSync ? chart.timeScale().getVisibleLogicalRange() : null;
+    const curSig = `${state.exchange}:${state.symbol}:${state.tf}:${candles.length}:${candles[0].time}:${Object.keys(activeInds).filter((k) => activeInds[k]).join(",")}`;
+    const incremental = Boolean(isLiveTick && curSig === lastIndSetSig);
+    lastIndSetSig = curSig;
 
-    // Wrap ALL indicator setData() calls so subchart data refreshes NEVER hijack the main BTC chart range!
+    const prevRange = (!skipRangeSync && !incremental) ? chart.timeScale().getVisibleLogicalRange() : null;
+
+    // Wrap ALL indicator updates so subchart refreshes NEVER hijack the main BTC chart range or cause 1.8s blinks!
     withRangeSyncPaused(() => {
-      // Clear every disabled overlay series so stale timestamps from another TF can NEVER remain on chart.timeScale()!
-      clearOverlaySeries(false);
+      if (!incremental) {
+        clearOverlaySeries(false);
+      }
 
-      if (activeInds.ema20) ema20Series.setData(calcEma(candles, 20));
-      if (activeInds.ema50) ema50Series.setData(calcEma(candles, 50));
-      if (activeInds.ema200) ema200Series.setData(calcEma(candles, 200));
+      if (activeInds.ema20) applySeriesDataSmart(ema20Series, calcEma(candles, 20), incremental);
+      if (activeInds.ema50) applySeriesDataSmart(ema50Series, calcEma(candles, 50), incremental);
+      if (activeInds.ema200) applySeriesDataSmart(ema200Series, calcEma(candles, 200), incremental);
       if (activeInds.bb) {
         const bb = calcBollinger(candles, 20, 2);
-        bbUpperSeries.setData(bb.upper);
-        bbMidSeries.setData(bb.mid);
-        bbLowerSeries.setData(bb.lower);
+        applySeriesDataSmart(bbUpperSeries, bb.upper, incremental);
+        applySeriesDataSmart(bbMidSeries, bb.mid, incremental);
+        applySeriesDataSmart(bbLowerSeries, bb.lower, incremental);
       }
-      if (activeInds.vwap) vwapSeries.setData(calcRollingVwap(candles, 24));
-      if (activeInds.supertrend) supertrendSeries.setData(calcSuperTrend(candles, 10, 3));
-      if (activeInds.atrstop) atrStopSeries.setData(calcAtrTrailingStop(candles, 22, 3.0));
+      if (activeInds.vwap) applySeriesDataSmart(vwapSeries, calcRollingVwap(candles, 24), incremental);
+      if (activeInds.supertrend) applySeriesDataSmart(supertrendSeries, calcSuperTrend(candles, 10, 3), incremental);
+      if (activeInds.atrstop) applySeriesDataSmart(atrStopSeries, calcAtrTrailingStop(candles, 22, 3.0), incremental);
       state.fvgData = activeInds.fvg ? calcFvgAndSweeps(candles) : { gaps: [], sweeps: [] };
       state.keyLevelsData = activeInds.levels ? calcKeyLevels(candles) : null;
       state.smartSlData = activeInds.smartsl ? calcSmartSlTp(candles, state.snapshot?.structure?.zones || []) : null;
@@ -8093,7 +8158,7 @@
         state.ribbonData = rb.cloud;
         ribbonSeriesList.forEach((rs, idx) => {
           const bData = rb.bands[idx];
-          rs.setData(Array.isArray(bData) && bData.length ? bData : []);
+          applySeriesDataSmart(rs, Array.isArray(bData) && bData.length ? bData : [], incremental);
         });
       } else {
         state.ribbonData = null;
@@ -8103,7 +8168,7 @@
         const rs = calcRinSignalPro(candles);
         state.rinSigData = rs;
         if (rs.series.length) {
-          rinsigSeries.setData(rs.series);
+          applySeriesDataSmart(rinsigSeries, rs.series, incremental);
           const lastPt = rs.series[rs.series.length - 1];
           const lastSig = rs.signals.length ? rs.signals[rs.signals.length - 1] : null;
           const barsAgo = lastSig ? (candles.length - 1 - lastSig.barIdx) : 999;
@@ -8142,10 +8207,10 @@
               ? (isMob ? `${rs.winrate}% (${rs.wins}/${rs.total})` : `Отработка: ${rs.winrate}% (${rs.wins}/${rs.total})`)
               : (isMob ? `${rs.signals.length} сигн.` : `Сигналов: ${rs.signals.length}`);
           }
-        } else {
+        } else if (!incremental) {
           rinsigSeries.setData([]);
         }
-      } else {
+      } else if (!incremental) {
         state.rinSigData = { series: [], signals: [], softSignals: [], winrate: null, wins: 0, total: 0 };
         rinsigSeries.setData([]);
       }
@@ -8162,19 +8227,19 @@
       if (activeInds.macd) {
         const m = calcMacd(candles);
         if (m.macd.length) {
-          macdHistSeries.setData(padSeriesToCandles(candles, m.hist));
-          macdLineSeries.setData(padSeriesToCandles(candles, m.macd));
-          macdSigSeries.setData(padSeriesToCandles(candles, m.signal));
+          applySeriesDataSmart(macdHistSeries, padSeriesToCandles(candles, m.hist), incremental);
+          applySeriesDataSmart(macdLineSeries, padSeriesToCandles(candles, m.macd), incremental);
+          applySeriesDataSmart(macdSigSeries, padSeriesToCandles(candles, m.signal), incremental);
           const lm = m.macd[m.macd.length - 1].value;
           const ls = m.signal[m.signal.length - 1].value;
           if ($("macd-val")) $("macd-val").textContent = `MACD: ${fmtSmallSigned(lm)}`;
           if ($("macd-sig-val")) $("macd-sig-val").textContent = `Sig: ${fmtSmallSigned(ls)}`;
-        } else {
+        } else if (!incremental) {
           macdHistSeries.setData([]);
           macdLineSeries.setData([]);
           macdSigSeries.setData([]);
         }
-      } else {
+      } else if (!incremental) {
         macdHistSeries.setData([]);
         macdLineSeries.setData([]);
         macdSigSeries.setData([]);
@@ -8183,17 +8248,17 @@
       if (activeInds.stoch) {
         const st = calcStochRsi(candles);
         if (st.k.length) {
-          stochKSeries.setData(padSeriesToCandles(candles, st.k));
-          stochDSeries.setData(padSeriesToCandles(candles, st.d));
+          applySeriesDataSmart(stochKSeries, padSeriesToCandles(candles, st.k), incremental);
+          applySeriesDataSmart(stochDSeries, padSeriesToCandles(candles, st.d), incremental);
           const lk = st.k[st.k.length - 1].value;
           const ld = st.d.length ? st.d[st.d.length - 1].value : lk;
           if ($("stoch-k-val")) $("stoch-k-val").textContent = `%K: ${lk.toFixed(1)}`;
           if ($("stoch-d-val")) $("stoch-d-val").textContent = `%D: ${ld.toFixed(1)}`;
-        } else {
+        } else if (!incremental) {
           stochKSeries.setData([]);
           stochDSeries.setData([]);
         }
-      } else {
+      } else if (!incremental) {
         stochKSeries.setData([]);
         stochDSeries.setData([]);
       }
@@ -8201,8 +8266,8 @@
       if (activeInds.squeeze) {
         const sq = calcSqueezeMomentum(candles);
         if (sq.hist.length) {
-          squeezeHistSeries.setData(padSeriesToCandles(candles, sq.hist));
-          squeezeZeroSeries.setData(padSeriesToCandles(candles, sq.dots));
+          applySeriesDataSmart(squeezeHistSeries, padSeriesToCandles(candles, sq.hist), incremental);
+          applySeriesDataSmart(squeezeZeroSeries, padSeriesToCandles(candles, sq.dots), incremental);
           const lastH = sq.hist[sq.hist.length - 1].value;
           const mv = $("squeeze-val");
           if (mv) {
@@ -8214,11 +8279,11 @@
             sv.textContent = sq.lastSqueeze ? "● Сжатие (Squeeze)" : "● Выход импульса";
             sv.className = `osc-pill ${sq.lastSqueeze ? "overbought" : "oversold"}`;
           }
-        } else {
+        } else if (!incremental) {
           squeezeHistSeries.setData([]);
           squeezeZeroSeries.setData([]);
         }
-      } else {
+      } else if (!incremental) {
         squeezeHistSeries.setData([]);
         squeezeZeroSeries.setData([]);
       }
@@ -8226,9 +8291,9 @@
       if (activeInds.adx) {
         const ax = calcAdx(candles, 14);
         if (ax.adx.length) {
-          adxLineSeries.setData(padSeriesToCandles(candles, ax.adx));
-          adxDiPlusSeries.setData(padSeriesToCandles(candles, ax.diPlus));
-          adxDiMinusSeries.setData(padSeriesToCandles(candles, ax.diMinus));
+          applySeriesDataSmart(adxLineSeries, padSeriesToCandles(candles, ax.adx), incremental);
+          applySeriesDataSmart(adxDiPlusSeries, padSeriesToCandles(candles, ax.diPlus), incremental);
+          applySeriesDataSmart(adxDiMinusSeries, padSeriesToCandles(candles, ax.diMinus), incremental);
           const la = ax.adx[ax.adx.length - 1].value;
           const lp = ax.diPlus[ax.diPlus.length - 1].value;
           const lm = ax.diMinus[ax.diMinus.length - 1].value;
@@ -8247,12 +8312,12 @@
               asv.className = "osc-pill overbought";
             }
           }
-        } else {
+        } else if (!incremental) {
           adxLineSeries.setData([]);
           adxDiPlusSeries.setData([]);
           adxDiMinusSeries.setData([]);
         }
-      } else {
+      } else if (!incremental) {
         adxLineSeries.setData([]);
         adxDiPlusSeries.setData([]);
         adxDiMinusSeries.setData([]);
@@ -8261,8 +8326,8 @@
       if (activeInds.delta) {
         const vd = calcVolumeDelta(candles);
         if (vd.hist.length) {
-          deltaHistSeries.setData(padSeriesToCandles(candles, vd.hist));
-          deltaEmaSeries.setData(padSeriesToCandles(candles, vd.ema));
+          applySeriesDataSmart(deltaHistSeries, padSeriesToCandles(candles, vd.hist), incremental);
+          applySeriesDataSmart(deltaEmaSeries, padSeriesToCandles(candles, vd.ema), incremental);
           const ld = vd.hist[vd.hist.length - 1].value;
           const dv = $("delta-val");
           if (dv) {
@@ -8282,17 +8347,17 @@
               dsv.className = `osc-pill ${ld >= 0 ? "oversold" : "overbought"}`;
             }
           }
-        } else {
+        } else if (!incremental) {
           deltaHistSeries.setData([]);
           deltaEmaSeries.setData([]);
         }
-      } else {
+      } else if (!incremental) {
         deltaHistSeries.setData([]);
         deltaEmaSeries.setData([]);
       }
     });
 
-    if (!skipRangeSync && prevRange) {
+    if (!skipRangeSync && !incremental && prevRange) {
       syncAllSubRanges(prevRange, chart);
     }
 
@@ -8304,7 +8369,7 @@
     const now = Date.now();
     if (now - lastIndLiveTs < 1800) return;
     lastIndLiveTs = now;
-    recomputeAllIndicators();
+    recomputeAllIndicators(false, true);
   }
 
   // ------------------------------------------------------------------

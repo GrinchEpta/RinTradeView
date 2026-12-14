@@ -5928,3 +5928,11 @@ html.theme-light .draw-floating-bar {
   transform: scale(0.99);
 }
 
+/* v60: Prevent 17px desktop scrollbar jitter on live DOM/tape updates */
+@media (min-width: 769px) {
+  html {
+    overflow-y: scroll;
+    scrollbar-gutter: stable;
+  }
+}
+
