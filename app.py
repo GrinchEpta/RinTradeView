@@ -61,6 +61,7 @@ from mexc_client import (
     fetch_mexc_catalog,
     normalize_symbol,
 )
+from news_engine import NewsEngine
 from okx_client import OkxFeedManager, fetch_okx_catalog
 from push_alerts import AlertManager
 
@@ -133,6 +134,7 @@ class SymbolEngine:
 class RadarServer:
     def __init__(self) -> None:
         self.alerts = AlertManager(BASE_DIR / "data")
+        self.news = NewsEngine()
         self._http_session: aiohttp.ClientSession | None = None
 
         # Live USDT Futures catalogs per exchange (MEXC + OKX)
@@ -791,6 +793,18 @@ class RadarServer:
         data = dict(data, exchange=eng.exchange, symbol=eng.symbol, base=eng.base)
         return web.Response(text=fast_dumps(data), content_type="application/json")
 
+    async def handle_news(self, request: web.Request) -> web.Response:
+        """Return past crypto/coin/macro news and upcoming economic/crypto calendar events."""
+        ex = normalize_exchange(request.query.get("exchange"))
+        sym = self._resolve_symbol(request.query.get("symbol"), ex)
+        if not self._http_session or self._http_session.closed:
+            return web.Response(
+                text=fast_dumps({"ok": False, "symbol": sym, "past": [], "upcoming": []}),
+                content_type="application/json",
+            )
+        data = await self.news.get_news_bundle(self._http_session, symbol=sym)
+        return web.Response(text=fast_dumps(data), content_type="application/json")
+
     async def handle_vapid_key(self, request: web.Request) -> web.Response:
         return web.Response(
             text=fast_dumps({"publicKey": self.alerts.vapid.public_key_b64}),
@@ -972,6 +986,7 @@ def create_app() -> web.Application:
     app.router.add_get("/api/state", radar.handle_state)
     app.router.add_get("/api/history", radar.handle_history)
     app.router.add_get("/api/funding", radar.handle_funding)
+    app.router.add_get("/api/news", radar.handle_news)
     app.router.add_get("/api/push/vapid-key", radar.handle_vapid_key)
     app.router.add_post("/api/alerts/sync", radar.handle_alerts_sync)
     app.router.add_post("/api/push/subscribe", radar.handle_push_subscribe)
