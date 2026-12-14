@@ -150,6 +150,7 @@ class RadarServer:
         self._prune_task: asyncio.Task | None = None
         self._alert_task: asyncio.Task | None = None
         self._catalog_task: asyncio.Task | None = None
+        self._keep_alive_task: asyncio.Task | None = None
         self._started_at: float = time.time()
 
     def _on_notable_event(self, exchange: str, symbol: str, event: dict[str, Any]) -> None:
@@ -554,6 +555,36 @@ class RadarServer:
             await asyncio.sleep(90.0)
             await self._refresh_catalog()
 
+    async def _keep_alive_loop(self) -> None:
+        """Send an external public HTTPS keep-alive ping every 9 min on Render so Free tier never idles out."""
+        base_url = (os.environ.get("KEEP_ALIVE_URL") or os.environ.get("RENDER_EXTERNAL_URL") or "").strip().rstrip("/")
+        if not base_url:
+            return
+        ping_url = f"{base_url}/api/health?ka=1"
+        interval_sec = max(120, int(os.environ.get("KEEP_ALIVE_INTERVAL_SEC", "540")))
+        logger.info("Keep-alive enabled: pinging %s every %ds", ping_url, interval_sec)
+        while True:
+            try:
+                await asyncio.sleep(interval_sec)
+                if not self._http_session or self._http_session.closed:
+                    continue
+                async with self._http_session.get(
+                    ping_url,
+                    timeout=aiohttp.ClientTimeout(total=20, connect=10),
+                    headers={"User-Agent": "Mozilla/5.0 (compatible; RinTradeViewKeepAlive/1.0)"},
+                ) as resp:
+                    await resp.read()
+                    logger.info(
+                        "Keep-alive ping HTTP %d (uptime=%ds, clients=%d)",
+                        resp.status,
+                        int(time.time() - self._started_at),
+                        len(self.clients),
+                    )
+            except asyncio.CancelledError:
+                break
+            except Exception as exc:
+                logger.warning("Keep-alive ping warning: %s", exc)
+
     async def _refresh_catalog(self, exchange: str | None = None) -> None:
         if not self._http_session or self._http_session.closed:
             return
@@ -899,6 +930,7 @@ class RadarServer:
         self._prune_task = asyncio.create_task(self._prune_loop(), name="prune")
         self._alert_task = asyncio.create_task(self._alerts_loop(), name="alerts")
         self._catalog_task = asyncio.create_task(self._catalog_loop(), name="catalog")
+        self._keep_alive_task = asyncio.create_task(self._keep_alive_loop(), name="keep_alive")
         logger.info(
             "RinTradeView Multi-Exchange Engine started (MEXC: %d pairs, OKX: %d pairs)",
             len(self.catalogs["mexc"]),
@@ -906,7 +938,13 @@ class RadarServer:
         )
 
     async def on_cleanup(self, app: web.Application) -> None:
-        for task in (self._broadcast_task, self._prune_task, self._alert_task, self._catalog_task):
+        for task in (
+            self._broadcast_task,
+            self._prune_task,
+            self._alert_task,
+            self._catalog_task,
+            self._keep_alive_task,
+        ):
             if task:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
