@@ -11,7 +11,7 @@
   <link rel="manifest" href="/manifest.json?v=16" />
   <link rel="icon" type="image/png" href="/static/favicon.png?v=16" />
   <link rel="apple-touch-icon" href="/static/icon-192.png?v=16" />
-  <link rel="stylesheet" href="/static/styles.css?v=52" />
+  <link rel="stylesheet" href="/static/styles.css?v=53" />
   <script src="https://unpkg.com/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js"></script>
 </head>
 <body data-mtab="chart">
@@ -487,8 +487,10 @@
       </div>
 
       <div class="theme-drawer-body indicators-body">
-        <div class="ind-search-wrap">
-          <input type="text" id="ind-search" class="ind-search" placeholder="🔍 Поиск: RSI, MACD, EMA, Squeeze, VWAP..." />
+        <div class="rtv-search-box">
+          <svg class="rtv-search-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <input type="text" id="ind-search" class="rtv-search-input" placeholder="Поиск: RSI, MACD, EMA, Squeeze, VWAP..." autocomplete="off" />
+          <button type="button" id="btn-ind-search-clear" class="rtv-search-clear hidden" aria-label="Очистить поиск">✕</button>
         </div>
 
         <div class="ind-quick-sets" id="ind-quick-sets">
@@ -816,9 +818,10 @@
         </div>
 
         <div class="coin-search-row">
-          <div class="ind-search-wrap" style="margin-bottom:0;flex:1">
-            <span>🔍</span>
-            <input type="text" id="coin-search" placeholder="Поиск: BTC, ETH, SOL, PEPE, DOGE..." autocomplete="off" />
+          <div class="rtv-search-box">
+            <svg class="rtv-search-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input type="text" id="coin-search" class="rtv-search-input" placeholder="Поиск: BTC, ETH, SOL, PEPE, DOGE..." autocomplete="off" />
+            <button type="button" id="btn-coin-search-clear" class="rtv-search-clear hidden" aria-label="Очистить поиск">✕</button>
           </div>
         </div>
 
@@ -944,25 +947,57 @@
               </div>
             </div>
 
-            <!-- Line Color Dropdown -->
+            <!-- Line Style & Color Dropdown -->
             <div class="dd-wrap" id="dd-color">
-              <button class="dd-trigger" id="btn-color-trigger" title="Цвет линий рисования">
+              <button class="dd-trigger" id="btn-color-trigger" title="Цвет, толщина и стиль линий рисования">
                 <span class="live-color-dot" id="draw-color-preview" style="background:#facc15"></span>
-                <span>Цвет</span>
+                <span id="draw-style-preview-txt">2px</span>
                 <span class="dd-caret">▾</span>
               </button>
               <div class="dd-menu color-pop-menu hidden" id="draw-color-group">
+                <div class="draw-pop-lbl">Цвет</div>
                 <div class="color-pop-row">
-                  <button class="color-dot active" data-color="#facc15" style="background:#facc15"></button>
-                  <button class="color-dot" data-color="#38bdf8" style="background:#38bdf8"></button>
-                  <button class="color-dot" data-color="#10b981" style="background:#10b981"></button>
-                  <button class="color-dot" data-color="#ef4444" style="background:#ef4444"></button>
-                  <button class="color-dot" data-color="#f8fafc" style="background:#f8fafc"></button>
+                  <button type="button" class="color-dot active" data-color="#facc15" style="background:#facc15"></button>
+                  <button type="button" class="color-dot" data-color="#38bdf8" style="background:#38bdf8"></button>
+                  <button type="button" class="color-dot" data-color="#10b981" style="background:#10b981"></button>
+                  <button type="button" class="color-dot" data-color="#ef4444" style="background:#ef4444"></button>
+                  <button type="button" class="color-dot" data-color="#a855f7" style="background:#a855f7"></button>
+                  <button type="button" class="color-dot" data-color="#f8fafc" style="background:#f8fafc"></button>
+                  <button type="button" class="color-dot" data-color="#111827" style="background:#111827"></button>
                 </div>
                 <label class="draw-color-picker-full">
                   <span>Свободный цвет:</span>
                   <input type="color" id="draw-custom-color" value="#facc15" />
                 </label>
+
+                <div class="draw-pop-sec">
+                  <div class="draw-pop-lbl">Толщина линии</div>
+                  <div class="draw-seg-row" id="draw-width-group">
+                    <button type="button" class="draw-seg-btn" data-dwidth="1" title="1 px"><svg viewBox="0 0 28 10" width="24" height="10"><line x1="2" y1="5" x2="26" y2="5" stroke="currentColor" stroke-width="1" stroke-linecap="round"/></svg><span>1</span></button>
+                    <button type="button" class="draw-seg-btn active" data-dwidth="2" title="2 px"><svg viewBox="0 0 28 10" width="24" height="10"><line x1="2" y1="5" x2="26" y2="5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><span>2</span></button>
+                    <button type="button" class="draw-seg-btn" data-dwidth="3" title="3 px"><svg viewBox="0 0 28 10" width="24" height="10"><line x1="2" y1="5" x2="26" y2="5" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></svg><span>3</span></button>
+                    <button type="button" class="draw-seg-btn" data-dwidth="4" title="4 px"><svg viewBox="0 0 28 10" width="24" height="10"><line x1="2" y1="5" x2="26" y2="5" stroke="currentColor" stroke-width="4" stroke-linecap="round"/></svg><span>4</span></button>
+                  </div>
+                </div>
+
+                <div class="draw-pop-sec">
+                  <div class="draw-pop-lbl">Стиль линии</div>
+                  <div class="draw-seg-row" id="draw-lstyle-group">
+                    <button type="button" class="draw-seg-btn active" data-dstyle="solid" title="Сплошная"><svg viewBox="0 0 32 10" width="28" height="10"><line x1="2" y1="5" x2="30" y2="5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
+                    <button type="button" class="draw-seg-btn" data-dstyle="dashed" title="Пунктир"><svg viewBox="0 0 32 10" width="28" height="10"><line x1="2" y1="5" x2="30" y2="5" stroke="currentColor" stroke-width="2" stroke-dasharray="6 4" stroke-linecap="round"/></svg></button>
+                    <button type="button" class="draw-seg-btn" data-dstyle="dotted" title="Точки"><svg viewBox="0 0 32 10" width="28" height="10"><line x1="3" y1="5" x2="29" y2="5" stroke="currentColor" stroke-width="2.2" stroke-dasharray="1.5 4.5" stroke-linecap="round"/></svg></button>
+                  </div>
+                </div>
+
+                <div class="draw-pop-sec">
+                  <div class="draw-pop-lbl">Заливка фигур</div>
+                  <div class="draw-seg-row" id="draw-opacity-group">
+                    <button type="button" class="draw-seg-btn" data-dopacity="0">0%</button>
+                    <button type="button" class="draw-seg-btn active" data-dopacity="16">16%</button>
+                    <button type="button" class="draw-seg-btn" data-dopacity="30">30%</button>
+                    <button type="button" class="draw-seg-btn" data-dopacity="50">50%</button>
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -1002,6 +1037,30 @@
           <div class="chart-wrap" id="chart-wrap">
             <div id="tv-chart"></div>
             <canvas id="overlay-canvas"></canvas>
+            <div id="draw-floating-bar" class="draw-floating-bar hidden" role="toolbar" aria-label="Стиль выбранного рисунка">
+              <label class="dfb-color" title="Цвет рисунка">
+                <span id="dfb-color-dot" style="background:#facc15"></span>
+                <input type="color" id="dfb-color-input" value="#facc15" />
+              </label>
+              <span class="dfb-sep"></span>
+              <div class="dfb-group" id="dfb-width-group" title="Толщина линии">
+                <button type="button" class="dfb-btn" data-dwidth="1" title="1 px"><svg viewBox="0 0 18 10" width="16" height="10"><line x1="2" y1="5" x2="16" y2="5" stroke="currentColor" stroke-width="1" stroke-linecap="round"/></svg></button>
+                <button type="button" class="dfb-btn" data-dwidth="2" title="2 px"><svg viewBox="0 0 18 10" width="16" height="10"><line x1="2" y1="5" x2="16" y2="5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
+                <button type="button" class="dfb-btn" data-dwidth="3" title="3 px"><svg viewBox="0 0 18 10" width="16" height="10"><line x1="2" y1="5" x2="16" y2="5" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></svg></button>
+                <button type="button" class="dfb-btn" data-dwidth="4" title="4 px"><svg viewBox="0 0 18 10" width="16" height="10"><line x1="2" y1="5" x2="16" y2="5" stroke="currentColor" stroke-width="4" stroke-linecap="round"/></svg></button>
+              </div>
+              <span class="dfb-sep"></span>
+              <div class="dfb-group" id="dfb-lstyle-group" title="Стиль линии">
+                <button type="button" class="dfb-btn" data-dstyle="solid" title="Сплошная"><svg viewBox="0 0 22 10" width="20" height="10"><line x1="2" y1="5" x2="20" y2="5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
+                <button type="button" class="dfb-btn" data-dstyle="dashed" title="Пунктир"><svg viewBox="0 0 22 10" width="20" height="10"><line x1="2" y1="5" x2="20" y2="5" stroke="currentColor" stroke-width="2" stroke-dasharray="5 3" stroke-linecap="round"/></svg></button>
+                <button type="button" class="dfb-btn" data-dstyle="dotted" title="Точки"><svg viewBox="0 0 22 10" width="20" height="10"><line x1="3" y1="5" x2="19" y2="5" stroke="currentColor" stroke-width="2.2" stroke-dasharray="1.5 4" stroke-linecap="round"/></svg></button>
+              </div>
+              <span class="dfb-sep dfb-fill-only"></span>
+              <button type="button" class="dfb-btn dfb-txt dfb-fill-only" id="dfb-opacity-cycle" title="Прозрачность заливки (нажмите для переключения)">16%</button>
+              <span class="dfb-sep"></span>
+              <button type="button" class="dfb-btn" id="dfb-clone" title="Копировать (Ctrl+D)">⧉</button>
+              <button type="button" class="dfb-btn danger" id="dfb-del" title="Удалить (Delete)">✕</button>
+            </div>
             <div id="draw-lock-badge" class="draw-lock-badge hidden">
               <span>🔒 График зафиксирован — рисуйте</span>
               <button id="btn-draw-unlock" type="button">Готово</button>
@@ -1548,6 +1607,8 @@
         <span id="mdb-color-dot" style="background:#facc15"></span>
         <input type="color" id="mdb-color-input" value="#facc15" />
       </label>
+      <button type="button" class="mdb-btn mdb-style-btn" id="mdb-width-cycle" title="Толщина линии">2px</button>
+      <button type="button" class="mdb-btn mdb-style-btn" id="mdb-lstyle-cycle" title="Стиль линии (сплошная / пунктир / точки)">───</button>
       <button type="button" class="mdb-btn" id="mdb-clone" title="Копировать" disabled>⧉</button>
       <button type="button" class="mdb-btn" id="mdb-undo" title="Отменить" disabled>↩</button>
       <button type="button" class="mdb-btn danger" id="mdb-del" title="Удалить выбранный" disabled>✕</button>
@@ -1604,6 +1665,6 @@
     <div id="pwa-toast" class="pwa-toast hidden"></div>
   </div>
 
-  <script src="/static/app.js?v=52"></script>
+  <script src="/static/app.js?v=53"></script>
 </body>
 </html>

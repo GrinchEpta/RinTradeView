@@ -31,6 +31,9 @@
     liqMode: "map", // map | live
     drawTool: "cursor", // cursor | trend | ray | hline
     drawColor: "#facc15",
+    drawWidth: 2, // 1 | 2 | 3 | 4
+    drawLineStyle: "solid", // solid | dashed | dotted
+    drawFillOpacity: 16, // 0 | 16 | 30 | 50
     selectedDrawId: null,
     drawings: [],
     onlyZoneEvents: false,
@@ -2354,11 +2357,23 @@
       const isSel = d.id && d.id === state.selectedDrawId;
       const isDraft = d === draftDrawing;
       const col = d.color || "#facc15";
+      const baseW = Math.max(1, Math.min(6, Number(d.lineWidth || 2)));
+      const dStyle = d.lineStyle || "solid";
+      const dashPat = dStyle === "dashed"
+        ? [Math.max(6, baseW * 3.5), Math.max(4, baseW * 2.2)]
+        : dStyle === "dotted"
+          ? [Math.max(1.8, baseW * 1.05), Math.max(3.6, baseW * 2.0)]
+          : [];
+      const fillAlpha = Math.max(0, Math.min(0.65, Number(d.fillOpacity ?? 16) / 100));
 
       ctx.save();
       ctx.strokeStyle = col;
-      ctx.lineWidth = isSel ? 2.6 : 1.9;
-      if (isDraft && g.type !== "brush") ctx.setLineDash([5, 4]);
+      ctx.lineWidth = isSel ? Math.max(baseW + 0.5, 2.2) : baseW;
+      if (isDraft && g.type !== "brush") {
+        ctx.setLineDash([5, 4]);
+      } else if (dashPat.length) {
+        ctx.setLineDash(dashPat);
+      }
 
       if (g.type === "hline") {
         ctx.beginPath();
@@ -2367,6 +2382,7 @@
         ctx.stroke();
 
         // Crisp value pill on edge (auto-contrast white/dark text for dark/light drawing colors!)
+        ctx.setLineDash([]);
         const valTxt = meta.fmtVal(d.value);
         ctx.font = "700 10px ui-monospace, Consolas, monospace";
         const tw = ctx.measureText(valTxt).width;
@@ -2383,8 +2399,9 @@
         ctx.lineJoin = "round";
         if (isSel) {
           ctx.save();
+          ctx.setLineDash([]);
           ctx.strokeStyle = hexToRgba(col, 0.35);
-          ctx.lineWidth = 7;
+          ctx.lineWidth = Math.max(7, baseW + 5);
           ctx.beginPath();
           ctx.moveTo(pts[0][0], pts[0][1]);
           for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
@@ -2405,8 +2422,10 @@
         const ry = Math.min(g.y1, g.y2);
         const rw = Math.max(2, Math.abs(g.x2 - g.x1));
         const rh = Math.max(2, Math.abs(g.y2 - g.y1));
-        ctx.fillStyle = hexToRgba(col, 0.16);
-        ctx.fillRect(rx, ry, rw, rh);
+        if (fillAlpha > 0) {
+          ctx.fillStyle = hexToRgba(col, fillAlpha);
+          ctx.fillRect(rx, ry, rw, rh);
+        }
         ctx.strokeRect(rx, ry, rw, rh);
         if (isSel || isDraft) {
           ctx.setLineDash([]);
@@ -2420,33 +2439,40 @@
         const xR = Math.max(g.x1, g.x2);
         const w = Math.max(26, xR - xL);
         const cx = xL + w / 2;
+        const posFillA = d.fillOpacity !== undefined ? fillAlpha : 0.22;
+        const posLineW = Math.max(1, baseW * 0.8);
 
         // Green Take Profit zone (between yEntry and yTp)
         const tpTop = Math.min(g.yEntry, g.yTp);
         const tpH = Math.abs(g.yTp - g.yEntry);
-        ctx.fillStyle = "rgba(16, 185, 129, 0.22)";
-        ctx.fillRect(xL, tpTop, w, tpH);
+        if (posFillA > 0) {
+          ctx.fillStyle = `rgba(16, 185, 129, ${posFillA})`;
+          ctx.fillRect(xL, tpTop, w, tpH);
+        }
         ctx.strokeStyle = "rgba(16, 185, 129, 0.85)";
-        ctx.lineWidth = isSel ? 1.8 : 1.2;
+        ctx.lineWidth = isSel ? posLineW + 0.5 : posLineW;
         ctx.strokeRect(xL, tpTop, w, tpH);
 
         // Red Stop Loss zone (between yEntry and ySl)
         const slTop = Math.min(g.yEntry, g.ySl);
         const slH = Math.abs(g.ySl - g.yEntry);
-        ctx.fillStyle = "rgba(239, 68, 68, 0.22)";
-        ctx.fillRect(xL, slTop, w, slH);
+        if (posFillA > 0) {
+          ctx.fillStyle = `rgba(239, 68, 68, ${posFillA})`;
+          ctx.fillRect(xL, slTop, w, slH);
+        }
         ctx.strokeStyle = "rgba(239, 68, 68, 0.85)";
         ctx.strokeRect(xL, slTop, w, slH);
 
         // Entry divider line
         ctx.strokeStyle = isLightHex(theme.btcBg) ? "#334155" : "#e2e8f0";
-        ctx.lineWidth = 1.5;
+        ctx.lineWidth = Math.max(1.2, baseW * 0.85);
         ctx.beginPath();
         ctx.moveTo(xL, g.yEntry);
         ctx.lineTo(xL + w, g.yEntry);
         ctx.stroke();
 
         // TradingView-style TP, R/R, and SL labels
+        ctx.setLineDash([]);
         const isLong = g.type === "long";
         const rewDiff = isLong ? (d.tp - d.entry) : (d.entry - d.tp);
         const riskDiff = isLong ? (d.entry - d.sl) : (d.sl - d.entry);
@@ -2483,13 +2509,15 @@
         const cx = xL + w / 2;
         const diff = d.p2.value - d.p1.value;
         const isUp = diff >= 0;
-        const rCol = isUp ? "#10b981" : "#ef4444";
+        const rCol = d.customColor && d.color ? d.color : (isUp ? "#10b981" : "#ef4444");
 
-        ctx.fillStyle = isUp ? "rgba(16, 185, 129, 0.16)" : "rgba(239, 68, 68, 0.16)";
-        ctx.fillRect(xL, Math.min(g.y1, g.y2), w, Math.abs(g.y2 - g.y1));
+        if (fillAlpha > 0) {
+          ctx.fillStyle = hexToRgba(rCol, fillAlpha);
+          ctx.fillRect(xL, Math.min(g.y1, g.y2), w, Math.abs(g.y2 - g.y1));
+        }
 
         ctx.strokeStyle = rCol;
-        ctx.lineWidth = isSel ? 2 : 1.5;
+        ctx.lineWidth = isSel ? Math.max(baseW + 0.4, 2) : Math.max(1, baseW * 0.85);
         // Top & bottom caps
         ctx.beginPath();
         ctx.moveTo(xL, g.y1);
@@ -2502,6 +2530,7 @@
         ctx.stroke();
 
         // Arrowhead at y2
+        ctx.setLineDash([]);
         const dirY = g.y2 >= g.y1 ? 1 : -1;
         ctx.beginPath();
         ctx.moveTo(cx - 5, g.y2 - dirY * 7);
@@ -2514,7 +2543,7 @@
           ? `${fmtSignedDeltaPrice(diff, d.p1.value)} (${pct >= 0 ? "+" : ""}${pct.toFixed(2)}%)`
           : `${diff >= 0 ? "+" : ""}${diff.toFixed(1)}`;
         const lblY = g.y2 >= g.y1 ? Math.min(plotH - 12, g.y2 + 13) : Math.max(12, g.y2 - 13);
-        drawPillCentered(ctx, cx, lblY, pTxt, rCol, "#ffffff");
+        drawPillCentered(ctx, cx, lblY, pTxt, rCol, isLightHex(rCol) ? "#0b0f17" : "#ffffff");
 
         if (isSel || isDraft) {
           ctx.setLineDash([]);
@@ -2526,13 +2555,15 @@
         const yB = Math.max(g.y1, g.y2);
         const h = Math.max(18, yB - yT);
         const cy = yT + h / 2;
-        const tCol = "#3b82f6";
+        const tCol = d.customColor && d.color ? d.color : "#3b82f6";
 
-        ctx.fillStyle = "rgba(59, 130, 246, 0.16)";
-        ctx.fillRect(Math.min(g.x1, g.x2), yT, Math.abs(g.x2 - g.x1), h);
+        if (fillAlpha > 0) {
+          ctx.fillStyle = hexToRgba(tCol, fillAlpha);
+          ctx.fillRect(Math.min(g.x1, g.x2), yT, Math.abs(g.x2 - g.x1), h);
+        }
 
         ctx.strokeStyle = tCol;
-        ctx.lineWidth = isSel ? 2 : 1.5;
+        ctx.lineWidth = isSel ? Math.max(baseW + 0.4, 2) : Math.max(1, baseW * 0.85);
         // Left & right vertical caps
         ctx.beginPath();
         ctx.moveTo(g.x1, yT);
@@ -2545,6 +2576,7 @@
         ctx.stroke();
 
         // Arrowhead at x2
+        ctx.setLineDash([]);
         const dirX = g.x2 >= g.x1 ? 1 : -1;
         ctx.beginPath();
         ctx.moveTo(g.x2 - dirX * 7, cy - 5);
@@ -2557,7 +2589,7 @@
         const bars = Math.max(1, Math.round(dtSec / stepSec));
         const tTxt = `${fmtBarsRu(bars)}, ${fmtDurationRu(dtSec)}`;
         const cx = (g.x1 + g.x2) / 2;
-        drawPillCentered(ctx, cx, Math.min(plotH - 12, yT + h + 13), tTxt, tCol, "#ffffff");
+        drawPillCentered(ctx, cx, Math.min(plotH - 12, yT + h + 13), tTxt, tCol, isLightHex(tCol) ? "#0b0f17" : "#ffffff");
 
         if (isSel || isDraft) {
           ctx.setLineDash([]);
@@ -2980,6 +3012,20 @@
     scheduleOverlayDraw();
   }
 
+  const DRAW_STYLE_KEY = "mexc_radar_draw_style_v1";
+  const DRAW_FILL_TYPES = new Set(["rect", "long", "short", "prange", "trange"]);
+  const DRAW_STYLE_SYM = { solid: "───", dashed: "- -", dotted: "···" };
+
+  function saveDrawStylePrefs() {
+    try {
+      localStorage.setItem(DRAW_STYLE_KEY, JSON.stringify({
+        width: state.drawWidth,
+        style: state.drawLineStyle,
+        opacity: state.drawFillOpacity,
+      }));
+    } catch (_) {}
+  }
+
   function updateDrawButtons() {
     const cloneBtn = $("btn-draw-clone");
     const undoBtn = $("btn-draw-undo");
@@ -2988,11 +3034,67 @@
     if (undoBtn) undoBtn.disabled = state.drawings.length === 0;
     if (delBtn) delBtn.disabled = !state.selectedDrawId;
 
-    // Sync color picker with currently selected drawing's color
-    if (state.selectedDrawId) {
-      const sel = state.drawings.find((d) => d.id === state.selectedDrawId);
-      if (sel && sel.color) syncDrawColorUi(sel.color);
+    const sel = state.selectedDrawId ? state.drawings.find((d) => d.id === state.selectedDrawId) : null;
+    if (sel) {
+      if (sel.color) syncDrawColorUi(sel.color);
+      syncDrawStyleUi(
+        sel.lineWidth ?? state.drawWidth,
+        sel.lineStyle || state.drawLineStyle,
+        sel.fillOpacity ?? state.drawFillOpacity
+      );
+    } else {
+      syncDrawColorUi(state.drawColor);
+      syncDrawStyleUi(state.drawWidth, state.drawLineStyle, state.drawFillOpacity);
     }
+    syncFloatingDrawBar(sel);
+  }
+
+  function syncFloatingDrawBar(sel) {
+    const bar = $("draw-floating-bar");
+    if (!bar) return;
+    if (!sel) {
+      bar.classList.add("hidden");
+      return;
+    }
+    bar.classList.remove("hidden");
+    bar.classList.toggle("has-fill", DRAW_FILL_TYPES.has(sel.type));
+    const col = sel.color || state.drawColor;
+    const w = Number(sel.lineWidth || state.drawWidth || 2);
+    const st = sel.lineStyle || state.drawLineStyle || "solid";
+    const op = Number(sel.fillOpacity ?? state.drawFillOpacity ?? 16);
+    const dfbDot = $("dfb-color-dot");
+    if (dfbDot) dfbDot.style.background = col;
+    const dfbInp = $("dfb-color-input");
+    if (dfbInp && /^#[0-9a-f]{6}$/i.test(col)) dfbInp.value = col.toLowerCase();
+    $("dfb-width-group")?.querySelectorAll("[data-dwidth]").forEach((b) => {
+      b.classList.toggle("active", Number(b.dataset.dwidth) === w);
+    });
+    $("dfb-lstyle-group")?.querySelectorAll("[data-dstyle]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.dstyle === st);
+    });
+    const opBtn = $("dfb-opacity-cycle");
+    if (opBtn) opBtn.textContent = `${op}%`;
+  }
+
+  function syncDrawStyleUi(widthVal, styleVal, opacityVal) {
+    const w = Math.max(1, Math.min(4, Number(widthVal || 2)));
+    const st = ["solid", "dashed", "dotted"].includes(styleVal) ? styleVal : "solid";
+    const op = Math.max(0, Math.min(50, Number(opacityVal ?? 16)));
+    const prevTxt = $("draw-style-preview-txt");
+    if (prevTxt) prevTxt.textContent = `${w}px`;
+    $("draw-width-group")?.querySelectorAll("[data-dwidth]").forEach((b) => {
+      b.classList.toggle("active", Number(b.dataset.dwidth) === w);
+    });
+    $("draw-lstyle-group")?.querySelectorAll("[data-dstyle]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.dstyle === st);
+    });
+    $("draw-opacity-group")?.querySelectorAll("[data-dopacity]").forEach((b) => {
+      b.classList.toggle("active", Number(b.dataset.dopacity) === op);
+    });
+    const mwBtn = $("mdb-width-cycle");
+    if (mwBtn) mwBtn.textContent = `${w}px`;
+    const msBtn = $("mdb-lstyle-cycle");
+    if (msBtn) msBtn.textContent = DRAW_STYLE_SYM[st] || "───";
   }
 
   function syncDrawColorUi(colorHex) {
@@ -3017,19 +3119,76 @@
       const sel = state.drawings.find((d) => d.id === state.selectedDrawId);
       if (sel) {
         sel.color = colorHex;
+        sel.customColor = true;
         saveDrawings();
+        syncFloatingDrawBar(sel);
         scheduleOverlayDraw();
       }
     }
   }
 
-  // Restore last chosen drawing color
+  function applyDrawWidth(wVal) {
+    const w = Math.max(1, Math.min(4, Number(wVal || 2)));
+    state.drawWidth = w;
+    saveDrawStylePrefs();
+    syncDrawStyleUi(w, state.drawLineStyle, state.drawFillOpacity);
+    if (state.selectedDrawId) {
+      const sel = state.drawings.find((d) => d.id === state.selectedDrawId);
+      if (sel) {
+        sel.lineWidth = w;
+        saveDrawings();
+        syncFloatingDrawBar(sel);
+        scheduleOverlayDraw();
+      }
+    }
+  }
+
+  function applyDrawLineStyle(styleVal) {
+    const st = ["solid", "dashed", "dotted"].includes(styleVal) ? styleVal : "solid";
+    state.drawLineStyle = st;
+    saveDrawStylePrefs();
+    syncDrawStyleUi(state.drawWidth, st, state.drawFillOpacity);
+    if (state.selectedDrawId) {
+      const sel = state.drawings.find((d) => d.id === state.selectedDrawId);
+      if (sel) {
+        sel.lineStyle = st;
+        saveDrawings();
+        syncFloatingDrawBar(sel);
+        scheduleOverlayDraw();
+      }
+    }
+  }
+
+  function applyDrawFillOpacity(opVal) {
+    const op = Math.max(0, Math.min(50, Number(opVal ?? 16)));
+    state.drawFillOpacity = op;
+    saveDrawStylePrefs();
+    syncDrawStyleUi(state.drawWidth, state.drawLineStyle, op);
+    if (state.selectedDrawId) {
+      const sel = state.drawings.find((d) => d.id === state.selectedDrawId);
+      if (sel) {
+        sel.fillOpacity = op;
+        saveDrawings();
+        syncFloatingDrawBar(sel);
+        scheduleOverlayDraw();
+      }
+    }
+  }
+
+  // Restore last chosen drawing color & style
   try {
     const savedDrawCol = localStorage.getItem("mexc_radar_draw_color_v1");
     if (savedDrawCol && /^#[0-9a-f]{6}$/i.test(savedDrawCol)) {
       state.drawColor = savedDrawCol;
       syncDrawColorUi(savedDrawCol);
     }
+    const savedStyle = JSON.parse(localStorage.getItem(DRAW_STYLE_KEY) || "null");
+    if (savedStyle && typeof savedStyle === "object") {
+      if (savedStyle.width) state.drawWidth = Math.max(1, Math.min(4, Number(savedStyle.width)));
+      if (["solid", "dashed", "dotted"].includes(savedStyle.style)) state.drawLineStyle = savedStyle.style;
+      if (savedStyle.opacity !== undefined) state.drawFillOpacity = Math.max(0, Math.min(50, Number(savedStyle.opacity)));
+    }
+    syncDrawStyleUi(state.drawWidth, state.drawLineStyle, state.drawFillOpacity);
   } catch (_) {}
 
   function attachDrawingHandlers(chartKey) {
@@ -3063,6 +3222,8 @@
           chart: chartKey,
           type: "hline",
           color: state.drawColor,
+          lineWidth: state.drawWidth,
+          lineStyle: state.drawLineStyle,
           value: roundDrawVal(chartKey, val),
           oscScale,
         };
@@ -3089,6 +3250,9 @@
           chart: chartKey,
           type: state.drawTool,
           color: isLong ? "#10b981" : "#ef4444",
+          lineWidth: state.drawWidth,
+          lineStyle: state.drawLineStyle,
+          fillOpacity: state.drawFillOpacity,
           oscScale,
           t1: tSec,
           t2: tSec + stepSec * 16,
@@ -3111,6 +3275,8 @@
           chart: chartKey,
           type: "brush",
           color: state.drawColor,
+          lineWidth: state.drawWidth,
+          lineStyle: state.drawLineStyle,
           oscScale,
           pts: [{ time: tSec, value: roundDrawVal(chartKey, val) }],
         };
@@ -3125,6 +3291,9 @@
           chart: chartKey,
           type: state.drawTool, // trend | ray | rect | prange | trange
           color: state.drawColor,
+          lineWidth: state.drawWidth,
+          lineStyle: state.drawLineStyle,
+          fillOpacity: state.drawFillOpacity,
           oscScale,
           p1: { time: tSec, value: roundDrawVal(chartKey, val) },
           p2: { time: tSec, value: roundDrawVal(chartKey, val) },
@@ -5344,14 +5513,66 @@
 
   $("draw-color-group").addEventListener("click", (e) => {
     const dot = e.target.closest("button[data-color]");
-    if (!dot) return;
-    applyDrawColor(dot.dataset.color);
-    closeAllDropdowns();
+    if (dot) {
+      applyDrawColor(dot.dataset.color);
+      return;
+    }
+    const wBtn = e.target.closest("button[data-dwidth]");
+    if (wBtn) {
+      applyDrawWidth(Number(wBtn.dataset.dwidth));
+      return;
+    }
+    const sBtn = e.target.closest("button[data-dstyle]");
+    if (sBtn) {
+      applyDrawLineStyle(sBtn.dataset.dstyle);
+      return;
+    }
+    const oBtn = e.target.closest("button[data-dopacity]");
+    if (oBtn) {
+      applyDrawFillOpacity(Number(oBtn.dataset.dopacity));
+    }
   });
 
   $("draw-custom-color").addEventListener("input", (e) => {
     applyDrawColor(e.target.value);
   });
+
+  // Floating TradingView-style Selection Toolbar (edit selected drawing live!)
+  const floatingDrawBar = $("draw-floating-bar");
+  if (floatingDrawBar) {
+    floatingDrawBar.addEventListener("pointerdown", (e) => e.stopPropagation());
+    floatingDrawBar.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const wBtn = e.target.closest("button[data-dwidth]");
+      if (wBtn) {
+        applyDrawWidth(Number(wBtn.dataset.dwidth));
+        return;
+      }
+      const sBtn = e.target.closest("button[data-dstyle]");
+      if (sBtn) {
+        applyDrawLineStyle(sBtn.dataset.dstyle);
+        return;
+      }
+      if (e.target.closest("#dfb-opacity-cycle")) {
+        const steps = [0, 16, 30, 50];
+        const sel = state.drawings.find((d) => d.id === state.selectedDrawId);
+        const cur = Number(sel?.fillOpacity ?? state.drawFillOpacity ?? 16);
+        const idx = steps.indexOf(cur);
+        applyDrawFillOpacity(steps[(idx + 1) % steps.length]);
+        return;
+      }
+      if (e.target.closest("#dfb-clone")) {
+        $("btn-draw-clone")?.click();
+        return;
+      }
+      if (e.target.closest("#dfb-del")) {
+        $("btn-draw-del")?.click();
+      }
+    });
+    $("dfb-color-input")?.addEventListener("input", (e) => {
+      applyDrawColor(e.target.value);
+    });
+  }
 
   const unlockBtn = $("btn-draw-unlock");
   if (unlockBtn) {
@@ -8352,6 +8573,7 @@
       if (typeof openNewsDrawer === "function") openNewsDrawer(false);
       const s = $("ind-search");
       if (s) s.value = "";
+      $("btn-ind-search-clear")?.classList.add("hidden");
       document.querySelectorAll(".ind-row, .ind-item-wrap").forEach((r) => r.classList.remove("search-hidden"));
       syncIndCfgInputs();
       if (focusCfgId) {
@@ -8375,6 +8597,7 @@
 
   $("ind-search")?.addEventListener("input", (e) => {
     const q = e.target.value.trim().toLowerCase();
+    $("btn-ind-search-clear")?.classList.toggle("hidden", !e.target.value);
     document.querySelectorAll("#indicators-drawer .ind-item-wrap").forEach((wrap) => {
       const txt = (wrap.dataset.indName || "") + " " + (wrap.querySelector(".ind-row")?.textContent.toLowerCase() || "");
       wrap.classList.toggle("search-hidden", Boolean(q) && !txt.includes(q));
@@ -8383,6 +8606,14 @@
       const txt = (row.dataset.indName || "") + " " + row.textContent.toLowerCase();
       row.classList.toggle("search-hidden", Boolean(q) && !txt.includes(q));
     });
+  });
+
+  $("btn-ind-search-clear")?.addEventListener("click", () => {
+    const s = $("ind-search");
+    if (!s) return;
+    s.value = "";
+    s.dispatchEvent(new Event("input"));
+    s.focus();
   });
 
   initIndicatorConfigPanels();
@@ -8588,7 +8819,20 @@
       syncTvMobileBar();
       return;
     }
-    if (e.target.closest("#mdb-clone")) {
+    if (e.target.closest("#mdb-width-cycle")) {
+      const sel = state.selectedDrawId ? state.drawings.find((d) => d.id === state.selectedDrawId) : null;
+      const curW = Number(sel?.lineWidth ?? state.drawWidth ?? 2);
+      const nextW = (curW % 4) + 1;
+      applyDrawWidth(nextW);
+      syncTvMobileBar();
+    } else if (e.target.closest("#mdb-lstyle-cycle")) {
+      const sel = state.selectedDrawId ? state.drawings.find((d) => d.id === state.selectedDrawId) : null;
+      const styles = ["solid", "dashed", "dotted"];
+      const curS = sel?.lineStyle || state.drawLineStyle || "solid";
+      const nextS = styles[(styles.indexOf(curS) + 1) % styles.length];
+      applyDrawLineStyle(nextS);
+      syncTvMobileBar();
+    } else if (e.target.closest("#mdb-clone")) {
       $("btn-draw-clone")?.click();
       syncTvMobileBar();
     } else if (e.target.closest("#mdb-undo")) {
@@ -8810,8 +9054,11 @@
         renderCoinList();
       }
       const s = $("coin-search");
-      if (s && window.innerWidth > 768) {
-        setTimeout(() => s.focus(), 120);
+      if (s) {
+        $("btn-coin-search-clear")?.classList.toggle("hidden", !s.value);
+        if (window.innerWidth > 768) {
+          setTimeout(() => s.focus(), 120);
+        }
       }
     }
   }
@@ -8897,7 +9144,19 @@
   $("btn-coin-open")?.addEventListener("click", () => openCoinDrawer(true));
   $("btn-coin-close")?.addEventListener("click", () => openCoinDrawer(false));
   $("coin-backdrop")?.addEventListener("click", () => openCoinDrawer(false));
-  $("coin-search")?.addEventListener("input", () => renderCoinList());
+  $("coin-search")?.addEventListener("input", (e) => {
+    $("btn-coin-search-clear")?.classList.toggle("hidden", !e.target.value);
+    renderCoinList();
+  });
+
+  $("btn-coin-search-clear")?.addEventListener("click", () => {
+    const s = $("coin-search");
+    if (!s) return;
+    s.value = "";
+    $("btn-coin-search-clear")?.classList.add("hidden");
+    renderCoinList();
+    s.focus();
+  });
 
   $("coin-tab-group")?.addEventListener("click", (e) => {
     const btn = e.target.closest("button[data-ctab]");
