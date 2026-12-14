@@ -55,6 +55,7 @@
     ribbonData: null,
     fvgData: { gaps: [], sweeps: [] },
     keyLevelsData: null,
+    smartSlData: null,
     rinSigShowBtcArrows: true,
     loadedTf: "1h",
     events: [],
@@ -420,6 +421,13 @@
     deltaUpColor: "#10b981",
     deltaDownColor: "#ef4444",
     deltaLineColor: "#38bdf8",
+    // v50: Smart Stop-Loss & Take-Profit Helper
+    smartSlMode: 0,
+    smartSlBuf: 40,
+    smartSlRr: 20,
+    smartSlColor: "#ef4444",
+    smartTpColor: "#10b981",
+    smartSlAlpha: 14,
   };
 
   function canvasDash(styleVal) {
@@ -443,6 +451,7 @@
     "ribbonBull", "ribbonBear", "stUpColor", "stDownColor",
     "macdHistUp", "macdHistDown", "sqzUpColor", "sqzDownColor", "sqzOnColor", "sqzOffColor",
     "atrStopUpColor", "atrStopDownColor", "deltaUpColor", "deltaDownColor",
+    "smartSlMode", "smartSlBuf", "smartSlRr",
   ]);
 
   function loadTheme() {
@@ -1634,6 +1643,9 @@
     }
     if (activeInds.levels && typeof drawKeyLevelsOverlay === "function") {
       drawKeyLevelsOverlay(overlayCtx, plotW, plotH);
+    }
+    if (activeInds.smartsl && typeof drawSmartSlTpOverlay === "function") {
+      drawSmartSlTpOverlay(overlayCtx, plotW, plotH);
     }
 
     // 1. Order Book Liquidity Heatmap Bars (sleek narrow ribbon hugging the far-right edge!)
@@ -6719,6 +6731,7 @@
     vpvr: false,
     levels: false,
     atrstop: false,
+    smartsl: false,
     rinsignal: false,
     rsi: true,
     cci: true,
@@ -7498,6 +7511,7 @@
       if (activeInds.atrstop) atrStopSeries.setData(calcAtrTrailingStop(candles, 22, 3.0));
       state.fvgData = activeInds.fvg ? calcFvgAndSweeps(candles) : { gaps: [], sweeps: [] };
       state.keyLevelsData = activeInds.levels ? calcKeyLevels(candles) : null;
+      state.smartSlData = activeInds.smartsl ? calcSmartSlTp(candles, state.snapshot?.structure?.zones || []) : null;
       if (activeInds.ribbon) {
         const rb = calcTrendRibbon(candles);
         state.ribbonData = rb.cloud;
@@ -7961,6 +7975,17 @@
         { type: "color", key: "deltaLineColor", label: "Тренд дельты (EMA)" },
       ],
     },
+    smartsl: {
+      dotKey: "smartSlColor",
+      fields: [
+        { type: "choice", key: "smartSlMode", label: "Направление", opts: [{ v: 0, txt: "Авто" }, { v: 1, txt: "Лонг" }, { v: 2, txt: "Шорт" }, { v: 3, txt: "Оба" }] },
+        { type: "choice", key: "smartSlBuf", label: "Запас (буфер ATR)", opts: [{ v: 20, txt: "Узкий" }, { v: 40, txt: "Норма" }, { v: 80, txt: "Широкий" }] },
+        { type: "choice", key: "smartSlRr", label: "Цель TP1 (R:R)", opts: [{ v: 15, txt: "1:1.5" }, { v: 20, txt: "1:2" }, { v: 30, txt: "1:3" }] },
+        { type: "color", key: "smartSlColor", label: "Линия Стоп-Лосс (SL)" },
+        { type: "color", key: "smartTpColor", label: "Линия Тейк-Профит (TP)" },
+        { type: "alpha", key: "smartSlAlpha", label: "Прозрачность зон", min: 0, max: 40 },
+      ],
+    },
   };
 
   function syncIndCfgInputs() {
@@ -8072,6 +8097,19 @@
             b.dataset.cfgVal = String(st.v);
             b.title = st.title;
             b.textContent = st.txt;
+            pills.appendChild(b);
+          }
+          r.appendChild(pills);
+        } else if (f.type === "choice") {
+          const pills = document.createElement("div");
+          pills.className = "ind-cfg-pills";
+          for (const opt of f.opts) {
+            const b = document.createElement("button");
+            b.type = "button";
+            b.className = "ind-cfg-pill";
+            b.dataset.cfgKey = f.key;
+            b.dataset.cfgVal = String(opt.v);
+            b.textContent = opt.txt;
             pills.appendChild(b);
           }
           r.appendChild(pills);
@@ -8291,10 +8329,11 @@
       activeInds.ribbon = true;
       activeInds.rinsignal = true;
     } else if (setName === "smc") {
-      // Smart Money Confluence Setup: FVG + Sweeps + VPVR + PDH/PDL + ADX + RinSignal Pro
+      // Smart Money Confluence Setup: FVG + Sweeps + VPVR + PDH/PDL + Smart SL + ADX + RinSignal Pro
       activeInds.fvg = true;
       activeInds.vpvr = true;
       activeInds.levels = true;
+      activeInds.smartsl = true;
       activeInds.adx = true;
       activeInds.rinsignal = true;
     } else if (setName === "tv") {
@@ -9314,6 +9353,256 @@
       ctx.textAlign = "left";
       ctx.textBaseline = "middle";
       ctx.fillText(lbl, 10, y);
+    }
+    ctx.restore();
+  }
+
+  // ------------------------------------------------------------------
+  // v50: Smart Stop-Loss & Take-Profit Helper (Structural Swing / S&R Zone + ATR Buffer)
+  // ------------------------------------------------------------------
+  function calcSmartSlTp(candles, zones = []) {
+    const n = candles.length;
+    if (n < 25) return null;
+    const cur = candles[n - 1].close;
+    if (!cur || !Number.isFinite(cur)) return null;
+
+    // ATR(14) Wilder smoothing
+    let atr = 0;
+    for (let i = 1; i <= 14; i++) {
+      const c = candles[i], pc = candles[i - 1].close;
+      atr += Math.max(c.high - c.low, Math.abs(c.high - pc), Math.abs(c.low - pc));
+    }
+    atr /= 14;
+    for (let i = 15; i < n; i++) {
+      const c = candles[i], pc = candles[i - 1].close;
+      const tr = Math.max(c.high - c.low, Math.abs(c.high - pc), Math.abs(c.low - pc));
+      atr = (atr * 13 + tr) / 14;
+    }
+    if (atr <= 0) atr = cur * 0.005;
+
+    const bufMult = Math.max(0.15, Number(theme.smartSlBuf ?? 40) / 100);
+    const rr1 = Math.max(1.2, Number(theme.smartSlRr ?? 20) / 10);
+    const rr2 = Number((rr1 + 1.0).toFixed(1));
+    const minDist = atr * (0.55 + bufMult * 0.4);
+    const maxDist = atr * (2.6 + bufMult * 1.1);
+
+    // Find recent structural swing lows (for Long SL) & swing highs (for Short SL)
+    const lookbackStart = Math.max(2, n - 50);
+    const swingLows = [];
+    const swingHighs = [];
+    for (let i = lookbackStart; i < n - 2; i++) {
+      let isL = true, isH = true;
+      for (let j = Math.max(0, i - 3); j <= Math.min(n - 1, i + 2); j++) {
+        if (j === i) continue;
+        if (candles[j].low <= candles[i].low) isL = false;
+        if (candles[j].high >= candles[i].high) isH = false;
+      }
+      if (isL && candles[i].low < cur) swingLows.push(candles[i].low);
+      if (isH && candles[i].high > cur) swingHighs.push(candles[i].high);
+    }
+
+    // Recent 12-bar floor/ceiling fallback if no clean pivot
+    let recLow = Infinity, recHigh = -Infinity;
+    for (let i = Math.max(0, n - 14); i < n; i++) {
+      if (candles[i].low < recLow) recLow = candles[i].low;
+      if (candles[i].high > recHigh) recHigh = candles[i].high;
+    }
+
+    // Check nearby S/R zones (support below price -> Long SL just below zone.low; resistance above -> Short SL just above zone.high)
+    let nearSupLow = null;
+    let nearResHigh = null;
+    for (const z of zones || []) {
+      if (z.type === "support" && z.low < cur && (cur - z.low) <= maxDist * 1.15) {
+        if (nearSupLow === null || z.low > nearSupLow) nearSupLow = z.low;
+      }
+      if (z.type === "resistance" && z.high > cur && (z.high - cur) <= maxDist * 1.15) {
+        if (nearResHigh === null || z.high < nearResHigh) nearResHigh = z.high;
+      }
+    }
+
+    // Pick best Long SL candidate
+    let longAnchor = recLow;
+    let longReason = "за минимумом + ATR";
+    const validSwingLow = swingLows.filter((p) => (cur - p) >= minDist * 0.45 && (cur - p) <= maxDist).pop();
+    if (nearSupLow !== null && (cur - nearSupLow) >= minDist * 0.45) {
+      longAnchor = nearSupLow;
+      longReason = "за зоной S/R + ATR";
+    } else if (validSwingLow !== undefined) {
+      longAnchor = validSwingLow;
+      longReason = "за свингом + ATR";
+    }
+    let longSl = longAnchor - atr * bufMult;
+    const longDist = Math.max(minDist, Math.min(maxDist, cur - longSl));
+    longSl = roundIndVal(Math.max(cur * 0.05, cur - longDist));
+    const longRiskPct = ((cur - longSl) / cur) * 100;
+    const longTp1 = roundIndVal(cur + longDist * rr1);
+    const longTp2 = roundIndVal(cur + longDist * rr2);
+
+    // Pick best Short SL candidate
+    let shortAnchor = recHigh;
+    let shortReason = "за максимумом + ATR";
+    const validSwingHigh = swingHighs.filter((p) => (p - cur) >= minDist * 0.45 && (p - cur) <= maxDist).pop();
+    if (nearResHigh !== null && (nearResHigh - cur) >= minDist * 0.45) {
+      shortAnchor = nearResHigh;
+      shortReason = "за зоной S/R + ATR";
+    } else if (validSwingHigh !== undefined) {
+      shortAnchor = validSwingHigh;
+      shortReason = "за свингом + ATR";
+    }
+    let shortSl = shortAnchor + atr * bufMult;
+    const shortDist = Math.max(minDist, Math.min(maxDist, shortSl - cur));
+    shortSl = roundIndVal(cur + shortDist);
+    const shortRiskPct = ((shortSl - cur) / cur) * 100;
+    const shortTp1 = roundIndVal(Math.max(cur * 0.05, cur - shortDist * rr1));
+    const shortTp2 = roundIndVal(Math.max(cur * 0.05, cur - shortDist * rr2));
+
+    // Auto bias: prefer recent RinSignal Pro signal (<= 18 bars), otherwise EMA20 vs EMA50
+    let autoSide = "long";
+    const rsSigs = state.rinSigData?.signals || [];
+    const lastSig = rsSigs.length ? rsSigs[rsSigs.length - 1] : null;
+    if (lastSig && (n - 1 - lastSig.barIdx) <= 18) {
+      autoSide = lastSig.side === "short" ? "short" : "long";
+    } else {
+      const e20 = calcEma(candles, 20);
+      const e50 = calcEma(candles, 50);
+      if (e20.length && e50.length) {
+        autoSide = e20[e20.length - 1].value >= e50[e50.length - 1].value ? "long" : "short";
+      }
+    }
+
+    return {
+      entry: cur,
+      rr1,
+      rr2,
+      autoSide,
+      long: { sl: longSl, riskPct: longRiskPct, tp1: longTp1, tp2: longTp2, reason: longReason },
+      short: { sl: shortSl, riskPct: shortRiskPct, tp1: shortTp1, tp2: shortTp2, reason: shortReason },
+    };
+  }
+
+  function drawSmartSlTpOverlay(ctx, plotW, plotH) {
+    const data = state.smartSlData;
+    const candles = state.candles;
+    if (!data || !candles.length) return;
+
+    const mode = Number(theme.smartSlMode ?? 0); // 0=Auto, 1=Long, 2=Short, 3=Both SL
+    const slCol = theme.smartSlColor || "#ef4444";
+    const tpCol = theme.smartTpColor || "#10b981";
+    const zAlpha = Math.max(0, Math.min(0.45, Number(theme.smartSlAlpha ?? 14) / 100));
+    const isCompact = plotW < 520;
+
+    // Anchor zone start ~20 bars left of current candle so left side of chart stays completely clean
+    const meta = getTargetMeta("btc");
+    const anchorIdx = Math.max(0, candles.length - (isCompact ? 14 : 22));
+    const rawX0 = dataTimeToX(meta, candles[anchorIdx].time);
+    const x0 = rawX0 !== null && Number.isFinite(rawX0) ? Math.max(8, Math.min(plotW - 90, rawX0)) : Math.max(8, plotW * 0.62);
+    const x1 = plotW;
+    const yEntry = candleSeries.priceToCoordinate(data.entry);
+
+    const drawLevelLine = (price, color, label, subNote = "", dashed = false) => {
+      const y = candleSeries.priceToCoordinate(price);
+      if (y === null || y < 8 || y > plotH - 18) return null;
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = dashed ? 1.3 : 2;
+      if (dashed) ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      ctx.moveTo(x0, Math.round(y) + 0.5);
+      ctx.lineTo(x1, Math.round(y) + 0.5);
+      ctx.stroke();
+      ctx.restore();
+
+      const fullTxt = !isCompact && subNote ? `${label} · ${subNote}` : label;
+      ctx.font = isCompact ? "800 9px ui-monospace, Consolas, monospace" : "800 10px ui-monospace, Consolas, monospace";
+      const tw = ctx.measureText(fullTxt).width;
+      const bw = tw + 12;
+      const bh = isCompact ? 15 : 17;
+      const bx = Math.max(6, x1 - bw - 6);
+      const by = Math.max(4, Math.min(plotH - bh - 18, y - bh / 2));
+
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.roundRect(bx, by, bw, bh, 5);
+      ctx.fill();
+      ctx.fillStyle = "#ffffff";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(fullTxt, bx + bw / 2, by + bh / 2 + 0.5);
+      return y;
+    };
+
+    ctx.save();
+    if (mode === 3) {
+      // Both SL mode: show BOTH Long SL below price & Short SL above price
+      const yL = candleSeries.priceToCoordinate(data.long.sl);
+      const yS = candleSeries.priceToCoordinate(data.short.sl);
+      if (zAlpha > 0 && yEntry !== null) {
+        ctx.fillStyle = hexToRgba(slCol, zAlpha * 0.75);
+        if (yL !== null) ctx.fillRect(x0, Math.min(yEntry, yL), x1 - x0, Math.abs(yL - yEntry));
+        if (yS !== null) ctx.fillRect(x0, Math.min(yEntry, yS), x1 - x0, Math.abs(yS - yEntry));
+      }
+      drawLevelLine(
+        data.long.sl,
+        slCol,
+        `SL ЛОНГ ${fmtPrice(data.long.sl)} (-${data.long.riskPct.toFixed(2)}%)`,
+        data.long.reason,
+        false
+      );
+      drawLevelLine(
+        data.short.sl,
+        slCol,
+        `SL ШОРТ ${fmtPrice(data.short.sl)} (+${data.short.riskPct.toFixed(2)}%)`,
+        data.short.reason,
+        false
+      );
+      ctx.restore();
+      return;
+    }
+
+    const side = mode === 1 ? "long" : mode === 2 ? "short" : data.autoSide;
+    const plan = side === "long" ? data.long : data.short;
+    const sideRu = side === "long" ? "ЛОНГ" : "ШОРТ";
+    const signRisk = side === "long" ? "-" : "+";
+    const signTp = side === "long" ? "+" : "-";
+    const tp1Pct = plan.riskPct * data.rr1;
+    const tp2Pct = plan.riskPct * data.rr2;
+
+    // Shaded Risk & Reward boxes from Entry
+    const ySl = candleSeries.priceToCoordinate(plan.sl);
+    const yTp1 = candleSeries.priceToCoordinate(plan.tp1);
+    if (zAlpha > 0 && yEntry !== null) {
+      if (ySl !== null) {
+        ctx.fillStyle = hexToRgba(slCol, zAlpha);
+        ctx.fillRect(x0, Math.min(yEntry, ySl), x1 - x0, Math.abs(ySl - yEntry));
+      }
+      if (yTp1 !== null) {
+        ctx.fillStyle = hexToRgba(tpCol, zAlpha * 0.85);
+        ctx.fillRect(x0, Math.min(yEntry, yTp1), x1 - x0, Math.abs(yTp1 - yEntry));
+      }
+    }
+
+    drawLevelLine(
+      plan.sl,
+      slCol,
+      `SL ${sideRu} ${fmtPrice(plan.sl)} (${signRisk}${plan.riskPct.toFixed(2)}%)`,
+      plan.reason,
+      false
+    );
+    drawLevelLine(
+      plan.tp1,
+      tpCol,
+      `TP1 (1:${data.rr1}) ${fmtPrice(plan.tp1)} (${signTp}${tp1Pct.toFixed(2)}%)`,
+      "",
+      true
+    );
+    if (!isCompact) {
+      drawLevelLine(
+        plan.tp2,
+        hexToRgba(tpCol, 0.82),
+        `TP2 (1:${data.rr2}) ${fmtPrice(plan.tp2)} (${signTp}${tp2Pct.toFixed(2)}%)`,
+        "",
+        true
+      );
     }
     ctx.restore();
   }
