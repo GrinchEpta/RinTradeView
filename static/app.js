@@ -6762,8 +6762,16 @@
     playAlertChime();
     showAlertToast(ev.title || "🔔 Уведомление RinTradeView", ev.body || "");
 
-    // Local notification fallback if push subscription isn't registered yet but Notification permission is granted
-    if (!currentPushSub && "Notification" in window && Notification.permission === "granted") {
+    // Native Android app notification bridge (real OS heads-up notification!)
+    if (hasAndroidNativePush()) {
+      try {
+        window.RinAndroid.showNotification(
+          ev.title || "🔔 RinTradeView",
+          ev.body || "",
+          `rtv-${ev.alert_id || "al"}-${ev.seq || Date.now()}`
+        );
+      } catch (_) {}
+    } else if (!currentPushSub && "Notification" in window && Notification.permission === "granted") {
       try {
         new Notification(ev.title || "🔔 RinTradeView", {
           body: ev.body || "",
@@ -6774,10 +6782,21 @@
     }
   }
 
+  function hasAndroidNativePush() {
+    return Boolean(window.RinAndroid && typeof window.RinAndroid.getNotificationPermission === "function");
+  }
+
   async function syncAlertsToServer() {
+    const cid = getAlertClientId();
+    const activeCount = userAlerts.filter((a) => a.active).length;
+    if (hasAndroidNativePush()) {
+      try {
+        window.RinAndroid.syncAlertsBridge(cid, activeCount);
+      } catch (_) {}
+    }
     try {
       const body = {
-        client_id: getAlertClientId(),
+        client_id: cid,
         alerts: userAlerts.slice(0, MAX_ALERTS),
       };
       if (currentPushSub) {
@@ -6798,6 +6817,34 @@
     const btnTest = $("btn-push-test");
     const iosHint = $("push-ios-hint");
     if (!card || !txt || !btnEn) return;
+
+    if (hasAndroidNativePush()) {
+      if (iosHint) iosHint.classList.add("hidden");
+      let perm = "default";
+      try {
+        perm = String(window.RinAndroid.getNotificationPermission() || "default");
+      } catch (_) {}
+      if (perm === "granted") {
+        card.classList.add("enabled");
+        txt.textContent = "✅ Уведомления на телефон включены";
+        btnEn.textContent = "Настройки уведомлений";
+        btnEn.classList.remove("primary");
+        if (btnTest) btnTest.classList.remove("hidden");
+      } else if (perm === "denied") {
+        card.classList.remove("enabled");
+        txt.textContent = "⛔ Уведомления отключены в настройках Android";
+        btnEn.textContent = "Открыть настройки";
+        btnEn.classList.add("primary");
+        if (btnTest) btnTest.classList.add("hidden");
+      } else {
+        card.classList.remove("enabled");
+        txt.textContent = "🔕 Уведомления на телефон не включены";
+        btnEn.textContent = "Включить уведомления";
+        btnEn.classList.add("primary");
+        if (btnTest) btnTest.classList.add("hidden");
+      }
+      return;
+    }
 
     const isIosBrowser = /iphone|ipad|ipod/i.test(navigator.userAgent);
     const isStandaloneApp = window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true;
@@ -6869,6 +6916,17 @@
   }
 
   async function enablePhonePush() {
+    if (hasAndroidNativePush()) {
+      let perm = "default";
+      try { perm = String(window.RinAndroid.getNotificationPermission() || "default"); } catch (_) {}
+      if (perm === "granted") {
+        try { window.RinAndroid.openNotificationSettings(); } catch (_) {}
+      } else {
+        try { window.RinAndroid.requestNotificationPermission(); } catch (_) {}
+      }
+      setTimeout(() => updatePushStatusUi(), 400);
+      return;
+    }
     if (!("Notification" in window)) {
       showPwaToast("Уведомления не поддерживаются в этом браузере. Установите приложение через меню браузера.");
       return;
@@ -7225,10 +7283,30 @@
 
   $("btn-push-enable")?.addEventListener("click", () => enablePhonePush());
 
+  window.__onAndroidNotifPermission = (status) => {
+    updatePushStatusUi();
+    if (status === "granted") {
+      syncAlertsToServer();
+      showPwaToast("✅ Уведомления на телефон включены!");
+    } else if (status === "denied") {
+      showPwaToast("Разрешите уведомления в настройках приложения Android.");
+    }
+  };
+
   $("btn-push-test")?.addEventListener("click", async () => {
     const btn = $("btn-push-test");
     if (btn) btn.disabled = true;
     try {
+      if (hasAndroidNativePush()) {
+        window.RinAndroid.showNotification(
+          "🔔 RinTradeView • Тест",
+          "Уведомления на Android работают! Сигналы будут приходить даже в фоне.",
+          "rtv-test-" + Date.now()
+        );
+        playAlertChime();
+        showPwaToast("✅ Тестовое уведомление отправлено!");
+        return;
+      }
       const resp = await fetch("/api/push/test", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
