@@ -5129,6 +5129,7 @@
       try {
         const msg = JSON.parse(ev.data);
         if (msg.type === "snapshot") {
+          if (msg.app_version) handleServerAppVersion(msg.app_version);
           renderSnapshot(msg);
           refreshAlertsLiveUi();
         } else if (msg.type === "tick") {
@@ -5901,10 +5902,137 @@
     });
   }
 
-  // Register Service Worker for PWA installability & Web Push notifications
+  // Register Service Worker for PWA installability, Web Push & Automatic Self-Updates
   let swRegPromise = null;
   if ("serviceWorker" in navigator) {
-    swRegPromise = navigator.serviceWorker.register("/sw.js").catch(() => null);
+    swRegPromise = navigator.serviceWorker
+      .register("/sw.js", { updateViaCache: "none" })
+      .catch(() => null);
+  }
+
+  // ------------------------------------------------------------------
+  // v51: Automatic PWA Self-Update Engine (zero reinstalls on phone & PC)
+  // ------------------------------------------------------------------
+  const CLIENT_APP_VERSION = (() => {
+    try {
+      const sc = document.querySelector('script[src*="app.js?v="]');
+      const src = sc ? sc.getAttribute("src") || "" : "";
+      const m = src.match(/[?&]v=([A-Za-z0-9_.-]+)/);
+      return m ? m[1] : "51";
+    } catch (_) {
+      return "51";
+    }
+  })();
+  const AUTO_UPD_GUARD_KEY = "rtv_auto_upd_guard";
+  const AUTO_UPD_DONE_KEY = "rtv_just_updated_to";
+  let autoUpdateInProgress = false;
+  let lastVersionCheckTs = 0;
+
+  async function handleServerAppVersion(serverVer) {
+    const nextVer = String(serverVer || "").trim();
+    if (!nextVer || nextVer === CLIENT_APP_VERSION || autoUpdateInProgress) return;
+    // Loop-protection guard: never reload twice for the same version within 60s
+    try {
+      const prev = sessionStorage.getItem(AUTO_UPD_GUARD_KEY) || "";
+      const [prevVer, prevTsStr] = prev.split(":");
+      const prevTs = Number(prevTsStr || 0);
+      if (prevVer === nextVer && Date.now() - prevTs < 60000) return;
+      sessionStorage.setItem(AUTO_UPD_GUARD_KEY, `${nextVer}:${Date.now()}`);
+      sessionStorage.setItem(AUTO_UPD_DONE_KEY, nextVer);
+    } catch (_) {}
+
+    autoUpdateInProgress = true;
+    try {
+      showPwaToast(`Обновление RinTradeView до v${nextVer}…`);
+    } catch (_) {}
+
+    const cleanup = (async () => {
+      try {
+        const reg = swRegPromise ? await swRegPromise : null;
+        if (reg) {
+          try {
+            reg.active?.postMessage({ type: "CLEAR_CACHES" });
+          } catch (_) {}
+          try {
+            reg.waiting?.postMessage({ type: "SKIP_WAITING" });
+          } catch (_) {}
+          await reg.update().catch(() => {});
+        }
+      } catch (_) {}
+      try {
+        if ("caches" in window) {
+          const keys = await caches.keys();
+          await Promise.all(keys.map((k) => caches.delete(k)));
+        }
+      } catch (_) {}
+      try {
+        await fetch(`/?__upd=${encodeURIComponent(nextVer)}`, { cache: "no-store" });
+      } catch (_) {}
+    })();
+
+    await Promise.race([cleanup, new Promise((r) => setTimeout(r, 1500))]);
+    setTimeout(() => {
+      try {
+        window.location.reload();
+      } catch (_) {
+        window.location.href = window.location.pathname;
+      }
+    }, 650);
+  }
+
+  async function checkAppUpdate(force = false) {
+    if (autoUpdateInProgress) return;
+    if (!force && document.visibilityState === "hidden") return;
+    const now = Date.now();
+    if (!force && now - lastVersionCheckTs < 15000) return;
+    lastVersionCheckTs = now;
+    try {
+      if (swRegPromise) {
+        swRegPromise.then((reg) => reg?.update?.().catch(() => {})).catch(() => {});
+      }
+      const res = await fetch(`/api/health?vc=1&_=${now}`, { cache: "no-store" });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data && data.app_version) {
+        await handleServerAppVersion(data.app_version);
+      }
+    } catch (_) {}
+  }
+
+  function initAutoUpdater() {
+    try {
+      const doneVer = sessionStorage.getItem(AUTO_UPD_DONE_KEY);
+      if (doneVer && doneVer === CLIENT_APP_VERSION) {
+        sessionStorage.removeItem(AUTO_UPD_DONE_KEY);
+        setTimeout(() => {
+          showPwaToast(`RinTradeView обновлён до v${CLIENT_APP_VERSION}`);
+        }, 700);
+      }
+    } catch (_) {}
+
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") checkAppUpdate(false);
+    });
+    window.addEventListener("focus", () => checkAppUpdate(false));
+    window.addEventListener("online", () => checkAppUpdate(true));
+    window.addEventListener("pageshow", (e) => {
+      if (e.persisted) checkAppUpdate(true);
+    });
+    setInterval(() => checkAppUpdate(false), 180000);
+
+    if ("serviceWorker" in navigator) {
+      const hadController = Boolean(navigator.serviceWorker.controller);
+      navigator.serviceWorker.addEventListener("controllerchange", () => {
+        if (hadController) checkAppUpdate(true);
+      });
+    }
+
+    // Expose read/check helper for diagnostics
+    window.__rtvVersion = {
+      client: CLIENT_APP_VERSION,
+      check: () => checkAppUpdate(true),
+      applyServerVersion: (v) => handleServerAppVersion(v),
+    };
   }
 
   // ------------------------------------------------------------------
@@ -10221,5 +10349,6 @@
   fetchNewsData(true);
   setInterval(() => fetchNewsData(false), 180000);
   setInterval(() => updateNextEventPill(), 60000);
+  initAutoUpdater();
   connectWs();
 })();

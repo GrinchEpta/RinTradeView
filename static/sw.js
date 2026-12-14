@@ -1,12 +1,30 @@
-/* RinTradeView Service Worker — PWA Shell + Background Web Push Notifications */
-const CACHE_NAME = "rintradeview-shell-v2";
+/* RinTradeView Service Worker — Auto-Updating PWA Shell + Background Web Push Notifications */
+const CACHE_NAME = "rintradeview-shell-v51";
 
 self.addEventListener("install", (event) => {
   self.skipWaiting();
 });
 
 self.addEventListener("activate", (event) => {
-  event.waitUntil(self.clients.claim());
+  event.waitUntil(
+    caches
+      .keys()
+      .then((keys) =>
+        Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
+      )
+      .then(() => self.clients.claim())
+  );
+});
+
+self.addEventListener("message", (event) => {
+  const data = event.data || {};
+  if (data.type === "SKIP_WAITING") {
+    self.skipWaiting();
+  } else if (data.type === "CLEAR_CACHES") {
+    event.waitUntil(
+      caches.keys().then((keys) => Promise.all(keys.map((k) => caches.delete(k))))
+    );
+  }
 });
 
 self.addEventListener("fetch", (event) => {
@@ -17,6 +35,15 @@ self.addEventListener("fetch", (event) => {
     url.pathname.startsWith("/api/") ||
     url.pathname.startsWith("/ws")
   ) {
+    return;
+  }
+  // Never serve stale cached HTML shell when online (critical for installed mobile/desktop PWAs)
+  if (event.request.mode === "navigate" || url.pathname === "/") {
+    event.respondWith(
+      fetch(event.request.url, { cache: "no-store", credentials: "same-origin" }).catch(() =>
+        caches.match(event.request)
+      )
+    );
     return;
   }
   event.respondWith(
