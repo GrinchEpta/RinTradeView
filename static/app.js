@@ -1938,40 +1938,50 @@
       }
     }
 
-    // 5. RinSignal Pro High-Probability LONG / SHORT Markers on BTC Chart
+    // 5. RinSignal Pro High-Probability LONG / SHORT Minimalist Dot Markers on Chart
     if (activeInds.rinsignal && state.rinSigShowBtcArrows && state.rinSigData?.signals?.length) {
       const btcMetaS = getTargetMeta("btc");
       const compactSig = plotW < 520;
       overlayCtx.save();
-      overlayCtx.font = compactSig
-        ? "800 8.5px -apple-system, Segoe UI, sans-serif"
-        : "800 9.5px -apple-system, Segoe UI, sans-serif";
       for (const sig of state.rinSigData.signals) {
         const sx = dataTimeToX(btcMetaS, sig.time);
-        if (sx === null || sx < -20 || sx > plotW + 20) continue;
+        if (sx === null || sx < -14 || sx > plotW + 14) continue;
         const isLong = sig.side === "long";
         const sy = candleSeries.priceToCoordinate(isLong ? sig.low : sig.high);
-        if (sy === null || sy < -20 || sy > plotH + 20) continue;
+        if (sy === null || sy < -14 || sy > plotH + 14) continue;
 
         const col = isLong ? (theme.rinsigLong || "#22c55e") : (theme.rinsigShort || "#ef4444");
-        const lbl = isLong
-          ? (sig.isDiv ? "▲ LONG★" : "▲ LONG")
-          : (sig.isDiv ? "▼ SHORT★" : "▼ SHORT");
-        const tw = overlayCtx.measureText(lbl).width;
-        const bw = tw + 8;
-        const bh = compactSig ? 14 : 16;
-        const by = isLong ? Math.min(plotH - bh - 2, sy + 6) : Math.max(2, sy - bh - 6);
-        const bx = Math.max(2, Math.min(plotW - bw - 2, sx - bw / 2));
+        const isStrongDiv = Boolean(sig.isDiv);
+        const coreR = isStrongDiv ? (compactSig ? 3.4 : 4.0) : (compactSig ? 2.8 : 3.3);
+        const ringR = isStrongDiv ? (compactSig ? 6.0 : 7.0) : (compactSig ? 5.2 : 6.0);
+        const offset = isStrongDiv ? (compactSig ? 9 : 11) : (compactSig ? 8 : 9);
+        const cy = isLong
+          ? Math.min(plotH - ringR - 3, sy + offset)
+          : Math.max(ringR + 3, sy - offset);
 
-        overlayCtx.fillStyle = hexToRgba(shiftHex(col, -75), 0.92);
-        overlayCtx.fillRect(bx, by, bw, bh);
-        overlayCtx.strokeStyle = col;
-        overlayCtx.lineWidth = 1;
-        overlayCtx.strokeRect(bx + 0.5, by + 0.5, bw - 1, bh - 1);
-        overlayCtx.fillStyle = "#ffffff";
-        overlayCtx.textAlign = "center";
-        overlayCtx.textBaseline = "middle";
-        overlayCtx.fillText(lbl, bx + bw / 2, by + bh / 2);
+        // Soft ambient glow
+        overlayCtx.beginPath();
+        overlayCtx.arc(sx, cy, isStrongDiv ? ringR + 2.2 : ringR, 0, Math.PI * 2);
+        overlayCtx.fillStyle = hexToRgba(col, isStrongDiv ? 0.18 : 0.22);
+        overlayCtx.fill();
+
+        // Subtle outer target ring for confirmed divergence signals (replaces ★)
+        if (isStrongDiv) {
+          overlayCtx.beginPath();
+          overlayCtx.arc(sx, cy, ringR, 0, Math.PI * 2);
+          overlayCtx.strokeStyle = hexToRgba(col, 0.88);
+          overlayCtx.lineWidth = 1.25;
+          overlayCtx.stroke();
+        }
+
+        // Crisp minimalist core dot
+        overlayCtx.beginPath();
+        overlayCtx.arc(sx, cy, coreR, 0, Math.PI * 2);
+        overlayCtx.fillStyle = col;
+        overlayCtx.fill();
+        overlayCtx.lineWidth = 1.2;
+        overlayCtx.strokeStyle = "rgba(255, 255, 255, 0.9)";
+        overlayCtx.stroke();
       }
       overlayCtx.restore();
     }
