@@ -3501,6 +3501,7 @@
     wrap.addEventListener(
       "pointerdown",
       (e) => {
+        if (e.target && e.target.closest("#draw-floating-bar, #draw-lock-badge, #chart-next-event-pill, #chart-news-tooltip")) return;
         if (state.drawTool !== "cursor") return;
         if (e.pointerType === "mouse" && e.button !== 0) return;
         if (touchHoldTimer) {
