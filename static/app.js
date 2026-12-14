@@ -1662,6 +1662,10 @@
       });
     }
 
+    if (typeof resizeSecondaryPanes === "function") {
+      resizeSecondaryPanes();
+    }
+
     scheduleOverlayDraw();
   }
 
@@ -3935,6 +3939,9 @@
     const chg = Number(fut.change_24h_pct || 0);
     chgEl.textContent = `${chg >= 0 ? "+" : ""}${chg.toFixed(2)}%`;
     chgEl.className = `change-pill ${chg >= 0 ? "up" : "down"}`;
+    if (typeof syncPrimaryPaneLiveHeader === "function") {
+      syncPrimaryPaneLiveHeader(fut.price, chg);
+    }
 
     const spotEl = $("spot-price");
     if (state.hasSpot && spot.price > 0) {
@@ -5592,6 +5599,7 @@
     $("tf-current-label").textContent = state.tf;
     $("tf-group").querySelectorAll("button").forEach((b) => b.classList.toggle("active", b === btn));
     closeAllDropdowns();
+    if (typeof syncActiveTabMeta === "function") syncActiveTabMeta();
     sendConfig();
   });
 
@@ -9270,6 +9278,12 @@
     const nextEx = targetEx === "okx" || targetEx === "mexc" ? targetEx : state.exchange;
     if (!clean) return;
     openCoinDrawer(false);
+
+    // Route selection to New Tab or Secondary Multi-Chart Pane when requested
+    if (typeof handleCoinDrawerSelectionRoute === "function" && handleCoinDrawerSelectionRoute(clean, nextEx)) {
+      return;
+    }
+
     if (clean === state.symbol && nextEx === state.exchange && state.chartInitialized) return;
 
     const cat = coinCatalogs[nextEx] || [];
@@ -9313,6 +9327,7 @@
     sendConfig();
     fetchFundingHistory(state.frTf);
     if (typeof fetchNewsData === "function") fetchNewsData(true);
+    if (typeof onMainSymbolChangedMulti === "function") onMainSymbolChangedMulti();
     renderCoinList();
   }
 
@@ -10805,8 +10820,711 @@
     }
   });
 
+  // ------------------------------------------------------------------
+  // v57: TradingView Desktop Multi-Tab Bar & 1/2/4 Multi-Chart Workspace
+  // ------------------------------------------------------------------
+  const CHART_TABS_KEY = "rtv_chart_tabs_v1";
+  const MC_STATE_KEY = "rtv_multi_layout_v1";
+  const MAX_CHART_TABS = 8;
+  const LAYOUT_ICONS = {
+    "1": '<rect x="2" y="2" width="14" height="14" rx="2"/>',
+    "2v": '<rect x="2" y="2" width="14" height="14" rx="2"/><line x1="9" y1="2" x2="9" y2="16"/>',
+    "2h": '<rect x="2" y="2" width="14" height="14" rx="2"/><line x1="2" y1="9" x2="16" y2="9"/>',
+    "4": '<rect x="2" y="2" width="14" height="14" rx="2"/><line x1="9" y1="2" x2="9" y2="16"/><line x1="2" y1="9" x2="16" y2="9"/>',
+  };
+  const LAYOUT_LABELS = { "1": "1", "2v": "2|", "2h": "2—", "4": "4⊞" };
+
+  let coinDrawerTarget = "main"; // "main" | "new-tab" | "pane:1" | "pane:2" | "pane:3"
+  let chartTabs = [];
+  let activeTabId = "";
+
+  function loadChartTabs() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(CHART_TABS_KEY) || "null");
+      if (saved && Array.isArray(saved.tabs) && saved.tabs.length) {
+        chartTabs = saved.tabs.slice(0, MAX_CHART_TABS).map((t) => ({
+          id: String(t.id || ("t_" + Math.random().toString(36).slice(2, 7))),
+          exchange: t.exchange === "okx" ? "okx" : "mexc",
+          symbol: String(t.symbol || "BTC_USDT").toUpperCase(),
+          base: String(t.base || String(t.symbol || "BTC_USDT").replace(/_USDT$/i, "")).toUpperCase(),
+          tf: ["1m", "5m", "15m", "30m", "1h", "4h", "1d", "1w"].includes(t.tf) ? t.tf : "1h",
+          price: Number(t.price || 0),
+        }));
+        activeTabId = chartTabs.some((t) => t.id === saved.activeId) ? saved.activeId : chartTabs[0].id;
+        return;
+      }
+    } catch (_) {}
+    const id0 = "tab_1";
+    chartTabs = [{
+      id: id0,
+      exchange: state.exchange,
+      symbol: state.symbol,
+      base: state.base,
+      tf: state.tf,
+      price: 0,
+    }];
+    activeTabId = id0;
+  }
+
+  function saveChartTabs() {
+    try {
+      localStorage.setItem(CHART_TABS_KEY, JSON.stringify({ activeId: activeTabId, tabs: chartTabs }));
+    } catch (_) {}
+  }
+
+  function renderChartTabs() {
+    const list = $("chart-tabs-list");
+    if (!list) return;
+    list.innerHTML = chartTabs.map((t) => {
+      const isAct = t.id === activeTabId;
+      const pxStr = t.price > 0 ? fmtPrice(t.price) : "";
+      const closeHtml = chartTabs.length > 1
+        ? `<button type="button" class="chart-tab-close" data-tab-close="${t.id}" title="Закрыть вкладку">✕</button>`
+        : "";
+      return `<div class="chart-tab-item${isAct ? " active" : ""}" role="tab" aria-selected="${isAct}" data-tab-id="${t.id}">
+        <span class="chart-tab-ex">${t.exchange.toUpperCase()}</span>
+        <span>${t.base}</span>
+        <span class="chart-tab-tf">${t.tf}</span>
+        ${pxStr ? `<span class="chart-tab-px" data-tab-px="${t.id}">${pxStr}</span>` : ""}
+        ${closeHtml}
+      </div>`;
+    }).join("");
+    const p0Title = $("mc-p0-title");
+    if (p0Title) p0Title.textContent = `${state.exchange.toUpperCase()} • ${state.base}/USDT`;
+    const p0Tf = $("mc-p0-tf");
+    if (p0Tf) p0Tf.textContent = state.tf;
+  }
+
+  function syncActiveTabMeta() {
+    const tab = chartTabs.find((t) => t.id === activeTabId);
+    if (tab) {
+      tab.exchange = state.exchange;
+      tab.symbol = state.symbol;
+      tab.base = state.base;
+      tab.tf = state.tf;
+      saveChartTabs();
+    }
+    renderChartTabs();
+  }
+
+  function syncPrimaryPaneLiveHeader(price, chgPct) {
+    const pxNum = Number(price || 0);
+    const chg = Number(chgPct || 0);
+    const p0Px = $("mc-p0-price");
+    if (p0Px && pxNum > 0) p0Px.textContent = fmtPrice(pxNum);
+    const p0Chg = $("mc-p0-chg");
+    if (p0Chg) {
+      p0Chg.textContent = `${chg >= 0 ? "+" : ""}${chg.toFixed(2)}%`;
+      p0Chg.className = `mc-pane-chg ${chg >= 0 ? "up" : "dn"}`;
+    }
+    const tab = chartTabs.find((t) => t.id === activeTabId);
+    if (tab && pxNum > 0) {
+      tab.price = pxNum;
+      const el = document.querySelector(`[data-tab-px="${tab.id}"]`);
+      if (el) el.textContent = fmtPrice(pxNum);
+    }
+  }
+
+  function activateChartTab(tabId) {
+    const tab = chartTabs.find((t) => t.id === tabId);
+    if (!tab) return;
+    activeTabId = tab.id;
+    saveChartTabs();
+    const tfChanged = state.tf !== tab.tf;
+    if (tfChanged) {
+      state.tf = tab.tf;
+      const tfLbl = $("tf-current-label");
+      if (tfLbl) tfLbl.textContent = state.tf;
+      $("tf-group")?.querySelectorAll("button").forEach((b) => b.classList.toggle("active", b.dataset.tf === state.tf));
+      if (typeof syncTvMobileBar === "function") syncTvMobileBar();
+    }
+    const coinChanged = tab.symbol !== state.symbol || tab.exchange !== state.exchange;
+    renderChartTabs();
+    if (coinChanged) {
+      coinDrawerTarget = "main";
+      selectSymbol(tab.symbol, tab.exchange);
+    } else if (tfChanged) {
+      sendConfig();
+    }
+  }
+
+  function closeChartTab(tabId) {
+    if (chartTabs.length <= 1) return;
+    const idx = chartTabs.findIndex((t) => t.id === tabId);
+    if (idx < 0) return;
+    const wasActive = chartTabs[idx].id === activeTabId;
+    chartTabs.splice(idx, 1);
+    if (wasActive) {
+      const next = chartTabs[Math.max(0, idx - 1)] || chartTabs[0];
+      activeTabId = next.id;
+      saveChartTabs();
+      activateChartTab(next.id);
+    } else {
+      saveChartTabs();
+      renderChartTabs();
+    }
+  }
+
+  // Secondary Multi-Chart Panes (1, 2, 3)
+  const DEFAULT_MC_PANES = {
+    1: { exchange: "mexc", symbol: "ETH_USDT", base: "ETH", tf: "15m", showEma: false },
+    2: { exchange: "mexc", symbol: "SOL_USDT", base: "SOL", tf: "4h", showEma: false },
+    3: { exchange: "okx", symbol: "BTC_USDT", base: "BTC", tf: "1d", showEma: false },
+  };
+  let mcLayout = "1";
+  let mcSyncSymbol = false;
+  const mcPanes = {};
+
+  function loadMultiChartState() {
+    let saved = null;
+    try {
+      saved = JSON.parse(localStorage.getItem(MC_STATE_KEY) || "null");
+    } catch (_) {}
+    if (saved && ["1", "2v", "2h", "4"].includes(saved.layout)) {
+      mcLayout = window.innerWidth <= 768 && (saved.layout === "2v" || saved.layout === "4") ? "2h" : saved.layout;
+    }
+    mcSyncSymbol = Boolean(saved?.syncSymbol);
+    for (const idx of [1, 2, 3]) {
+      const sp = saved?.panes?.[idx] || DEFAULT_MC_PANES[idx];
+      const sym = String(sp.symbol || DEFAULT_MC_PANES[idx].symbol).toUpperCase();
+      mcPanes[idx] = {
+        idx,
+        exchange: sp.exchange === "okx" ? "okx" : "mexc",
+        symbol: sym,
+        base: sym.replace(/_USDT$/i, ""),
+        tf: ["1m", "5m", "15m", "30m", "1h", "4h", "1d", "1w"].includes(sp.tf) ? sp.tf : DEFAULT_MC_PANES[idx].tf,
+        showEma: Boolean(sp.showEma),
+        chart: null,
+        candleSeries: null,
+        volSeries: null,
+        ema20Series: null,
+        ema50Series: null,
+        candles: [],
+        ws: null,
+        reconnectTimer: null,
+        precKey: "",
+      };
+    }
+  }
+
+  function saveMultiChartState() {
+    try {
+      const panesData = {};
+      for (const idx of [1, 2, 3]) {
+        const p = mcPanes[idx];
+        panesData[idx] = { exchange: p.exchange, symbol: p.symbol, tf: p.tf, showEma: p.showEma };
+      }
+      localStorage.setItem(MC_STATE_KEY, JSON.stringify({
+        layout: mcLayout,
+        syncSymbol: mcSyncSymbol,
+        panes: panesData,
+      }));
+    } catch (_) {}
+  }
+
+  function getActiveSecondaryIndices() {
+    if (mcLayout === "2v" || mcLayout === "2h") return [1];
+    if (mcLayout === "4") return [1, 2, 3];
+    return [];
+  }
+
+  function computeSimpleEma(candles, period) {
+    if (!candles || candles.length < period) return [];
+    const k = 2 / (period + 1);
+    let prev = candles[0].close;
+    const out = [];
+    for (let i = 0; i < candles.length; i++) {
+      prev = i === 0 ? candles[i].close : (candles[i].close * k + prev * (1 - k));
+      if (i >= period - 1) out.push({ time: candles[i].time, value: prev });
+    }
+    return out;
+  }
+
+  function updateSecondaryPaneHeader(p, price = null, chgPct = null) {
+    const coinBtn = document.querySelector(`[data-mc-coin="${p.idx}"]`);
+    if (coinBtn) coinBtn.textContent = `${p.exchange.toUpperCase()} • ${p.base}/USDT ▾`;
+    const tfSel = document.querySelector(`[data-mc-tf="${p.idx}"]`);
+    if (tfSel && tfSel.value !== p.tf) tfSel.value = p.tf;
+    const emaBtn = document.querySelector(`[data-mc-ema="${p.idx}"]`);
+    if (emaBtn) emaBtn.classList.toggle("active", p.showEma);
+    if (price !== null && Number(price) > 0) {
+      const pxEl = $(`mc-p${p.idx}-price`);
+      if (pxEl) pxEl.textContent = fmtPrice(Number(price));
+    }
+    if (chgPct !== null && Number.isFinite(Number(chgPct))) {
+      const chg = Number(chgPct);
+      const chgEl = $(`mc-p${p.idx}-chg`);
+      if (chgEl) {
+        chgEl.textContent = `${chg >= 0 ? "+" : ""}${chg.toFixed(2)}%`;
+        chgEl.className = `mc-pane-chg ${chg >= 0 ? "up" : "dn"}`;
+      }
+    }
+  }
+
+  function applySecondaryPanePrecision(p, samplePrice) {
+    const px = Math.abs(Number(samplePrice || 0));
+    if (!px || !p.candleSeries) return;
+    let prec = 2;
+    if (px >= 1000) prec = 1;
+    else if (px >= 10) prec = 2;
+    else if (px >= 1) prec = 3;
+    else if (px >= 0.05) prec = 4;
+    else if (px >= 0.005) prec = 5;
+    else if (px >= 0.0005) prec = 6;
+    else if (px >= 0.00005) prec = 7;
+    else prec = 8;
+    const key = `${p.symbol}:${prec}`;
+    if (p.precKey === key) return;
+    p.precKey = key;
+    const minMove = Number((1 / Math.pow(10, prec)).toFixed(prec));
+    p.candleSeries.applyOptions({
+      priceFormat: { type: "price", precision: prec, minMove },
+    });
+  }
+
+  function ensureSecondaryPaneChart(p) {
+    if (p.chart) return;
+    const container = $(`mc-chart-${p.idx}`);
+    if (!container || typeof LightweightCharts === "undefined") return;
+    const c = LightweightCharts.createChart(container, {
+      layout: {
+        background: { type: "solid", color: theme.btcBg },
+        textColor: theme.axisText,
+        fontSize: 10,
+      },
+      grid: {
+        vertLines: { color: hexToRgba(theme.grid, 0.35) },
+        horzLines: { color: hexToRgba(theme.grid, 0.35) },
+      },
+      rightPriceScale: { borderColor: theme.border, scaleMargins: { top: 0.08, bottom: 0.2 } },
+      timeScale: { borderColor: theme.border, timeVisible: true, secondsVisible: false },
+      crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
+    });
+    const cs = c.addCandlestickSeries({
+      upColor: theme.candleUp,
+      downColor: theme.candleDown,
+      borderUpColor: theme.candleUp,
+      borderDownColor: theme.candleDown,
+      wickUpColor: theme.candleUp,
+      wickDownColor: theme.candleDown,
+    });
+    const vs = c.addHistogramSeries({
+      priceFormat: { type: "volume" },
+      priceScaleId: "",
+      scaleMargins: { top: 0.84, bottom: 0 },
+    });
+    const e20 = c.addLineSeries({ color: "#38bdf8", lineWidth: 1.3, priceLineVisible: false, lastValueVisible: false, visible: p.showEma });
+    const e50 = c.addLineSeries({ color: "#f59e0b", lineWidth: 1.4, priceLineVisible: false, lastValueVisible: false, visible: p.showEma });
+    p.chart = c;
+    p.candleSeries = cs;
+    p.volSeries = vs;
+    p.ema20Series = e20;
+    p.ema50Series = e50;
+  }
+
+  function updateSecondaryPaneEmas(p) {
+    if (!p.ema20Series || !p.ema50Series) return;
+    p.ema20Series.applyOptions({ visible: p.showEma });
+    p.ema50Series.applyOptions({ visible: p.showEma });
+    if (p.showEma && p.candles.length >= 20) {
+      p.ema20Series.setData(computeSimpleEma(p.candles, 20));
+      p.ema50Series.setData(computeSimpleEma(p.candles, 50));
+    }
+  }
+
+  function disconnectSecondaryPane(p) {
+    clearTimeout(p.reconnectTimer);
+    p.reconnectTimer = null;
+    if (p.ws) {
+      try {
+        p.ws.onclose = null;
+        p.ws.close();
+      } catch (_) {}
+      p.ws = null;
+    }
+  }
+
+  function connectSecondaryPane(p) {
+    if (!getActiveSecondaryIndices().includes(p.idx)) return;
+    ensureSecondaryPaneChart(p);
+    updateSecondaryPaneHeader(p);
+    disconnectSecondaryPane(p);
+
+    const proto = location.protocol === "https:" ? "wss" : "ws";
+    const qs = new URLSearchParams({
+      exchange: p.exchange,
+      symbol: p.symbol,
+      tf: p.tf,
+      market: "futures",
+      lite: "1",
+    });
+    const ws = new WebSocket(`${proto}://${location.host}/ws?${qs.toString()}`);
+    p.ws = ws;
+
+    ws.onmessage = (ev) => {
+      try {
+        const msg = JSON.parse(ev.data);
+        if (msg.type === "lite_snapshot") {
+          const arr = Array.isArray(msg.candles) ? msg.candles : [];
+          p.candles = arr;
+          const tk = msg.ticker || {};
+          const samplePx = tk.price || (arr.length ? arr[arr.length - 1].close : 0);
+          applySecondaryPanePrecision(p, samplePx);
+          if (arr.length && p.candleSeries) {
+            p.candleSeries.setData(arr.map((c) => ({
+              time: c.time, open: c.open, high: c.high, low: c.low, close: c.close,
+            })));
+            p.volSeries.setData(arr.map((c) => ({
+              time: c.time,
+              value: c.volume || 0,
+              color: c.close >= c.open ? hexToRgba(theme.candleUp, 0.34) : hexToRgba(theme.candleDown, 0.34),
+            })));
+            updateSecondaryPaneEmas(p);
+            const total = arr.length;
+            p.chart.timeScale().setVisibleLogicalRange({ from: Math.max(0, total - 85), to: total + 4 });
+          }
+          updateSecondaryPaneHeader(p, tk.price || samplePx, tk.change_24h_pct ?? 0);
+        } else if (msg.type === "lite_tick") {
+          const lc = msg.last_candle;
+          const tk = msg.ticker || {};
+          if (lc && p.candleSeries) {
+            applySecondaryPanePrecision(p, lc.close);
+            p.candleSeries.update({
+              time: lc.time, open: lc.open, high: lc.high, low: lc.low, close: lc.close,
+            });
+            p.volSeries.update({
+              time: lc.time,
+              value: lc.volume || 0,
+              color: lc.close >= lc.open ? hexToRgba(theme.candleUp, 0.34) : hexToRgba(theme.candleDown, 0.34),
+            });
+            if (p.candles.length && p.candles[p.candles.length - 1].time === lc.time) {
+              p.candles[p.candles.length - 1] = lc;
+            } else if (!p.candles.length || lc.time > p.candles[p.candles.length - 1].time) {
+              p.candles.push(lc);
+              if (p.candles.length > 500) p.candles.shift();
+            }
+            if (p.showEma) updateSecondaryPaneEmas(p);
+          }
+          updateSecondaryPaneHeader(p, tk.price || lc?.close, tk.change_24h_pct ?? 0);
+        }
+      } catch (_) {}
+    };
+
+    ws.onclose = () => {
+      if (getActiveSecondaryIndices().includes(p.idx) && p.ws === ws) {
+        p.reconnectTimer = setTimeout(() => connectSecondaryPane(p), 3000);
+      }
+    };
+    ws.onerror = () => {
+      try { ws.close(); } catch (_) {}
+    };
+  }
+
+  function reconfigureSecondaryPane(p) {
+    updateSecondaryPaneHeader(p);
+    saveMultiChartState();
+    if (!getActiveSecondaryIndices().includes(p.idx)) return;
+    p.precKey = "";
+    if (p.ws && p.ws.readyState === WebSocket.OPEN) {
+      p.ws.send(JSON.stringify({
+        action: "config",
+        exchange: p.exchange,
+        symbol: p.symbol,
+        tf: p.tf,
+        market: "futures",
+      }));
+    } else {
+      connectSecondaryPane(p);
+    }
+  }
+
+  function resizeSecondaryPanes() {
+    const active = getActiveSecondaryIndices();
+    for (const idx of active) {
+      const p = mcPanes[idx];
+      if (!p || !p.chart) continue;
+      const box = $(`mc-chart-${idx}`);
+      if (!box) continue;
+      const r = box.getBoundingClientRect();
+      if (r.width > 40 && r.height > 40) {
+        p.chart.applyOptions({ width: Math.floor(r.width), height: Math.floor(r.height) });
+      }
+    }
+  }
+
+  function applyThemeToSecondaryPanes() {
+    for (const idx of [1, 2, 3]) {
+      const p = mcPanes[idx];
+      if (!p || !p.chart) continue;
+      p.chart.applyOptions({
+        layout: {
+          background: { type: "solid", color: theme.btcBg },
+          textColor: theme.axisText,
+        },
+        grid: {
+          vertLines: { color: hexToRgba(theme.grid, 0.35) },
+          horzLines: { color: hexToRgba(theme.grid, 0.35) },
+        },
+        rightPriceScale: { borderColor: theme.border },
+        timeScale: { borderColor: theme.border },
+      });
+      p.candleSeries?.applyOptions({
+        upColor: theme.candleUp,
+        downColor: theme.candleDown,
+        borderUpColor: theme.candleUp,
+        borderDownColor: theme.candleDown,
+        wickUpColor: theme.candleUp,
+        wickDownColor: theme.candleDown,
+      });
+    }
+  }
+
+  function setMultiLayout(nextLayout) {
+    const clean = ["1", "2v", "2h", "4"].includes(nextLayout) ? nextLayout : "1";
+    mcLayout = window.innerWidth <= 768 && (clean === "2v" || clean === "4") ? "2h" : clean;
+    const grid = $("multi-chart-grid");
+    if (grid) grid.dataset.layout = mcLayout;
+
+    const lbl = $("layout-trigger-lbl");
+    if (lbl) lbl.textContent = LAYOUT_LABELS[mcLayout] || "1";
+    const ico = $("layout-trigger-ico");
+    if (ico && LAYOUT_ICONS[mcLayout]) ico.innerHTML = LAYOUT_ICONS[mcLayout];
+    $("layout-grid-btns")?.querySelectorAll("button[data-layout]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.layout === mcLayout);
+    });
+    $("btn-mob-split")?.classList.toggle("active", mcLayout !== "1");
+
+    const activeSet = new Set(getActiveSecondaryIndices());
+    for (const idx of [1, 2, 3]) {
+      const p = mcPanes[idx];
+      if (activeSet.has(idx)) {
+        if (mcSyncSymbol) {
+          p.exchange = state.exchange;
+          p.symbol = state.symbol;
+          p.base = state.base;
+        }
+        connectSecondaryPane(p);
+      } else {
+        disconnectSecondaryPane(p);
+      }
+    }
+    saveMultiChartState();
+    requestAnimationFrame(() => {
+      layoutMobileChartPanes();
+      resizeChart();
+      setTimeout(resizeChart, 80);
+    });
+  }
+
+  function onMainSymbolChangedMulti() {
+    syncActiveTabMeta();
+    if (mcSyncSymbol) {
+      for (const idx of getActiveSecondaryIndices()) {
+        const p = mcPanes[idx];
+        if (p.symbol !== state.symbol || p.exchange !== state.exchange) {
+          p.exchange = state.exchange;
+          p.symbol = state.symbol;
+          p.base = state.base;
+          reconfigureSecondaryPane(p);
+        }
+      }
+    }
+  }
+
+  function handleCoinDrawerSelectionRoute(cleanSym, nextEx) {
+    const target = coinDrawerTarget;
+    coinDrawerTarget = "main";
+    if (target === "new-tab") {
+      const base = cleanSym.replace(/_USDT$/i, "");
+      const existing = chartTabs.find((t) => t.symbol === cleanSym && t.exchange === nextEx && t.tf === state.tf);
+      if (existing) {
+        activateChartTab(existing.id);
+        return true;
+      }
+      if (chartTabs.length >= MAX_CHART_TABS) {
+        showPwaToast(`Максимум ${MAX_CHART_TABS} вкладок — закройте лишнюю.`);
+        return true;
+      }
+      const newTab = {
+        id: "t_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 5),
+        exchange: nextEx,
+        symbol: cleanSym,
+        base,
+        tf: state.tf,
+        price: 0,
+      };
+      chartTabs.push(newTab);
+      activeTabId = newTab.id;
+      saveChartTabs();
+      renderChartTabs();
+      selectSymbol(cleanSym, nextEx);
+      return true;
+    }
+    if (target.startsWith("pane:")) {
+      const idx = Number(target.split(":")[1]);
+      const p = mcPanes[idx];
+      if (p) {
+        if (mcSyncSymbol) {
+          mcSyncSymbol = false;
+          const chk = $("mc-sync-symbol");
+          if (chk) chk.checked = false;
+        }
+        p.exchange = nextEx;
+        p.symbol = cleanSym;
+        p.base = cleanSym.replace(/_USDT$/i, "");
+        reconfigureSecondaryPane(p);
+      }
+      return true;
+    }
+    return false;
+  }
+
+  function initMultiChartWorkspace() {
+    loadChartTabs();
+    loadMultiChartState();
+    const syncChk = $("mc-sync-symbol");
+    if (syncChk) syncChk.checked = mcSyncSymbol;
+
+    // Sync initial tab to loaded main state if needed
+    syncActiveTabMeta();
+
+    // Top Chart Tabs clicks
+    $("chart-tabs-list")?.addEventListener("click", (e) => {
+      const closeBtn = e.target.closest("[data-tab-close]");
+      if (closeBtn) {
+        e.stopPropagation();
+        closeChartTab(closeBtn.dataset.tabClose);
+        return;
+      }
+      const item = e.target.closest("[data-tab-id]");
+      if (item) activateChartTab(item.dataset.tabId);
+    });
+
+    $("btn-tab-add")?.addEventListener("click", () => {
+      if (chartTabs.length >= MAX_CHART_TABS) {
+        showPwaToast(`Максимум ${MAX_CHART_TABS} вкладок — закройте лишнюю.`);
+        return;
+      }
+      coinDrawerTarget = "new-tab";
+      openCoinDrawer(true);
+    });
+
+    $("btn-mob-split")?.addEventListener("click", () => {
+      setMultiLayout(mcLayout === "1" ? "2h" : "1");
+    });
+
+    // Reset target when closing coin drawer manually
+    $("btn-coin-close")?.addEventListener("click", () => { coinDrawerTarget = "main"; });
+    $("coin-backdrop")?.addEventListener("click", () => { coinDrawerTarget = "main"; });
+
+    // Layout selector buttons
+    $("layout-grid-btns")?.addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-layout]");
+      if (!btn) return;
+      setMultiLayout(btn.dataset.layout);
+      closeAllDropdowns();
+    });
+
+    $("mc-sync-symbol")?.addEventListener("change", (e) => {
+      mcSyncSymbol = Boolean(e.target.checked);
+      saveMultiChartState();
+      if (mcSyncSymbol) {
+        for (const idx of getActiveSecondaryIndices()) {
+          const p = mcPanes[idx];
+          p.exchange = state.exchange;
+          p.symbol = state.symbol;
+          p.base = state.base;
+          reconfigureSecondaryPane(p);
+        }
+      }
+    });
+
+    // Secondary Pane header controls (coin picker, TF, EMA, Swap, Expand)
+    $("multi-chart-grid")?.addEventListener("click", (e) => {
+      const coinBtn = e.target.closest("[data-mc-coin]");
+      if (coinBtn) {
+        coinDrawerTarget = `pane:${coinBtn.dataset.mcCoin}`;
+        openCoinDrawer(true);
+        return;
+      }
+      const emaBtn = e.target.closest("[data-mc-ema]");
+      if (emaBtn) {
+        const p = mcPanes[Number(emaBtn.dataset.mcEma)];
+        if (p) {
+          p.showEma = !p.showEma;
+          updateSecondaryPaneHeader(p);
+          updateSecondaryPaneEmas(p);
+          saveMultiChartState();
+        }
+        return;
+      }
+      const swapBtn = e.target.closest("[data-mc-swap]");
+      if (swapBtn) {
+        const p = mcPanes[Number(swapBtn.dataset.mcSwap)];
+        if (!p) return;
+        const oldMain = { exchange: state.exchange, symbol: state.symbol, base: state.base, tf: state.tf };
+        const nextMain = { exchange: p.exchange, symbol: p.symbol, base: p.base, tf: p.tf };
+        p.exchange = oldMain.exchange;
+        p.symbol = oldMain.symbol;
+        p.base = oldMain.base;
+        p.tf = oldMain.tf;
+        reconfigureSecondaryPane(p);
+        state.tf = nextMain.tf;
+        if ($("tf-current-label")) $("tf-current-label").textContent = state.tf;
+        $("tf-group")?.querySelectorAll("button").forEach((b) => b.classList.toggle("active", b.dataset.tf === state.tf));
+        coinDrawerTarget = "main";
+        if (nextMain.symbol !== state.symbol || nextMain.exchange !== state.exchange) {
+          selectSymbol(nextMain.symbol, nextMain.exchange);
+        } else {
+          syncActiveTabMeta();
+          sendConfig();
+        }
+        return;
+      }
+      const maxBtn = e.target.closest("[data-mc-max]");
+      if (maxBtn) {
+        const p = mcPanes[Number(maxBtn.dataset.mcMax)];
+        if (!p) return;
+        const nextMain = { exchange: p.exchange, symbol: p.symbol, tf: p.tf };
+        setMultiLayout("1");
+        state.tf = nextMain.tf;
+        if ($("tf-current-label")) $("tf-current-label").textContent = state.tf;
+        $("tf-group")?.querySelectorAll("button").forEach((b) => b.classList.toggle("active", b.dataset.tf === state.tf));
+        coinDrawerTarget = "main";
+        if (nextMain.symbol !== state.symbol || nextMain.exchange !== state.exchange) {
+          selectSymbol(nextMain.symbol, nextMain.exchange);
+        } else {
+          syncActiveTabMeta();
+          sendConfig();
+        }
+      }
+    });
+
+    $("multi-chart-grid")?.addEventListener("change", (e) => {
+      const tfSel = e.target.closest("select[data-mc-tf]");
+      if (!tfSel) return;
+      const p = mcPanes[Number(tfSel.dataset.mcTf)];
+      if (!p) return;
+      p.tf = tfSel.value;
+      reconfigureSecondaryPane(p);
+    });
+
+    // Apply saved layout cleanly on startup
+    const mcg = $("multi-chart-grid");
+    if (mcg && typeof ro !== "undefined") ro.observe(mcg);
+    setMultiLayout(mcLayout);
+  }
+
+  // Hook theme updates into secondary panes
+  const origApplyThemeMulti = applyTheme;
+  applyTheme = function (t, persist = true, changedKey = null) {
+    origApplyThemeMulti(t, persist, changedKey);
+    applyThemeToSecondaryPanes();
+  };
+
   // Boot
   applyTheme(theme, false);
+  initMultiChartWorkspace();
   resizeChart();
   fetchCoinsCatalog("mexc");
   fetchCoinsCatalog("okx");
