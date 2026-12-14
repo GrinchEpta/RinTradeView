@@ -17,6 +17,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -79,6 +80,21 @@ VALID_EXCHANGES = ("mexc", "okx")
 DEFAULT_SYMBOL = "BTC_USDT"
 MAX_WARM_ENGINES = 8
 ENGINE_IDLE_TTL_SEC = 240.0
+
+
+def detect_app_version() -> str:
+    """Auto-detect active frontend build version from static/index.html (?v=XX)."""
+    try:
+        html = (STATIC_DIR / "index.html").read_text(encoding="utf-8", errors="ignore")
+        m = re.search(r"app\.js\?v=([A-Za-z0-9_.-]+)", html)
+        if m:
+            return m.group(1)
+    except Exception:
+        pass
+    return "51"
+
+
+APP_VERSION = detect_app_version()
 
 
 def normalize_exchange(raw: str | None) -> str:
@@ -380,6 +396,7 @@ class RadarServer:
         }
         return {
             "type": "snapshot",
+            "app_version": APP_VERSION,
             "server_ts": int(time.time()),
             "exchange": eng.exchange,
             "symbol": eng.symbol,
@@ -702,28 +719,32 @@ class RadarServer:
     # ------------------------------------------------------------------
     async def handle_index(self, request: web.Request) -> web.StreamResponse:
         resp = web.FileResponse(STATIC_DIR / "index.html")
-        resp.headers["Cache-Control"] = "no-cache"
+        resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+        resp.headers["Pragma"] = "no-cache"
+        resp.headers["Expires"] = "0"
         return resp
 
     async def handle_manifest(self, request: web.Request) -> web.StreamResponse:
         resp = web.FileResponse(STATIC_DIR / "manifest.json")
         resp.headers["Content-Type"] = "application/manifest+json; charset=utf-8"
-        resp.headers["Cache-Control"] = "no-cache"
+        resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
         return resp
 
     async def handle_sw(self, request: web.Request) -> web.StreamResponse:
         resp = web.FileResponse(STATIC_DIR / "sw.js")
         resp.headers["Content-Type"] = "application/javascript; charset=utf-8"
         resp.headers["Service-Worker-Allowed"] = "/"
-        resp.headers["Cache-Control"] = "no-cache"
+        resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+        resp.headers["Pragma"] = "no-cache"
         return resp
 
     async def handle_health(self, request: web.Request) -> web.Response:
         btc = self.engines.get((DEFAULT_EXCHANGE, DEFAULT_SYMBOL))
         st = self._get_status(btc) if btc else {}
-        return web.Response(
+        resp = web.Response(
             text=fast_dumps({
                 "ok": True,
+                "app_version": APP_VERSION,
                 "uptime_sec": int(time.time() - self._started_at),
                 "catalog_counts": {k: len(v) for k, v in self.catalogs.items()},
                 "active_engines": [f"{ex}:{sym}" for ex, sym in self.engines.keys()],
@@ -737,6 +758,8 @@ class RadarServer:
             }),
             content_type="application/json",
         )
+        resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+        return resp
 
     async def handle_symbols(self, request: web.Request) -> web.Response:
         """Return live USDT perpetual futures catalog for the chosen exchange (mexc or okx)."""
