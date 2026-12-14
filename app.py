@@ -78,7 +78,7 @@ STATIC_DIR = BASE_DIR / "static"
 DEFAULT_EXCHANGE = "mexc"
 VALID_EXCHANGES = ("mexc", "okx")
 DEFAULT_SYMBOL = "BTC_USDT"
-MAX_WARM_ENGINES = 8
+MAX_WARM_ENGINES = 12
 ENGINE_IDLE_TTL_SEC = 240.0
 
 
@@ -162,8 +162,8 @@ class RadarServer:
         self.engines: dict[tuple[str, str], SymbolEngine] = {}
         self._engine_locks: dict[tuple[str, str], asyncio.Lock] = {}
 
-        # ws -> {"exchange": "mexc", "symbol": "BTC_USDT", "tf": "1h", "market": "futures", "hm_range": "7d", "client_id": ""}
-        self.clients: dict[web.WebSocketResponse, dict[str, str]] = {}
+        # ws -> {"exchange": "mexc", "symbol": "BTC_USDT", "tf": "1h", "market": "futures", "hm_range": "7d", "client_id": "", "lite": False}
+        self.clients: dict[web.WebSocketResponse, dict[str, Any]] = {}
         self._broadcast_task: asyncio.Task | None = None
         self._prune_task: asyncio.Task | None = None
         self._alert_task: asyncio.Task | None = None
@@ -516,45 +516,114 @@ class RadarServer:
             "chart_markers": list(eng.analyzer.chart_markers)[-30:],
         }
 
+    async def build_lite_snapshot(
+        self,
+        symbol: str = DEFAULT_SYMBOL,
+        tf: str = "1h",
+        market: str = "futures",
+        exchange: str = DEFAULT_EXCHANGE,
+    ) -> dict[str, Any]:
+        """Ultra-fast lightweight snapshot for Multi-Chart secondary panes (candles + ticker only)."""
+        ex = normalize_exchange(exchange)
+        sym = self._resolve_symbol(symbol, ex)
+        if tf not in TF_SECONDS:
+            tf = "1h"
+        eng = await self.get_engine(sym, initial_tf=tf, exchange=ex)
+        eff_market = "futures" if (market == "spot" and not eng.feed.has_spot) else market
+        candles = await eng.feed.ensure_klines(eff_market, tf)
+        return {
+            "type": "lite_snapshot",
+            "app_version": APP_VERSION,
+            "exchange": eng.exchange,
+            "symbol": eng.symbol,
+            "base": eng.base,
+            "price_scale": eng.feed.price_scale,
+            "timeframe": tf,
+            "market": eff_market,
+            "ticker": eng.feed.fut_ticker,
+            "candles": candles[-450:],
+        }
+
+    async def build_lite_tick(
+        self,
+        eng: SymbolEngine,
+        tf: str = "1h",
+        market: str = "futures",
+    ) -> dict[str, Any]:
+        """~200-byte real-time delta tick for Multi-Chart secondary panes."""
+        eff_market = "futures" if (market == "spot" and not eng.feed.has_spot) else market
+        candles = await eng.feed.ensure_klines(eff_market, tf)
+        last_candle = candles[-1] if candles else None
+        return {
+            "type": "lite_tick",
+            "exchange": eng.exchange,
+            "symbol": eng.symbol,
+            "base": eng.base,
+            "timeframe": tf,
+            "ticker": eng.feed.fut_ticker,
+            "last_candle": last_candle,
+        }
+
     async def _broadcast_loop(self) -> None:
-        """250ms real-time multi-exchange, multi-symbol tick dispatcher."""
+        """250ms real-time multi-exchange, multi-symbol & multi-pane tick dispatcher."""
         idle_ticks = 0
         while True:
             try:
                 if self.clients:
-                    groups: dict[tuple[str, str, str, str, str], list[web.WebSocketResponse]] = {}
+                    groups: dict[tuple[str, str, str, str, str, bool], list[web.WebSocketResponse]] = {}
                     for ws, cfg in list(self.clients.items()):
                         if ws.closed:
                             self.clients.pop(ws, None)
                             continue
+                        is_lite = bool(cfg.get("lite", False))
                         groups.setdefault(
                             (
                                 cfg.get("exchange", DEFAULT_EXCHANGE),
                                 cfg.get("symbol", DEFAULT_SYMBOL),
                                 cfg.get("market", "futures"),
                                 cfg.get("tf", "1h"),
-                                cfg.get("hm_range", "7d"),
+                                "" if is_lite else cfg.get("hm_range", "7d"),
+                                is_lite,
                             ),
                             [],
                         ).append(ws)
 
                     sent_any = False
-                    for (ex, sym, market, tf, hm_range), sockets in groups.items():
-                        eng = self.engines.get((ex, sym))
+                    # Snapshot state_version per engine BEFORE dispatching all TF/pane groups
+                    # so Multi-Timeframe panes sharing one engine all tick synchronously every 250ms!
+                    eng_vers: dict[tuple[str, str], tuple[SymbolEngine, int, bool]] = {}
+                    for (ex, sym, _m, _tf, _hm, _l) in groups.keys():
+                        ek = (ex, sym)
+                        if ek in eng_vers:
+                            continue
+                        eng = self.engines.get(ek)
                         if not eng or not eng.started:
                             continue
                         ver = eng.feed.state_version
-                        if ver != eng.last_sent_version or idle_ticks >= 8:
-                            eng.last_sent_version = ver
-                            sent_any = True
+                        should_send = (ver != eng.last_sent_version) or (idle_ticks >= 8)
+                        eng_vers[ek] = (eng, ver, should_send)
+
+                    for (ex, sym, market, tf, hm_range, is_lite), sockets in groups.items():
+                        info = eng_vers.get((ex, sym))
+                        if not info or not info[2]:
+                            continue
+                        eng = info[0]
+                        sent_any = True
+                        if is_lite:
+                            tick = await self.build_lite_tick(eng=eng, tf=tf, market=market)
+                        else:
                             tick = await self.build_delta_tick(
                                 eng=eng, tf=tf, market=market, hm_range=hm_range
                             )
-                            payload = fast_dumps(tick)
-                            await asyncio.gather(
-                                *(self._safe_send(ws, payload) for ws in sockets),
-                                return_exceptions=True,
-                            )
+                        payload = fast_dumps(tick)
+                        await asyncio.gather(
+                            *(self._safe_send(ws, payload) for ws in sockets),
+                            return_exceptions=True,
+                        )
+
+                    for eng, ver, should_send in eng_vers.values():
+                        if should_send:
+                            eng.last_sent_version = ver
                     idle_ticks = 0 if sent_any else (idle_ticks + 1)
             except asyncio.CancelledError:
                 break
@@ -884,6 +953,7 @@ class RadarServer:
         market = request.query.get("market", "futures")
         hm_range = request.query.get("hm_range", "7d")
         client_id = request.query.get("cid", "")[:80]
+        is_lite = request.query.get("lite") == "1"
         if tf not in TF_SECONDS:
             tf = "1h"
         if market not in ("futures", "spot"):
@@ -898,10 +968,14 @@ class RadarServer:
             "market": market,
             "hm_range": hm_range,
             "client_id": client_id,
+            "lite": is_lite,
         }
 
         try:
-            snap = await self.build_snapshot(symbol=symbol, tf=tf, market=market, hm_range=hm_range, exchange=ex)
+            if is_lite:
+                snap = await self.build_lite_snapshot(symbol=symbol, tf=tf, market=market, exchange=ex)
+            else:
+                snap = await self.build_snapshot(symbol=symbol, tf=tf, market=market, hm_range=hm_range, exchange=ex)
             await ws.send_str(fast_dumps(snap))
         except Exception as exc:
             logger.warning("Initial WS snapshot (%s:%s) error: %s", ex, symbol, exc)
@@ -929,20 +1003,28 @@ class RadarServer:
                             self.clients[ws]["hm_range"] = new_hm
 
                         eng = await self.get_engine(new_sym, initial_tf=self.clients[ws]["tf"], exchange=new_ex)
-                        if "whale_usd" in cmd:
+                        if not is_lite and "whale_usd" in cmd:
                             val = float(cmd["whale_usd"])
                             if 5_000 <= val <= 500_000:
                                 eng.analyzer.fut_whale_usd = val
                                 eng.analyzer.spot_whale_usd = max(2_500.0, val * 0.5)
                                 eng.analyzer._user_whale_override = True
 
-                        snap = await self.build_snapshot(
-                            symbol=new_sym,
-                            tf=self.clients[ws]["tf"],
-                            market=self.clients[ws]["market"],
-                            hm_range=self.clients[ws]["hm_range"],
-                            exchange=new_ex,
-                        )
+                        if is_lite:
+                            snap = await self.build_lite_snapshot(
+                                symbol=new_sym,
+                                tf=self.clients[ws]["tf"],
+                                market=self.clients[ws]["market"],
+                                exchange=new_ex,
+                            )
+                        else:
+                            snap = await self.build_snapshot(
+                                symbol=new_sym,
+                                tf=self.clients[ws]["tf"],
+                                market=self.clients[ws]["market"],
+                                hm_range=self.clients[ws]["hm_range"],
+                                exchange=new_ex,
+                            )
                         await ws.send_str(fast_dumps(snap))
                 elif msg.type == WSMsgType.ERROR:
                     break
