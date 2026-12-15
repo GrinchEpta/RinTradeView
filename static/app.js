@@ -6549,6 +6549,7 @@
   const MAX_ALERTS = 100;
 
   const ALERT_CHART_SHORT = {
+    ai_bot: "✦ ИИ-Бот",
     rinsignal: "★ RinSignal",
     futures: "ФЬЮЧ",
     spot: "СПОТ",
@@ -6563,6 +6564,12 @@
     signal_long: "🟢 Только ЛОНГ",
     signal_short: "🔴 Только ШОРТ",
     signal_div: "★ Только дивергенция",
+  };
+
+  const AIBOT_COND_LABELS = {
+    ai_both: "ЛОНГ / ШОРТ",
+    ai_long: "Только ЛОНГ",
+    ai_short: "Только ШОРТ",
   };
 
   function getAlertClientId() {
@@ -6602,6 +6609,7 @@
     } catch (_) {}
     updateAlertsBadge();
     renderAlertsList();
+    if (typeof syncAiBotCardUi === "function") syncAiBotCardUi();
     scheduleOverlayDraw();
   }
 
@@ -6752,16 +6760,53 @@
     } catch (_) {}
   }
 
-  function showAlertToast(title, body) {
+  function openAiPlanFromAlert(plan, shouldPlot = false) {
+    if (!plan) return;
+    const samePair =
+      (!plan.exchange || plan.exchange === state.exchange) &&
+      (!plan.symbol || plan.symbol === state.symbol);
+    if (!samePair && plan.symbol && typeof selectSymbol === "function") {
+      selectSymbol(plan.symbol, plan.exchange || state.exchange);
+    }
+    if (shouldPlot) {
+      const doPlot = () => {
+        if (typeof plotAiPlanOnChart === "function") plotAiPlanOnChart(plan);
+      };
+      if (samePair) doPlot();
+      else setTimeout(doPlot, 900);
+    } else if (typeof openAiDrawer === "function") {
+      aiLastResult = plan;
+      aiLastKey = `${plan.exchange || state.exchange}:${plan.symbol || state.symbol}:${plan.tf || state.tf}`;
+      openAiDrawer(true, true);
+      if (typeof renderAiResult === "function") renderAiResult(plan);
+    }
+  }
+
+  function showAlertToast(title, body, aiPlan = null) {
     const stack = $("alert-toast-stack");
     if (!stack) return;
     const el = document.createElement("div");
-    el.className = "alert-toast";
-    el.innerHTML = `<div class="alert-toast-title">${escapeHtml(title)}</div><div class="alert-toast-body">${escapeHtml(body)}</div>`;
-    el.addEventListener("click", () => el.remove());
+    el.className = "alert-toast" + (aiPlan ? " ai-alert-toast" : "");
+    const actionsHtml = aiPlan
+      ? `<div class="ai-toast-actions">
+           <button type="button" class="ai-toast-btn primary" data-ait-act="plot">На график</button>
+           <button type="button" class="ai-toast-btn" data-ait-act="open">Полный разбор</button>
+         </div>`
+      : "";
+    el.innerHTML = `<div class="alert-toast-title">${escapeHtml(title)}</div><div class="alert-toast-body">${escapeHtml(body)}</div>${actionsHtml}`;
+    el.addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-ait-act]");
+      if (btn && aiPlan) {
+        e.stopPropagation();
+        openAiPlanFromAlert(aiPlan, btn.dataset.aitAct === "plot");
+        el.remove();
+        return;
+      }
+      el.remove();
+    });
     stack.appendChild(el);
     while (stack.children.length > 4) stack.firstChild.remove();
-    setTimeout(() => el.remove(), 8000);
+    setTimeout(() => el.remove(), aiPlan ? 18000 : 8000);
   }
 
   function handleServerAlertTriggered(ev) {
@@ -6770,10 +6815,13 @@
       userAlerts[idx].active = Boolean(ev.active);
       userAlerts[idx].triggered_count = Number(ev.triggered_count || (userAlerts[idx].triggered_count || 0) + 1);
       userAlerts[idx].last_triggered_ts = Number(ev.triggered_at || Date.now() / 1000);
+      if (ev.ai_plan) {
+        userAlerts[idx].last_ai_plan = ev.ai_plan;
+      }
       saveAlertsLocal();
     }
     playAlertChime();
-    showAlertToast(ev.title || "🔔 Уведомление RinTradeView", ev.body || "");
+    showAlertToast(ev.title || "🔔 Уведомление RinTradeView", ev.body || "", ev.ai_plan || null);
 
     // Native Android app notification bridge (real OS heads-up notification!)
     if (hasAndroidNativePush()) {
@@ -6889,6 +6937,7 @@
       btnEn.classList.add("primary");
       if (btnTest) btnTest.classList.add("hidden");
     }
+    if (typeof syncAiBotCardUi === "function") syncAiBotCardUi();
   }
 
   const ALERT_VAPID_KEY = "mexc_radar_vapid_pub_v1";
@@ -7023,6 +7072,7 @@
     const chartSel = $("alert-chart");
     const tfField = $("alert-tf-field");
     const targetField = $("alert-target-field");
+    const aiMinField = $("alert-ai-min-field");
     const targetInp = $("alert-target");
     const condRow = $("alert-cond-target-row");
     const condSel = $("alert-condition");
@@ -7035,20 +7085,39 @@
     if (!chartSel) return;
 
     const ck = chartSel.value;
+    const isAiBot = ck === "ai_bot";
     const isRinSig = ck === "rinsignal";
-    const needsTf = ck === "rsi" || ck === "cci" || isRinSig;
+    const isSignalMode = isAiBot || isRinSig;
+    const needsTf = ck === "rsi" || ck === "cci" || isSignalMode;
     if (tfField) tfField.classList.toggle("hidden-field", !needsTf);
-    if (targetField) targetField.classList.toggle("hidden-field", isRinSig);
-    if (targetInp) targetInp.required = !isRinSig;
+    if (targetField) targetField.classList.toggle("hidden-field", isSignalMode);
+    if (aiMinField) aiMinField.classList.toggle("hidden-field", !isAiBot);
+    if (targetInp) targetInp.required = !isSignalMode;
     if (condRow) condRow.classList.toggle("single-col", isRinSig);
-    if (rsHint) rsHint.classList.toggle("hidden", !isRinSig);
-    if (condLbl) condLbl.textContent = isRinSig ? "Какие сигналы присылать" : "Условие";
-    if (repLbl) repLbl.textContent = isRinSig ? "Повторять на каждом новом сигнале" : "Повторять (раз в 60 сек)";
+    if (rsHint) {
+      rsHint.classList.toggle("hidden", !isSignalMode);
+      if (isAiBot) {
+        rsHint.innerHTML =
+          "✦ <strong>ИИ-Бот</strong> проверяет монету по <strong>закрытию свечи</strong>: ≥3 фактора (тренд, ML, зоны S/R, стакан, OI), R/R ≥ 1:2.0 и защита от новостей. Пришлёт точку входа, SL, TP1/TP2 и разбор на телефон.";
+      } else if (isRinSig) {
+        rsHint.innerHTML =
+          "✓ Пуш придёт на телефон сразу по <strong>закрытию свечи</strong> (без перерисовки и ложных миганий). Можно добавить сразу на несколько ТФ (15m, 1h, 4h).";
+      }
+    }
+    if (condLbl) condLbl.textContent = isAiBot ? "Направление ИИ-входа" : isRinSig ? "Какие сигналы присылать" : "Условие";
+    if (repLbl) repLbl.textContent = isSignalMode ? "Повторять на каждом новом сигнале" : "Повторять (раз в 60 сек)";
 
-    const formMode = isRinSig ? "rinsignal" : "numeric";
+    const formMode = isAiBot ? "ai_bot" : isRinSig ? "rinsignal" : "numeric";
     if (condSel && lastAlertFormMode !== formMode) {
       lastAlertFormMode = formMode;
-      if (isRinSig) {
+      if (isAiBot) {
+        condSel.innerHTML = `
+          <option value="ai_both">✦ Любой A+ вход (ЛОНГ / ШОРТ)</option>
+          <option value="ai_long">🟢 Только A+ ЛОНГ</option>
+          <option value="ai_short">🔴 Только A+ ШОРТ</option>
+        `;
+        if (repChk) repChk.checked = true;
+      } else if (isRinSig) {
         condSel.innerHTML = `
           <option value="signal_both">🟢/🔴 Любой сигнал (ЛОНГ / ШОРТ)</option>
           <option value="signal_long">🟢 Только ЛОНГ</option>
@@ -7069,13 +7138,20 @@
     if (hintEl) {
       hintEl.textContent = cur !== null ? `(сейчас ${fmtAlertVal(ck, cur)})` : "";
     }
-    if (targetInp && !isRinSig) {
+    if (targetInp && !isSignalMode) {
       targetInp.placeholder = cur !== null ? `Сейчас ${fmtAlertVal(ck, cur)}` : "Укажите значение";
     }
 
     if (chipsEl) {
       let chips = [];
-      if (isRinSig) {
+      if (isAiBot) {
+        chips = [
+          { lbl: "15m ИИ A+ (≥7.5)", tf: "15m", cond: "ai_both", aimin: "7.5" },
+          { lbl: "1h ИИ A+ (≥7.5)", tf: "1h", cond: "ai_both", aimin: "7.5" },
+          { lbl: "4h ИИ A+ (≥7.5)", tf: "4h", cond: "ai_both", aimin: "7.5" },
+          { lbl: "1h Снайпер (≥8.2)", tf: "1h", cond: "ai_both", aimin: "8.2" },
+        ];
+      } else if (isRinSig) {
         chips = [
           { lbl: "15m ЛОНГ/ШОРТ", tf: "15m", cond: "signal_both" },
           { lbl: "1h ЛОНГ/ШОРТ", tf: "1h", cond: "signal_both" },
@@ -7125,7 +7201,7 @@
       chipsEl.innerHTML = chips
         .map(
           (c) =>
-            `<button type="button" class="alert-chip" data-cval="${c.val ?? ""}" data-ctf="${c.tf ?? ""}" data-ccond="${c.cond}">${escapeHtml(c.lbl)}</button>`
+            `<button type="button" class="alert-chip" data-cval="${c.val ?? ""}" data-ctf="${c.tf ?? ""}" data-ccond="${c.cond}" data-caimin="${c.aimin ?? ""}">${escapeHtml(c.lbl)}</button>`
         )
         .join("");
     }
@@ -7137,7 +7213,7 @@
 
     const filtered = userAlerts.filter((a) => {
       if (alertFilter === "btc") return a.chart === "futures" || a.chart === "spot";
-      if (alertFilter === "osc") return a.chart === "rinsignal" || a.chart === "rsi" || a.chart === "cci";
+      if (alertFilter === "osc") return a.chart === "ai_bot" || a.chart === "rinsignal" || a.chart === "rsi" || a.chart === "cci";
       if (alertFilter === "other") return a.chart === "funding" || a.chart === "oi";
       return true;
     });
@@ -7149,21 +7225,35 @@
 
     listEl.innerHTML = filtered
       .map((al) => {
+        const isAiBot = al.chart === "ai_bot";
         const isRinSig = al.chart === "rinsignal";
         const alEx = (al.exchange || "mexc").toLowerCase();
         const alExLbl = alEx.toUpperCase();
         const alSym = (al.symbol || "BTC_USDT").toUpperCase();
         const alBase = alSym.replace(/_USDT$/i, "");
-        const chartBase = al.chart === "futures" ? `${alExLbl} ${alBase} ФЬЮЧ` : al.chart === "spot" ? `${alExLbl} ${alBase} СПОТ` : isRinSig ? `★ ${alExLbl} ${alBase} RinSignal` : `${alExLbl} ${alBase} ${ALERT_CHART_SHORT[al.chart] || al.chart}`;
-        const tag = chartBase + (isRinSig || al.chart === "rsi" || al.chart === "cci" ? ` ${al.tf}` : "");
+        const chartBase =
+          al.chart === "futures"
+            ? `${alExLbl} ${alBase} ФЬЮЧ`
+            : al.chart === "spot"
+            ? `${alExLbl} ${alBase} СПОТ`
+            : isAiBot
+            ? `✦ ${alExLbl} ${alBase} ИИ-БОТ`
+            : isRinSig
+            ? `★ ${alExLbl} ${alBase} RinSignal`
+            : `${alExLbl} ${alBase} ${ALERT_CHART_SHORT[al.chart] || al.chart}`;
+        const tag = chartBase + (isAiBot || isRinSig || al.chart === "rsi" || al.chart === "cci" ? ` ${al.tf}` : "");
         const condSym = al.condition === "above" ? "≥" : al.condition === "below" ? "≤" : "↕";
         const cur = alEx === state.exchange && alSym === state.symbol ? getLiveMetricForAlertChart(al.chart) : null;
         let distHtml = "";
-        if (!isRinSig && cur !== null && cur !== 0 && (al.chart === "futures" || al.chart === "spot" || al.chart === "oi")) {
+        if (!isAiBot && !isRinSig && cur !== null && cur !== 0 && (al.chart === "futures" || al.chart === "spot" || al.chart === "oi")) {
           const pct = ((al.target - cur) / cur) * 100;
           distHtml = `<span class="alert-dist-pill">${pct >= 0 ? "+" : ""}${pct.toFixed(2)}%</span>`;
         }
-        const mainText = isRinSig
+        const minThr = Number(al.target || 7.5);
+        const tierLbl = minThr >= 8.1 ? "Снайпер" : minThr >= 7.4 ? "A+" : "A";
+        const mainText = isAiBot
+          ? `${AIBOT_COND_LABELS[al.condition] || "ЛОНГ / ШОРТ"} • ${tierLbl} ≥${minThr.toFixed(1)}`
+          : isRinSig
           ? (RINSIG_COND_LABELS[al.condition] || RINSIG_COND_LABELS.signal_both)
           : `${condSym} ${fmtAlertVal(al.chart, al.target)}`;
         const statusCls = al.active ? "active" : "done";
@@ -7175,14 +7265,27 @@
           ? `Сработало (${al.triggered_count})`
           : "Пауза";
         const itemCls = [
+          isAiBot ? "aibot" : "",
           isRinSig ? "rinsig" : "",
           al.active ? "" : al.triggered_count > 0 ? "triggered paused" : "paused",
         ].filter(Boolean).join(" ");
         const subNote = al.note
           ? escapeHtml(al.note)
+          : isAiBot
+          ? "Высокий профит / низкий риск • по закрытию свечи"
           : isRinSig
           ? "По закрытию свечи (без перерисовки)"
           : "Без заметки";
+        const lp = al.last_ai_plan;
+        const aiPlanHtml = lp
+          ? `<div class="alert-ai-plan-row">
+               <span class="alert-ai-plan-summary">${escapeHtml(lp.verdict || "")} ${Number(lp.confidence || 0).toFixed(1)}/10 • Вход ${escapeHtml(lp.entry_zone || fmtPrice(lp.entry))} • R/R 1:${Number(lp.rr || 0).toFixed(2)}</span>
+               <div class="alert-item-actions">
+                 <button type="button" class="ai-toast-btn primary" data-aact="ai-plot">На график</button>
+                 <button type="button" class="ai-toast-btn" data-aact="ai-open">Разбор</button>
+               </div>
+             </div>`
+          : "";
 
         return `
           <div class="alert-item ${itemCls}" data-aid="${escapeHtml(al.id)}">
@@ -7201,6 +7304,7 @@
               <span class="alert-item-note">${subNote}</span>
               <span class="alert-status-tag ${statusCls}">${escapeHtml(statusTxt)}</span>
             </div>
+            ${aiPlanHtml}
           </div>
         `;
       })
@@ -7283,6 +7387,7 @@
     if (chip.dataset.ctf && $("alert-tf")) $("alert-tf").value = chip.dataset.ctf;
     if (chip.dataset.cval !== "" && $("alert-target")) $("alert-target").value = chip.dataset.cval;
     if ($("alert-condition") && chip.dataset.ccond) $("alert-condition").value = chip.dataset.ccond;
+    if (chip.dataset.caimin && $("alert-ai-min")) $("alert-ai-min").value = chip.dataset.caimin;
   });
 
   const soundToggle = $("alert-sound-toggle");
@@ -7347,11 +7452,12 @@
       return;
     }
     const chartKey = $("alert-chart").value;
+    const isAiBot = chartKey === "ai_bot";
     const isRinSig = chartKey === "rinsignal";
     const tfVal = $("alert-tf")?.value || state.tf;
     const cond = $("alert-condition").value;
-    const targetNum = isRinSig ? 0 : Number($("alert-target").value);
-    if (!isRinSig && !Number.isFinite(targetNum)) {
+    const targetNum = isAiBot ? Number($("alert-ai-min")?.value || 7.5) : isRinSig ? 0 : Number($("alert-target").value);
+    if (!isAiBot && !isRinSig && !Number.isFinite(targetNum)) {
       showPwaToast("Укажите корректное числовое значение отметки.");
       return;
     }
@@ -7379,7 +7485,9 @@
 
     if ($("alert-target")) $("alert-target").value = "";
     if ($("alert-note")) $("alert-note").value = "";
-    const toastMsg = isRinSig
+    const toastMsg = isAiBot
+      ? `✦ ИИ-Бот включён для ${state.exchange.toUpperCase()} ${state.base} (${tfVal}, ≥${targetNum.toFixed(1)})! Пришлём точку входа, SL и TP при A+ сетапе.`
+      : isRinSig
       ? `🔔 Пуш ★ ${state.exchange.toUpperCase()} ${state.base} RinSignal Pro (${tfVal}) добавлен! Ждём подтверждённый сигнал по закрытию свечи.`
       : `🔔 Уведомление добавлено: ${state.exchange.toUpperCase()} ${state.base} ${ALERT_CHART_SHORT[chartKey]} ${fmtAlertVal(chartKey, targetNum)}`;
     showPwaToast(toastMsg);
@@ -7405,6 +7513,13 @@
     } else if (act === "toggle") {
       const found = userAlerts.find((a) => a.id === aid);
       if (found) found.active = !found.active;
+    } else if (act === "ai-plot" || act === "ai-open") {
+      const found = userAlerts.find((a) => a.id === aid);
+      if (found && found.last_ai_plan) {
+        openAlertsDrawer(false);
+        openAiPlanFromAlert(found.last_ai_plan, act === "ai-plot");
+      }
+      return;
     }
     saveAlertsLocal();
     syncAlertsToServer();
@@ -9319,6 +9434,7 @@
     const aSel = $("alert-chart");
     if (aSel) {
       const optMap = {
+        ai_bot: `✦ ${base} ИИ-Бот (A+ точки входа)`,
         rinsignal: `★ ${base} RinSignal Pro (Точки входа)`,
         futures: `${base} Фьючерсы`,
         spot: `${base} Спот`,
@@ -11409,6 +11525,140 @@
     } catch (_) {}
   }
 
+  let aiBotSelectedMin = 7.5;
+  let aiBotSelectedSide = "ai_both";
+
+  function findAiBotAlert(ex = state.exchange, sym = state.symbol, tf = state.tf) {
+    return userAlerts.find(
+      (a) =>
+        a.chart === "ai_bot" &&
+        (a.exchange || "mexc").toLowerCase() === String(ex || "mexc").toLowerCase() &&
+        (a.symbol || "BTC_USDT").toUpperCase() === String(sym || "BTC_USDT").toUpperCase() &&
+        (a.tf || "1h") === String(tf || "1h")
+    );
+  }
+
+  function isPushReadyNow() {
+    if (hasAndroidNativePush()) {
+      try {
+        return String(window.RinAndroid.getNotificationPermission() || "") === "granted";
+      } catch (_) {
+        return false;
+      }
+    }
+    return Boolean(currentPushSub) || ("Notification" in window && Notification.permission === "granted");
+  }
+
+  function syncAiBotCardUi() {
+    const card = $("ai-bot-sub-card");
+    if (!card) return;
+    const exLbl = (state.exchange || "mexc").toUpperCase();
+    const pairLbl = `${state.base}/USDT`;
+    const curAl = findAiBotAlert(state.exchange, state.symbol, state.tf);
+    const isOn = Boolean(curAl && curAl.active);
+
+    if (curAl) {
+      aiBotSelectedMin = Number(curAl.target || 7.5);
+      aiBotSelectedSide = curAl.condition || "ai_both";
+    }
+
+    card.classList.toggle("is-on", isOn);
+    const tog = $("ai-bot-toggle");
+    if (tog) tog.checked = isOn;
+    $("ai-bot-active-badge")?.classList.toggle("hidden", !isOn);
+
+    const pairEl = $("ai-bot-sub-pair");
+    if (pairEl) {
+      pairEl.textContent = isOn
+        ? `${exLbl} ${pairLbl} • ${state.tf} — мониторинг 24/7 по закрытию свечи`
+        : `${exLbl} ${pairLbl} • ${state.tf} — только сильные A+ входы`;
+    }
+
+    $("ai-bot-min-group")?.querySelectorAll("button[data-aibot-min]").forEach((b) => {
+      b.classList.toggle("active", Math.abs(Number(b.dataset.aibotMin) - aiBotSelectedMin) < 0.05);
+    });
+    $("ai-bot-side-group")?.querySelectorAll("button[data-aibot-side]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.aibotSide === aiBotSelectedSide);
+    });
+
+    const totalBots = userAlerts.filter((a) => a.chart === "ai_bot" && a.active).length;
+    const manageBtn = $("btn-ai-bot-manage");
+    if (manageBtn) manageBtn.textContent = `Мои боты (${totalBots}) ↗`;
+
+    const pushBtn = $("btn-ai-bot-push");
+    if (pushBtn) {
+      pushBtn.classList.toggle("hidden", !isOn || isPushReadyNow());
+    }
+
+    const stEl = $("ai-bot-status-txt");
+    const stRow = stEl?.parentElement;
+    if (stEl) {
+      const sn = aiLastResult && aiLastKey === `${state.exchange}:${state.symbol}:${state.tf}` ? aiLastResult.sniper : null;
+      if (sn) {
+        const passes = Boolean(sn.qualified) && Number(sn.confidence || 0) >= aiBotSelectedMin;
+        if (stRow) stRow.classList.toggle("ready", passes);
+        if (passes) {
+          stEl.textContent = `Сильный сетап ${sn.grade} (${Number(sn.confidence).toFixed(1)}/10, факторов: ${sn.aligned_pillars}) — проходит порог ≥${aiBotSelectedMin.toFixed(1)}!`;
+        } else {
+          const reason = sn.block_reason ? ` (${sn.block_reason})` : "";
+          stEl.textContent = isOn
+            ? `Бот активен: сейчас ${Number(sn.confidence || 0).toFixed(1)}/10 < порога ${aiBotSelectedMin.toFixed(1)}${reason} — ждём чистую A+ точку.`
+            : `Сейчас ${Number(sn.confidence || 0).toFixed(1)}/10${reason}. Включите бота — он поймает чистую A+ точку.`;
+        }
+      } else {
+        if (stRow) stRow.classList.remove("ready");
+        stEl.textContent = isOn
+          ? `Бот следит за ${pairLbl} (${state.tf}): пришлёт вход, SL, TP1/TP2 и разбор при силе ≥${aiBotSelectedMin.toFixed(1)}/10.`
+          : "Включите тумблер — бот пришлёт точку входа, SL и TP при появлении сильного A+ сетапа.";
+      }
+    }
+  }
+
+  function upsertCurrentAiBotAlert(turnOn) {
+    const existing = findAiBotAlert(state.exchange, state.symbol, state.tf);
+    if (!turnOn) {
+      if (existing) {
+        existing.active = false;
+        saveAlertsLocal();
+        syncAlertsToServer();
+        showPwaToast(`ИИ-Бот для ${state.base}/USDT (${state.tf}) поставлен на паузу`);
+      }
+      return;
+    }
+    if (existing) {
+      existing.active = true;
+      existing.target = aiBotSelectedMin;
+      existing.condition = aiBotSelectedSide;
+      existing.repeat = true;
+    } else {
+      if (userAlerts.length >= MAX_ALERTS) {
+        showPwaToast(`Достигнут лимит ${MAX_ALERTS} уведомлений — удалите ненужные.`);
+        syncAiBotCardUi();
+        return;
+      }
+      userAlerts.unshift({
+        id: "al_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 6),
+        exchange: state.exchange,
+        symbol: state.symbol,
+        chart: "ai_bot",
+        tf: state.tf,
+        condition: aiBotSelectedSide,
+        target: aiBotSelectedMin,
+        repeat: true,
+        note: "",
+        active: true,
+        triggered_count: 0,
+        last_triggered_ts: 0,
+        created_at: Math.floor(Date.now() / 1000),
+      });
+    }
+    saveAlertsLocal();
+    syncAlertsToServer();
+    showPwaToast(
+      `✦ ИИ-Бот включён: ${state.exchange.toUpperCase()} ${state.base} (${state.tf}, ≥${aiBotSelectedMin.toFixed(1)}/10). Ждём сильный A+ вход!`
+    );
+  }
+
   function syncAiDrawerLabels() {
     const exLbl = (state.exchange || "mexc").toUpperCase();
     const pairLbl = `${state.base}/USDT`;
@@ -11422,6 +11672,7 @@
     const keyInp = $("ai-api-key");
     if (provSel && document.activeElement !== provSel) provSel.value = aiCfg.provider || "auto";
     if (keyInp && document.activeElement !== keyInp) keyInp.value = aiCfg.apiKey || "";
+    syncAiBotCardUi();
   }
 
   async function checkAiServerStatus() {
@@ -11568,6 +11819,7 @@
     `;
 
     $("btn-ai-plot-plan")?.addEventListener("click", () => plotAiPlanOnChart(res));
+    syncAiBotCardUi();
   }
 
   async function runAiAnalysis(customQuestion = null) {
@@ -11618,7 +11870,7 @@
     }
   }
 
-  function openAiDrawer(open) {
+  function openAiDrawer(open, skipAutoRun = false) {
     $("ai-backdrop")?.classList.toggle("is-open", open);
     $("ai-drawer")?.classList.toggle("is-open", open);
     $("tvb-ai")?.classList.toggle("active", open);
@@ -11632,11 +11884,47 @@
       syncAiDrawerLabels();
       checkAiServerStatus();
       const curKey = `${state.exchange}:${state.symbol}:${state.tf}`;
-      if (!aiLastResult || aiLastKey !== curKey) {
+      if (!skipAutoRun && (!aiLastResult || aiLastKey !== curKey)) {
         runAiAnalysis("");
       }
     }
   }
+
+  $("ai-bot-toggle")?.addEventListener("change", (e) => {
+    upsertCurrentAiBotAlert(Boolean(e.target.checked));
+  });
+  $("ai-bot-min-group")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-aibot-min]");
+    if (!btn) return;
+    aiBotSelectedMin = Number(btn.dataset.aibotMin || 7.5);
+    const existing = findAiBotAlert(state.exchange, state.symbol, state.tf);
+    if (existing && existing.active) {
+      existing.target = aiBotSelectedMin;
+      saveAlertsLocal();
+      syncAlertsToServer();
+    } else {
+      syncAiBotCardUi();
+    }
+  });
+  $("ai-bot-side-group")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-aibot-side]");
+    if (!btn) return;
+    aiBotSelectedSide = btn.dataset.aibotSide || "ai_both";
+    const existing = findAiBotAlert(state.exchange, state.symbol, state.tf);
+    if (existing && existing.active) {
+      existing.condition = aiBotSelectedSide;
+      saveAlertsLocal();
+      syncAlertsToServer();
+    } else {
+      syncAiBotCardUi();
+    }
+  });
+  $("btn-ai-bot-push")?.addEventListener("click", () => enablePhonePush());
+  $("btn-ai-bot-manage")?.addEventListener("click", () => {
+    alertFilter = "osc";
+    $("alerts-filter-group")?.querySelectorAll("button").forEach((b) => b.classList.toggle("active", b.dataset.afilt === "osc"));
+    openAlertsDrawer(true, "ai_bot");
+  });
 
   $("btn-ai-open")?.addEventListener("click", () => openAiDrawer(true));
   $("btn-ai-close")?.addEventListener("click", () => openAiDrawer(false));

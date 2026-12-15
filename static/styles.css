@@ -6077,7 +6077,176 @@ html.theme-light .draw-floating-bar {
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+.ai-scroll-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
   padding: 12px 14px 20px !important;
+}
+
+/* v64: 1-Click Per-Coin AI Sniper Bot Notification Card & Interactive Toasts */
+.ai-bot-sub-card {
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 11px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  transition: border-color 0.16s ease;
+}
+
+.ai-bot-sub-card.is-on {
+  border-color: var(--mono-btn-border-hi, var(--text));
+}
+
+.ai-bot-sub-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.ai-bot-sub-title-wrap {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ai-bot-sub-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.ai-bot-active-badge {
+  font-size: 9.5px;
+  font-weight: 800;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--mono-active-bg);
+  color: var(--mono-active-fg);
+  letter-spacing: 0.03em;
+}
+
+.ai-bot-sub-pair {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ai-bot-opts-grid {
+  display: grid;
+  grid-template-columns: 1.25fr 1fr;
+  gap: 8px;
+}
+
+.ai-bot-opt-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.ai-bot-opt-lbl {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.ai-bot-seg {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.ai-bot-seg .btn-seg {
+  padding: 4px 3px;
+  font-size: 10.5px;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.ai-bot-status-row {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--muted);
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+}
+
+.ai-bot-status-row.ready {
+  color: var(--text);
+  border-color: var(--bull);
+}
+
+.ai-bot-foot-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ai-bot-foot-row .btn-action.sm {
+  height: 28px;
+  padding: 0 10px;
+  font-size: 11px;
+}
+
+.ai-toast-actions,
+.alert-ai-plan-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border);
+  flex-wrap: wrap;
+}
+
+.ai-toast-btn {
+  border: 1px solid var(--mono-btn-border);
+  background: var(--mono-btn-bg);
+  color: var(--mono-btn-fg);
+  border-radius: 7px;
+  padding: 4px 9px;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.ai-toast-btn.primary {
+  background: var(--mono-active-bg);
+  color: var(--mono-active-fg);
+  border-color: var(--mono-active-bg);
+}
+
+.alert-ai-plan-summary {
+  font-size: 10.5px;
+  color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.alert-item.aibot {
+  border-left: 3px solid var(--mono-active-bg, var(--text));
+}
+
+@media (max-width: 420px) {
+  .ai-bot-opts-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 .ai-welcome-card {
