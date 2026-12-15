@@ -53,6 +53,7 @@ except ImportError:
 import aiohttp
 from aiohttp import WSMsgType, web
 
+from ai_analyst import analyze_with_ai, build_market_brief, get_server_llm_status
 from analyzer import MarketAnalyzer, _round_px
 from mexc_client import (
     FUNDING_TF_CONFIG,
@@ -897,6 +898,94 @@ class RadarServer:
         data = await self.news.get_news_bundle(self._http_session, symbol=sym)
         return web.Response(text=fast_dumps(data), content_type="application/json")
 
+    async def handle_ai_status(self, request: web.Request) -> web.Response:
+        """Report whether a server-side LLM API key is configured (never exposes keys)."""
+        resp = web.Response(
+            text=fast_dumps({"ok": True, "server_llm": get_server_llm_status()}),
+            content_type="application/json",
+        )
+        resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+        return resp
+
+    async def handle_ai_analyze(self, request: web.Request) -> web.Response:
+        """Run full multi-factor AI Quant + optional LLM (Gemini/Groq/OpenAI) trade analysis."""
+        try:
+            body = fast_loads(await request.read())
+            if not isinstance(body, dict):
+                body = {}
+        except Exception:
+            return web.Response(
+                status=400,
+                text=fast_dumps({"ok": False, "error": "Invalid JSON body"}),
+                content_type="application/json",
+            )
+
+        ex = normalize_exchange(body.get("exchange"))
+        sym = self._resolve_symbol(body.get("symbol"), ex)
+        tf = str(body.get("tf") or "1h")
+        if tf not in TF_SECONDS:
+            tf = "1h"
+        provider = str(body.get("provider") or "auto")[:24]
+        api_key = str(body.get("api_key") or "").strip()[:240]
+        question = str(body.get("question") or "").strip()[:500]
+
+        eng = await self.get_engine(sym, initial_tf=tf, exchange=ex)
+        candles, structure, liquidity, dominance, oi_series = await self._compute_view(
+            eng, tf, "futures", force_structure=False
+        )
+        if not candles or len(candles) < 30:
+            return web.Response(
+                text=fast_dumps({
+                    "ok": False,
+                    "error": "Недостаточно свечей для анализа — подождите 2 секунды и повторите.",
+                }),
+                content_type="application/json",
+            )
+
+        fut_price = float(eng.feed.fut_ticker.get("price") or candles[-1]["close"])
+        oi_chart = eng.analyzer.compute_oi_chart(candles, oi_series, fut_price)
+        rinsig = eng.analyzer.compute_rinsignal_pro(candles)
+        try:
+            news_payload = (
+                await asyncio.wait_for(self.news.get_news_bundle(self._http_session, symbol=eng.symbol), timeout=4.0)
+                if (self._http_session and not self._http_session.closed)
+                else {"past": [], "upcoming": []}
+            )
+        except Exception:
+            news_payload = {"past": [], "upcoming": []}
+
+        brief = build_market_brief(
+            exchange=eng.exchange,
+            symbol=eng.symbol,
+            base=eng.base,
+            tf=tf,
+            candles=candles,
+            fut_ticker=eng.feed.fut_ticker,
+            spot_ticker=eng.feed.spot_ticker if eng.feed.has_spot else {},
+            structure=structure,
+            liquidity=liquidity,
+            dominance=dominance,
+            oi_chart=oi_chart,
+            rinsig=rinsig,
+            news_payload=news_payload,
+        )
+        result = await analyze_with_ai(
+            self._http_session,
+            brief,
+            provider=provider,
+            api_key=api_key,
+            question=question,
+        )
+        result["exchange"] = eng.exchange
+        result["symbol"] = eng.symbol
+        result["base"] = eng.base
+        result["tf"] = tf
+        result["price"] = brief["price"]
+        result["price_fmt"] = brief["price_fmt"]
+        resp = web.Response(text=fast_dumps(result), content_type="application/json")
+        resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+        return resp
+
     async def handle_vapid_key(self, request: web.Request) -> web.Response:
         return web.Response(
             text=fast_dumps({"publicKey": self.alerts.vapid.public_key_b64}),
@@ -1103,6 +1192,8 @@ def create_app() -> web.Application:
     app.router.add_get("/api/history", radar.handle_history)
     app.router.add_get("/api/funding", radar.handle_funding)
     app.router.add_get("/api/news", radar.handle_news)
+    app.router.add_get("/api/ai/status", radar.handle_ai_status)
+    app.router.add_post("/api/ai/analyze", radar.handle_ai_analyze)
     app.router.add_get("/api/push/vapid-key", radar.handle_vapid_key)
     app.router.add_post("/api/alerts/sync", radar.handle_alerts_sync)
     app.router.add_get("/api/alerts/poll", radar.handle_alerts_poll)
