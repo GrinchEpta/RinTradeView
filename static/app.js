@@ -69,6 +69,8 @@
     fvgData: { gaps: [], sweeps: [] },
     keyLevelsData: null,
     smartSlData: null,
+    rinAiData: null,
+    rinAiCacheKey: "",
     rinSigShowBtcArrows: true,
     loadedTf: "1h",
     events: [],
@@ -639,6 +641,11 @@
     smartSlColor: "#ef4444",
     smartTpColor: "#10b981",
     smartSlAlpha: 14,
+    // v62: RinAI Quant Walk-Forward ML Indicator
+    rinaiLong: "#06b6d4",
+    rinaiShort: "#f43f5e",
+    rinaiMinConf: 62,
+    rinaiShowPlan: 1,
   };
 
   function canvasDash(styleVal) {
@@ -663,6 +670,7 @@
     "macdHistUp", "macdHistDown", "sqzUpColor", "sqzDownColor", "sqzOnColor", "sqzOffColor",
     "atrStopUpColor", "atrStopDownColor", "deltaUpColor", "deltaDownColor",
     "smartSlMode", "smartSlBuf", "smartSlRr",
+    "rinaiMinConf", "rinaiShowPlan",
   ]);
 
   function loadTheme() {
@@ -1900,6 +1908,9 @@
     }
     if (activeInds.smartsl && typeof drawSmartSlTpOverlay === "function") {
       drawSmartSlTpOverlay(overlayCtx, plotW, plotH);
+    }
+    if (activeInds.rinai && typeof drawRinAiOverlay === "function") {
+      drawRinAiOverlay(overlayCtx, plotW, plotH);
     }
 
     // 1. Order Book Liquidity Heatmap Bars (sleek narrow ribbon hugging the far-right edge!)
@@ -5919,6 +5930,7 @@
         return;
       }
       if (typeof openNewsDrawer === "function") openNewsDrawer(false);
+      if (typeof openAiDrawer === "function") openAiDrawer(false);
       if (typeof hideChartNewsTooltip === "function") hideChartNewsTooltip();
       setDrawTool("cursor");
     } else if ((e.key === "Delete" || e.key === "Backspace") && state.selectedDrawId) {
@@ -6231,6 +6243,7 @@
       openInstallDrawer(false);
       openCoinDrawer(false);
       if (typeof openNewsDrawer === "function") openNewsDrawer(false);
+      if (typeof openAiDrawer === "function") openAiDrawer(false);
     }
     $("theme-backdrop")?.classList.toggle("is-open", open);
     $("theme-drawer")?.classList.toggle("is-open", open);
@@ -7214,6 +7227,7 @@
       openInstallDrawer(false);
       openCoinDrawer(false);
       if (typeof openNewsDrawer === "function") openNewsDrawer(false);
+      if (typeof openAiDrawer === "function") openAiDrawer(false);
       syncCoinLabelsUi();
       if (presetChart && $("alert-chart")) {
         $("alert-chart").value = presetChart;
@@ -7429,6 +7443,7 @@
     levels: false,
     atrstop: false,
     smartsl: false,
+    rinai: false,
     rinsignal: false,
     rsi: true,
     cci: true,
@@ -8231,6 +8246,7 @@
       state.fvgData = activeInds.fvg ? calcFvgAndSweeps(candles) : { gaps: [], sweeps: [] };
       state.keyLevelsData = activeInds.levels ? calcKeyLevels(candles) : null;
       state.smartSlData = activeInds.smartsl ? calcSmartSlTp(candles, state.snapshot?.structure?.zones || []) : null;
+      state.rinAiData = activeInds.rinai ? calcRinAiQuant(candles, incremental) : null;
       if (activeInds.ribbon) {
         const rb = calcTrendRibbon(candles);
         state.ribbonData = rb.cloud;
@@ -8705,6 +8721,15 @@
         { type: "alpha", key: "smartSlAlpha", label: "Прозрачность зон", min: 0, max: 40 },
       ],
     },
+    rinai: {
+      dotKey: "rinaiLong",
+      fields: [
+        { type: "choice", key: "rinaiMinConf", label: "Строгость ML-фильтра", opts: [{ v: 56, txt: "Больше" }, { v: 62, txt: "Баланс" }, { v: 69, txt: "Строго" }] },
+        { type: "choice", key: "rinaiShowPlan", label: "Уровни SL / TP на графике", opts: [{ v: 1, txt: "Вкл" }, { v: 0, txt: "Скрыть" }] },
+        { type: "color", key: "rinaiLong", label: "Метки AI ЛОНГ (◆)" },
+        { type: "color", key: "rinaiShort", label: "Метки AI ШОРТ (◆)" },
+      ],
+    },
   };
 
   function syncIndCfgInputs() {
@@ -8931,6 +8956,7 @@
       openInstallDrawer(false);
       openCoinDrawer(false);
       if (typeof openNewsDrawer === "function") openNewsDrawer(false);
+      if (typeof openAiDrawer === "function") openAiDrawer(false);
       const s = $("ind-search");
       if (s) s.value = "";
       $("btn-ind-search-clear")?.classList.add("hidden");
@@ -9057,6 +9083,11 @@
       // Screenshot-5 Pro Setup: Trend Ribbon + RinSignal Pro (filtered RSI+MACD Long/Short!)
       activeInds.ribbon = true;
       activeInds.rinsignal = true;
+    } else if (setName === "ai") {
+      // ★ RinAI Quant + Smart SL + RinSignal Pro Combo
+      activeInds.rinai = true;
+      activeInds.smartsl = true;
+      activeInds.rinsignal = true;
     } else if (setName === "smc") {
       // Smart Money Confluence Setup: FVG + Sweeps + VPVR + PDH/PDL + Smart SL + ADX + RinSignal Pro
       activeInds.fvg = true;
@@ -9169,6 +9200,7 @@
   });
 
   $("tvb-ind")?.addEventListener("click", () => openIndicatorsDrawer(true));
+  $("tvb-ai")?.addEventListener("click", () => openAiDrawer(true));
   $("tvb-alerts")?.addEventListener("click", () => openAlertsDrawer(true, state.market));
 
   $("mobile-draw-bar")?.addEventListener("click", (e) => {
@@ -9406,6 +9438,7 @@
       openIndicatorsDrawer(false);
       openInstallDrawer(false);
       if (typeof openNewsDrawer === "function") openNewsDrawer(false);
+      if (typeof openAiDrawer === "function") openAiDrawer(false);
       browseExchange = state.exchange;
       syncCoinLabelsUi();
       if (!(coinCatalogs[browseExchange] || []).length) {
@@ -9584,6 +9617,7 @@
       openIndicatorsDrawer(false);
       openCoinDrawer(false);
       if (typeof openNewsDrawer === "function") openNewsDrawer(false);
+      if (typeof openAiDrawer === "function") openAiDrawer(false);
       $("install-native-box")?.classList.toggle("hidden", !deferredInstallPrompt);
       document.querySelectorAll(".install-platform-card, .install-dl-card").forEach((card) => {
         card.classList.toggle("recommended", card.dataset.platform === detectedPlatform);
@@ -10362,6 +10396,390 @@
   }
 
   // ------------------------------------------------------------------
+  // ★ RinAI Quant — Strictly Walk-Forward 6-Feature k-NN ML Indicator (v62)
+  // Zero look-ahead bias • Zero repainting on closed candles • Works on all coins/TFs
+  // ------------------------------------------------------------------
+  function calcRinAiQuant(candles, isIncremental = false) {
+    const n = candles ? candles.length : 0;
+    if (n < 95) return null;
+
+    const minConf = Math.max(50, Math.min(78, Number(theme.rinaiMinConf ?? 62)));
+    const cacheKey = `${state.exchange}:${state.symbol}:${state.tf}:${n}:${candles[0].time}:${minConf}`;
+
+    const closes = new Float64Array(n);
+    const highs = new Float64Array(n);
+    const lows = new Float64Array(n);
+    const opens = new Float64Array(n);
+    for (let i = 0; i < n; i++) {
+      closes[i] = Number(candles[i].close) || 0;
+      highs[i] = Number(candles[i].high) || 0;
+      lows[i] = Number(candles[i].low) || 0;
+      opens[i] = Number(candles[i].open) || 0;
+    }
+
+    const emaArr = (arr, period) => {
+      const out = new Float64Array(n);
+      const k = 2 / (period + 1);
+      out[0] = arr[0];
+      for (let i = 1; i < n; i++) out[i] = arr[i] * k + out[i - 1] * (1 - k);
+      return out;
+    };
+
+    const ema20 = emaArr(closes, 20);
+    const ema50 = emaArr(closes, 50);
+    const ema12 = emaArr(closes, 12);
+    const ema26 = emaArr(closes, 26);
+    const macdL = new Float64Array(n);
+    for (let i = 0; i < n; i++) macdL[i] = ema12[i] - ema26[i];
+    const macdSig = emaArr(macdL, 9);
+    const macdH = new Float64Array(n);
+    for (let i = 0; i < n; i++) macdH[i] = macdL[i] - macdSig[i];
+
+    const atr = new Float64Array(n);
+    atr[0] = Math.max(highs[0] - lows[0], closes[0] * 0.003, 1e-12);
+    for (let i = 1; i < n; i++) {
+      const tr = Math.max(highs[i] - lows[i], Math.abs(highs[i] - closes[i - 1]), Math.abs(lows[i] - closes[i - 1]));
+      atr[i] = i <= 14 ? tr : (atr[i - 1] * 13 + tr) / 14;
+    }
+
+    const rsi = new Float64Array(n);
+    rsi.fill(50);
+    let ag = 0, al = 0;
+    for (let i = 1; i < 15; i++) {
+      const d = closes[i] - closes[i - 1];
+      if (d > 0) ag += d; else al -= d;
+    }
+    ag /= 14; al /= 14;
+    for (let i = 14; i < n; i++) {
+      if (i > 14) {
+        const d = closes[i] - closes[i - 1];
+        ag = (ag * 13 + (d > 0 ? d : 0)) / 14;
+        al = (al * 13 + (d < 0 ? -d : 0)) / 14;
+      }
+      rsi[i] = al <= 1e-12 ? (ag > 0 ? 100 : 50) : 100 - 100 / (1 + ag / al);
+    }
+
+    // Build normalized 6-feature matrix (stride 6)
+    const feats = new Float64Array(n * 6);
+    for (let i = 0; i < n; i++) {
+      const a = Math.max(atr[i], closes[i] * 0.002, 1e-12);
+      const rng = Math.max(highs[i] - lows[i], 1e-12);
+      const o = i * 6;
+      feats[o]     = Math.max(-3, Math.min(3, (closes[i] - ema50[i]) / a)) / 3;
+      feats[o + 1] = Math.max(-3, Math.min(3, (ema20[i] - ema50[i]) / a)) / 3;
+      feats[o + 2] = (rsi[i] - 50) / 25;
+      feats[o + 3] = (rsi[i] - rsi[Math.max(0, i - 3)]) / 15;
+      feats[o + 4] = Math.max(-2, Math.min(2, macdH[i] / Math.max(a * 0.35, 1e-12))) / 2;
+      feats[o + 5] = (closes[i] - opens[i]) / rng;
+    }
+
+    // Precompute honest historical TP(1.6 ATR) vs SL(1.05 ATR) outcomes within 12 bars
+    const horizon = 12;
+    const longLab = new Int8Array(n);
+    const shortLab = new Int8Array(n);
+    for (let j = 45; j < n - horizon; j++) {
+      const aj = Math.max(atr[j], closes[j] * 0.002, 1e-12);
+      const lTp = closes[j] + 1.6 * aj;
+      const lSl = closes[j] - 1.05 * aj;
+      const sTp = closes[j] - 1.6 * aj;
+      const sSl = closes[j] + 1.05 * aj;
+      let lw = 0, sw = 0;
+      const mEnd = Math.min(n, j + horizon + 1);
+      for (let m = j + 1; m < mEnd; m++) {
+        if (lw === 0) {
+          if (lows[m] <= lSl) lw = -1;
+          else if (highs[m] >= lTp) lw = 1;
+        }
+        if (sw === 0) {
+          if (highs[m] >= sSl) sw = -1;
+          else if (lows[m] <= sTp) sw = 1;
+        }
+        if (lw !== 0 && sw !== 0) break;
+      }
+      longLab[j] = lw;
+      shortLab[j] = sw;
+    }
+
+    // Fast Gaussian-weighted k-NN query using ONLY strictly finished past samples [jStart .. i-horizon-1]
+    const knnQuery = (idx) => {
+      const endJ = idx - horizon;
+      const startJ = Math.max(50, idx - 185);
+      if (endJ - startJ < 24) return { pLong: 50, pShort: 50 };
+      const oi = idx * 6;
+      const f0 = feats[oi], f1 = feats[oi + 1], f2 = feats[oi + 2];
+      const f3 = feats[oi + 3], f4 = feats[oi + 4], f5 = feats[oi + 5];
+      let wTot = 0, wL = 0, wS = 0;
+      // Keep Gaussian weights focused on similar market regimes (d2 <= 2.4)
+      for (let j = startJ; j < endJ; j++) {
+        const oj = j * 6;
+        const d0 = f0 - feats[oj];
+        const d1 = f1 - feats[oj + 1];
+        const d2 = f2 - feats[oj + 2];
+        const d3 = f3 - feats[oj + 3];
+        const d4 = f4 - feats[oj + 4];
+        const d5 = f5 - feats[oj + 5];
+        const dist2 = d0 * d0 + d1 * d1 + d2 * d2 + d3 * d3 + d4 * d4 + d5 * d5;
+        if (dist2 > 2.6) continue;
+        const w = Math.exp(-dist2 / 1.35);
+        wTot += w;
+        if (longLab[j] === 1) wL += w;
+        if (shortLab[j] === 1) wS += w;
+      }
+      if (wTot < 1.2) return { pLong: 50, pShort: 50 };
+      return {
+        pLong: Math.round((100 * wL) / wTot),
+        pShort: Math.round((100 * wS) / wTot),
+      };
+    };
+
+    // Fast path on live 250ms ticks: reuse cached historical signals, only refresh live bar!
+    if (isIncremental && state.rinAiData && state.rinAiCacheKey === cacheKey) {
+      const liveProb = knnQuery(n - 1);
+      state.rinAiData.liveLongPct = liveProb.pLong;
+      state.rinAiData.liveShortPct = liveProb.pShort;
+      return state.rinAiData;
+    }
+
+    const signals = [];
+    let lastLong = -999;
+    let lastShort = -999;
+    const walkStart = Math.max(88, n - 260);
+    // Signals strictly on CLOSED bars (i <= n - 2) so they never repaint!
+    for (let i = walkStart; i < n - 1; i++) {
+      const { pLong, pShort } = knnQuery(i);
+      const a = Math.max(atr[i], closes[i] * 0.002, 1e-12);
+      const bullCandle = closes[i] > opens[i];
+      const bearCandle = closes[i] < opens[i];
+      const trendOkL = ema20[i] >= ema50[i] * 0.992 || rsi[i] <= 42;
+      const trendOkS = ema20[i] <= ema50[i] * 1.008 || rsi[i] >= 58;
+
+      if (pLong >= minConf && (pLong - pShort) >= 16 && bullCandle && trendOkL && (i - lastLong) >= 12) {
+        lastLong = i;
+        const sl = closes[i] - 1.15 * a;
+        const tp1 = closes[i] + 1.8 * a;
+        const tp2 = closes[i] + 2.9 * a;
+        let outcome = "open";
+        const mEnd = Math.min(n, i + 25);
+        for (let m = i + 1; m < mEnd; m++) {
+          if (lows[m] <= sl) { outcome = "loss"; break; }
+          if (highs[m] >= tp1) { outcome = "win"; break; }
+        }
+        signals.push({
+          barIdx: i,
+          time: candles[i].time,
+          side: "long",
+          price: closes[i],
+          low: lows[i],
+          high: highs[i],
+          conf: pLong,
+          sl,
+          tp1,
+          tp2,
+          rr: 1.57,
+          outcome,
+        });
+      } else if (pShort >= minConf && (pShort - pLong) >= 16 && bearCandle && trendOkS && (i - lastShort) >= 12) {
+        lastShort = i;
+        const sl = closes[i] + 1.15 * a;
+        const tp1 = closes[i] - 1.8 * a;
+        const tp2 = closes[i] - 2.9 * a;
+        let outcome = "open";
+        const mEnd = Math.min(n, i + 25);
+        for (let m = i + 1; m < mEnd; m++) {
+          if (highs[m] >= sl) { outcome = "loss"; break; }
+          if (lows[m] <= tp1) { outcome = "win"; break; }
+        }
+        signals.push({
+          barIdx: i,
+          time: candles[i].time,
+          side: "short",
+          price: closes[i],
+          low: lows[i],
+          high: highs[i],
+          conf: pShort,
+          sl,
+          tp1,
+          tp2,
+          rr: 1.57,
+          outcome,
+        });
+      }
+    }
+
+    const closedSigs = signals.filter((s) => s.outcome === "win" || s.outcome === "loss");
+    const wins = closedSigs.filter((s) => s.outcome === "win").length;
+    const winrate = closedSigs.length >= 2 ? Math.round((100 * wins) / closedSigs.length) : null;
+
+    const liveProb = knnQuery(n - 1);
+    const lastSig = signals.length ? signals[signals.length - 1] : null;
+    const lastBarAge = lastSig ? (n - 1 - lastSig.barIdx) : 999;
+
+    let activePlan = null;
+    if (lastSig && lastBarAge <= 18 && lastSig.outcome === "open") {
+      activePlan = {
+        side: lastSig.side,
+        entry: lastSig.price,
+        sl: lastSig.sl,
+        tp1: lastSig.tp1,
+        tp2: lastSig.tp2,
+        conf: lastSig.conf,
+        barIdx: lastSig.barIdx,
+      };
+    }
+
+    state.rinAiCacheKey = cacheKey;
+    return {
+      signals,
+      wins,
+      total: closedSigs.length,
+      winrate,
+      liveLongPct: liveProb.pLong,
+      liveShortPct: liveProb.pShort,
+      activePlan,
+    };
+  }
+
+  function drawRinAiOverlay(ctx, plotW, plotH) {
+    const data = state.rinAiData;
+    const candles = state.candles;
+    if (!data || !candles.length) return;
+
+    const colLong = theme.rinaiLong || "#06b6d4";
+    const colShort = theme.rinaiShort || "#f43f5e";
+    const isCompact = plotW < 520;
+    const isLight = isLightHex(theme.btcBg || theme.appBg || "#0c111b");
+    const meta = getTargetMeta("btc");
+
+    ctx.save();
+
+    // 1. Minimalist glowing diamond markers (◆) on closed-candle ML entries
+    const totalSigs = data.signals.length;
+    for (let idx = 0; idx < totalSigs; idx++) {
+      const sig = data.signals[idx];
+      const x = dataTimeToX(meta, sig.time);
+      if (x === null || !Number.isFinite(x) || x < -12 || x > plotW + 12) continue;
+
+      const isLong = sig.side === "long";
+      const anchorY = candleSeries.priceToCoordinate(isLong ? sig.low : sig.high);
+      if (anchorY === null) continue;
+      const y = isLong ? Math.min(plotH - 12, anchorY + 13) : Math.max(12, anchorY - 13);
+      const col = isLong ? colLong : colShort;
+      const r = sig.conf >= 70 ? (isCompact ? 4.4 : 5.2) : (isCompact ? 3.5 : 4.2);
+
+      // Subtle outer diamond halo for high-confidence ML signals
+      if (sig.conf >= 70) {
+        ctx.beginPath();
+        ctx.moveTo(x, y - r - 3);
+        ctx.lineTo(x + r + 3, y);
+        ctx.lineTo(x, y + r + 3);
+        ctx.lineTo(x - r - 3, y);
+        ctx.closePath();
+        ctx.strokeStyle = hexToRgba(col, 0.45);
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+      }
+
+      // Crisp filled diamond ◆
+      ctx.beginPath();
+      ctx.moveTo(x, y - r);
+      ctx.lineTo(x + r, y);
+      ctx.lineTo(x, y + r);
+      ctx.lineTo(x - r, y);
+      ctx.closePath();
+      ctx.fillStyle = col;
+      ctx.fill();
+      ctx.strokeStyle = isLight ? "#ffffff" : "#0b1120";
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      // Tiny confidence % only for the 3 newest setups on desktop
+      if (!isCompact && idx >= totalSigs - 3) {
+        ctx.font = "700 9px ui-monospace, Consolas, monospace";
+        ctx.fillStyle = col;
+        ctx.textAlign = "center";
+        ctx.textBaseline = isLong ? "top" : "bottom";
+        ctx.fillText(`${sig.conf}%`, x, isLong ? y + r + 3 : y - r - 3);
+      }
+    }
+
+    // 2. Optional active ML SL / TP dashed lines on right side of chart
+    if (Number(theme.rinaiShowPlan ?? 1) === 1 && data.activePlan) {
+      const p = data.activePlan;
+      const startXRaw = dataTimeToX(meta, candles[Math.max(0, p.barIdx)].time);
+      const x0 = startXRaw !== null && Number.isFinite(startXRaw)
+        ? Math.max(10, Math.min(plotW - 70, startXRaw))
+        : Math.max(10, plotW * 0.68);
+      const drawAiLvl = (price, color, tag) => {
+        const y = candleSeries.priceToCoordinate(price);
+        if (y === null || y < 10 || y > plotH - 16) return;
+        ctx.save();
+        ctx.strokeStyle = hexToRgba(color, 0.85);
+        ctx.lineWidth = 1.25;
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        ctx.moveTo(x0, Math.round(y) + 0.5);
+        ctx.lineTo(plotW, Math.round(y) + 0.5);
+        ctx.stroke();
+        ctx.restore();
+
+        ctx.font = isCompact ? "700 8.5px ui-monospace, Consolas, monospace" : "700 9.5px ui-monospace, Consolas, monospace";
+        const lbl = `${tag} ${fmtPrice(price)}`;
+        const bw = ctx.measureText(lbl).width + 10;
+        const bh = 15;
+        const bx = Math.max(6, plotW - bw - 6);
+        const by = Math.max(4, Math.min(plotH - bh - 14, y - bh / 2));
+        ctx.fillStyle = hexToRgba(color, 0.92);
+        ctx.beginPath();
+        ctx.roundRect(bx, by, bw, bh, 4);
+        ctx.fill();
+        ctx.fillStyle = "#ffffff";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(lbl, bx + bw / 2, by + bh / 2 + 0.5);
+      };
+      drawAiLvl(p.sl, colShort, "AI SL");
+      drawAiLvl(p.tp1, colLong, "AI TP");
+    }
+
+    // 3. Minimalist Top-Left RinAI Live HUD Pill
+    const lPct = data.liveLongPct;
+    const sPct = data.liveShortPct;
+    let statusTxt = `Ожидание (${lPct}/${sPct}%)`;
+    let dotCol = isLight ? "#64748b" : "#94a3b8";
+    if (lPct >= 58 && lPct - sPct >= 14) {
+      statusTxt = `ЛОНГ ${lPct}%`;
+      dotCol = colLong;
+    } else if (sPct >= 58 && sPct - lPct >= 14) {
+      statusTxt = `ШОРТ ${sPct}%`;
+      dotCol = colShort;
+    }
+    const wrTxt = data.winrate !== null ? ` • WR ${data.winrate}% (${data.wins}/${data.total})` : "";
+    const hudTxt = isCompact ? `◆ RinAI: ${statusTxt}` : `◆ RinAI Quant: ${statusTxt}${wrTxt}`;
+
+    ctx.font = isCompact ? "700 10px ui-monospace, Consolas, monospace" : "700 10.5px ui-monospace, Consolas, monospace";
+    const tw = ctx.measureText(hudTxt).width;
+    const pw = tw + 18;
+    const ph = isCompact ? 20 : 22;
+    const px = 10;
+    const py = 8;
+
+    ctx.fillStyle = isLight ? "rgba(255, 255, 255, 0.9)" : "rgba(12, 17, 27, 0.84)";
+    ctx.strokeStyle = hexToRgba(dotCol, 0.55);
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.roundRect(px, py, pw, ph, 999);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = isLight ? "#0f172a" : "#e5edf8";
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillText(hudTxt, px + 9, py + ph / 2 + 0.5);
+
+    ctx.restore();
+  }
+
+  // ------------------------------------------------------------------
   // Crypto News, Geopolitics & Upcoming Macro Calendar Engine (v48)
   // ------------------------------------------------------------------
   let chartNewsHitboxes = [];
@@ -10710,6 +11128,7 @@
       openIndicatorsDrawer(false);
       openInstallDrawer(false);
       openCoinDrawer(false);
+      if (typeof openAiDrawer === "function") openAiDrawer(false);
       renderNewsViews();
     }
   }
@@ -10958,6 +11377,298 @@
     } else {
       openNewsDrawer(true);
     }
+  });
+
+  // ------------------------------------------------------------------
+  // v62: AI Trading Analyst Drawer Controller (Built-in Quant + Gemini/Groq/OpenAI)
+  // ------------------------------------------------------------------
+  const AI_CFG_KEY = "rtv_ai_cfg_v1";
+  let aiLastResult = null;
+  let aiLastKey = "";
+  let aiServerLlm = null;
+  let aiStatusChecked = false;
+  let aiBusy = false;
+
+  function loadAiCfg() {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(AI_CFG_KEY) || "{}");
+      return {
+        provider: typeof parsed.provider === "string" ? parsed.provider : "auto",
+        apiKey: typeof parsed.apiKey === "string" ? parsed.apiKey : "",
+      };
+    } catch (_) {
+      return { provider: "auto", apiKey: "" };
+    }
+  }
+
+  let aiCfg = loadAiCfg();
+
+  function saveAiCfg() {
+    try {
+      localStorage.setItem(AI_CFG_KEY, JSON.stringify(aiCfg));
+    } catch (_) {}
+  }
+
+  function syncAiDrawerLabels() {
+    const exLbl = (state.exchange || "mexc").toUpperCase();
+    const pairLbl = `${state.base}/USDT`;
+    const sub = $("ai-drawer-sub");
+    if (sub) sub.textContent = `${exLbl} ${pairLbl} • ${state.tf} • Живой мультифакторный разбор`;
+    const runBtn = $("btn-ai-run");
+    if (runBtn && !aiBusy) {
+      runBtn.innerHTML = `<span>✦ Проанализировать ${escapeHtml(pairLbl)} (${escapeHtml(state.tf)})</span>`;
+    }
+    const provSel = $("ai-provider");
+    const keyInp = $("ai-api-key");
+    if (provSel && document.activeElement !== provSel) provSel.value = aiCfg.provider || "auto";
+    if (keyInp && document.activeElement !== keyInp) keyInp.value = aiCfg.apiKey || "";
+  }
+
+  async function checkAiServerStatus() {
+    if (aiStatusChecked) return;
+    aiStatusChecked = true;
+    try {
+      const resp = await fetch("/api/ai/status", { cache: "no-store" });
+      if (!resp.ok) return;
+      const d = await resp.json();
+      aiServerLlm = d && d.server_llm ? d.server_llm : null;
+      const hint = $("ai-cfg-hint");
+      if (hint && aiServerLlm) {
+        hint.innerHTML = `На сервере уже подключён <strong>${escapeHtml(aiServerLlm.toUpperCase())}</strong> — работает автоматически без вашего ключа! При желании можно указать свой ключ выше.`;
+      }
+    } catch (_) {}
+  }
+
+  function plotAiPlanOnChart(res) {
+    if (!res || !Number.isFinite(Number(res.entry)) || !Number.isFinite(Number(res.sl)) || !Number.isFinite(Number(res.tp2))) return;
+    const candles = state.candles;
+    const stepSec = TF_SEC_MAP[state.loadedTf || state.tf] || 3600;
+    const t1 = candles.length ? candles[candles.length - 1].time : Math.floor(Date.now() / 1000);
+    const side = res.plan_side === "short" ? "short" : "long";
+    const isLong = side === "long";
+    const posObj = {
+      id: "d_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6),
+      chart: "btc",
+      type: side,
+      color: isLong ? "#10b981" : "#ef4444",
+      lineWidth: state.drawWidth,
+      lineStyle: state.drawLineStyle,
+      fillOpacity: state.drawFillOpacity,
+      oscScale: "right",
+      t1,
+      t2: t1 + stepSec * 18,
+      entry: roundDrawVal("btc", Number(res.entry)),
+      tp: roundDrawVal("btc", Number(res.tp2)),
+      sl: roundDrawVal("btc", Number(res.sl)),
+    };
+    state.drawings.push(posObj);
+    state.selectedDrawId = posObj.id;
+    saveDrawings();
+    if (typeof syncFloatingDrawBar === "function") syncFloatingDrawBar(posObj);
+    scheduleOverlayDraw();
+
+    if (window.innerWidth <= 768 && document.body.dataset.mtab !== "chart") {
+      document.body.dataset.mtab = "chart";
+      $("mobile-nav")?.querySelectorAll("button").forEach((b) => b.classList.toggle("active", b.dataset.mtab === "chart"));
+      layoutMobileChartPanes();
+      resizeChart();
+    }
+    openAiDrawer(false);
+    showPwaToast(`✦ План ${isLong ? "ЛОНГ" : "ШОРТ"} нанесён на график (R/R 1:${Number(res.rr || 0).toFixed(2)})`);
+  }
+
+  function renderAiResult(res) {
+    const body = $("ai-result-body");
+    if (!body) return;
+    if (!res || !res.ok) {
+      body.innerHTML = `
+        <div class="ai-welcome-card">
+          <div class="ai-welcome-title">Не удалось выполнить анализ</div>
+          <p class="ai-welcome-text">${escapeHtml(res?.error || "Проверьте соединение с сервером и попробуйте ещё раз.")}</p>
+        </div>
+      `;
+      return;
+    }
+
+    const vCls = res.verdict === "LONG" ? "long" : res.verdict === "SHORT" ? "short" : "wait";
+    const conf = Math.max(1, Math.min(10, Number(res.confidence || 5)));
+    const confPct = Math.round(conf * 10);
+    const planLabel = res.plan_side === "short" ? "План ШОРТ" : "План ЛОНГ";
+    const isWait = res.verdict === "WAIT";
+    const prosHtml = (res.pros || []).map((p) => `<li>${escapeHtml(p)}</li>`).join("");
+    const risksHtml = (res.risks || []).map((r) => `<li>${escapeHtml(r)}</li>`).join("");
+    const warnHtml = res.llm_error
+      ? `<div class="ai-warn-banner">Примечание LLM: ${escapeHtml(res.llm_error)}</div>`
+      : "";
+
+    body.innerHTML = `
+      <div class="ai-verdict-card ${vCls}">
+        <div class="ai-verdict-top">
+          <span class="ai-verdict-badge">${escapeHtml(res.verdict_ru || res.verdict)}</span>
+          <span class="ai-engine-pill">${escapeHtml(res.engine || "RinAI Quant")}</span>
+        </div>
+        <div class="ai-conf-row">
+          <span>Уверенность</span>
+          <div class="ai-conf-track"><div class="ai-conf-fill" style="width:${confPct}%"></div></div>
+          <strong class="mono">${conf.toFixed(1)}/10</strong>
+        </div>
+        <div class="ai-ml-strip">
+          <span>ML-вероятность (${escapeHtml(res.base || state.base)} ${escapeHtml(res.tf || state.tf)}):</span>
+          <span class="mono"><strong class="bull-text">L ${Number(res.ml_long_pct || 50).toFixed(0)}%</strong> / <strong class="bear-text">S ${Number(res.ml_short_pct || 50).toFixed(0)}%</strong></span>
+        </div>
+      </div>
+
+      ${warnHtml}
+
+      <div class="ai-plan-card">
+        <div class="ai-sec-head">
+          <span>${isWait ? `${planLabel} (при ретесте)` : `${planLabel} • Риск / Профит`}</span>
+          <span class="mono">R/R 1:${Number(res.rr || 0).toFixed(2)}</span>
+        </div>
+        <div class="ai-plan-grid">
+          <div class="ai-plan-cell wide">
+            <span class="ai-plan-lbl">Зона входа</span>
+            <span class="ai-plan-val">${escapeHtml(res.entry_zone || fmtPrice(res.entry))}</span>
+          </div>
+          <div class="ai-plan-cell">
+            <span class="ai-plan-lbl">Стоп-лосс (SL)</span>
+            <span class="ai-plan-val sl">${escapeHtml(fmtPrice(res.sl))}</span>
+          </div>
+          <div class="ai-plan-cell">
+            <span class="ai-plan-lbl">Цель 1 (TP1)</span>
+            <span class="ai-plan-val tp">${escapeHtml(fmtPrice(res.tp1))}</span>
+          </div>
+          <div class="ai-plan-cell wide">
+            <span class="ai-plan-lbl">Основная цель 2 (TP2)</span>
+            <span class="ai-plan-val tp">${escapeHtml(fmtPrice(res.tp2))}</span>
+          </div>
+        </div>
+        <button type="button" id="btn-ai-plot-plan" class="btn-action primary ai-plot-btn">
+          Нанести план на график
+        </button>
+      </div>
+
+      <div class="ai-block-card">
+        <div class="ai-sec-head"><span>Вывод аналитика</span><span class="mono">${escapeHtml(res.price_fmt || fmtPrice(res.price))}</span></div>
+        <p class="ai-summary-txt">${escapeHtml(res.summary || "")}</p>
+      </div>
+
+      <div class="ai-block-card">
+        <div class="ai-sec-head"><span>Аргументы и сигналы</span></div>
+        <ul class="ai-list">${prosHtml}</ul>
+      </div>
+
+      <div class="ai-block-card">
+        <div class="ai-sec-head"><span>Риски и предостережения</span></div>
+        <ul class="ai-list">${risksHtml}</ul>
+        ${res.news_note ? `<div class="ai-news-callout"><strong>Новости:</strong> ${escapeHtml(res.news_note)}</div>` : ""}
+      </div>
+
+      <div class="ai-disclaimer">Анализ строится на живых рыночных данных и не является финансовой рекомендацией. Соблюдайте риск-менеджмент.</div>
+    `;
+
+    $("btn-ai-plot-plan")?.addEventListener("click", () => plotAiPlanOnChart(res));
+  }
+
+  async function runAiAnalysis(customQuestion = null) {
+    if (aiBusy) return;
+    aiBusy = true;
+    const qInp = $("ai-question-input");
+    const question = customQuestion !== null ? String(customQuestion) : String(qInp ? qInp.value : "");
+    const runBtn = $("btn-ai-run");
+    const body = $("ai-result-body");
+
+    if (runBtn) {
+      runBtn.disabled = true;
+      runBtn.innerHTML = "<span>Анализирую рынок...</span>";
+    }
+    if (body) {
+      body.innerHTML = `
+        <div class="ai-loading-card">
+          <div class="ai-spinner"></div>
+          <div class="ai-welcome-title">Собираю живые данные ${escapeHtml(state.base)}/USDT (${escapeHtml(state.tf)})...</div>
+          <div class="ai-welcome-text">Тренд, ML k-NN, RinSignal Pro, зоны S/R, стакан, фандинг, OI и новости</div>
+        </div>
+      `;
+    }
+
+    try {
+      const resp = await fetch("/api/ai/analyze", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          exchange: state.exchange,
+          symbol: state.symbol,
+          tf: state.tf,
+          provider: aiCfg.provider || "auto",
+          api_key: aiCfg.apiKey || "",
+          question: question.trim(),
+        }),
+      });
+      const data = await resp.json();
+      aiLastResult = data;
+      aiLastKey = `${state.exchange}:${state.symbol}:${state.tf}`;
+      renderAiResult(data);
+    } catch (err) {
+      renderAiResult({ ok: false, error: `Ошибка сети: ${err?.message || err}` });
+    } finally {
+      aiBusy = false;
+      if (runBtn) runBtn.disabled = false;
+      syncAiDrawerLabels();
+    }
+  }
+
+  function openAiDrawer(open) {
+    $("ai-backdrop")?.classList.toggle("is-open", open);
+    $("ai-drawer")?.classList.toggle("is-open", open);
+    $("tvb-ai")?.classList.toggle("active", open);
+    if (open) {
+      openThemeDrawer(false);
+      openAlertsDrawer(false);
+      openIndicatorsDrawer(false);
+      openInstallDrawer(false);
+      openCoinDrawer(false);
+      if (typeof openNewsDrawer === "function") openNewsDrawer(false);
+      syncAiDrawerLabels();
+      checkAiServerStatus();
+      const curKey = `${state.exchange}:${state.symbol}:${state.tf}`;
+      if (!aiLastResult || aiLastKey !== curKey) {
+        runAiAnalysis("");
+      }
+    }
+  }
+
+  $("btn-ai-open")?.addEventListener("click", () => openAiDrawer(true));
+  $("btn-ai-close")?.addEventListener("click", () => openAiDrawer(false));
+  $("ai-backdrop")?.addEventListener("click", () => openAiDrawer(false));
+  $("btn-ai-cfg-toggle")?.addEventListener("click", () => {
+    $("ai-cfg-panel")?.classList.toggle("hidden");
+    $("btn-ai-cfg-toggle")?.classList.toggle("active", !$("ai-cfg-panel")?.classList.contains("hidden"));
+  });
+  $("btn-ai-cfg-save")?.addEventListener("click", () => {
+    aiCfg.provider = $("ai-provider")?.value || "auto";
+    aiCfg.apiKey = ($("ai-api-key")?.value || "").trim();
+    saveAiCfg();
+    $("ai-cfg-panel")?.classList.add("hidden");
+    $("btn-ai-cfg-toggle")?.classList.remove("active");
+    showPwaToast(aiCfg.apiKey ? "✓ Настройки ИИ сохранены локально" : "✓ Выбран встроенный RinAI Quant");
+    runAiAnalysis("");
+  });
+  $("btn-ai-run")?.addEventListener("click", () => runAiAnalysis(""));
+  $("btn-ai-ask")?.addEventListener("click", () => runAiAnalysis());
+  $("ai-question-input")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      runAiAnalysis();
+    }
+  });
+  $("ai-quick-chips")?.addEventListener("click", (e) => {
+    const chip = e.target.closest("button[data-aiq]");
+    if (!chip) return;
+    const q = chip.dataset.aiq || "";
+    const qInp = $("ai-question-input");
+    if (qInp) qInp.value = q;
+    runAiAnalysis(q);
   });
 
   // ------------------------------------------------------------------
