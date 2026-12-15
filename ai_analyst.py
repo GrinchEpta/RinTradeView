@@ -842,3 +842,186 @@ async def analyze_with_ai(
         "scores": quant_res["scores"],
         "analyzed_at": int(time.time()),
     }
+
+
+def evaluate_ai_bot_setup(brief: dict[str, Any], closed_ts: int) -> dict[str, Any]:
+    """
+    Strict High-Profit / Low-Failure-Risk AI Sniper evaluator for 24/7 push alerts.
+    Intended to be called on CLOSED candles only (candles[:-1]) so it never repaints.
+    Requires:
+      - Clear directional verdict (LONG or SHORT, never WAIT)
+      - >= 3 independent aligned pillars (trend, ADX, ML k-NN, RinSignal Pro, S/R zone, DOM/flow, OI/funding)
+      - Low contradiction (opposing score <= 55% of dominant score)
+      - Asymmetric R/R >= 2.0 and sensible stop distance (0.25% .. 6.5%)
+      - No imminent high-impact macro news within 60 minutes (FOMC/CPI/NFP protection)
+      - Anti-chase & no brick-wall opposing S/R blocking TP1
+    """
+    quant = run_builtin_quant_analyst(brief)
+    verdict = str(quant.get("verdict") or "WAIT")
+    price = float(brief.get("price") or 0.0)
+    tech = brief.get("tech") or {}
+    scores = quant.get("scores") or {}
+    bull_pts = float(scores.get("bull") or 0.0)
+    bear_pts = float(scores.get("bear") or 0.0)
+
+    entry = float(quant.get("entry") or price)
+    sl = float(quant.get("sl") or price)
+    tp1 = float(quant.get("tp1") or price)
+    tp2 = float(quant.get("tp2") or price)
+    rr = float(quant.get("rr") or 0.0)
+    risk_d = abs(entry - sl)
+    risk_pct = (risk_d / max(entry, 1e-12)) * 100.0 if entry > 0 else 0.0
+
+    side = "long" if verdict == "LONG" else ("short" if verdict == "SHORT" else None)
+    aligned_pillars = 0
+    short_tags: list[str] = []
+    block_reason = ""
+
+    ema20 = float(tech.get("ema20") or price)
+    ema50 = float(tech.get("ema50") or price)
+    adx = float(tech.get("adx14") or 18.0)
+    di_p = float(tech.get("di_plus") or 20.0)
+    di_m = float(tech.get("di_minus") or 20.0)
+    rsi = float(tech.get("rsi14") or 50.0)
+    ml_l = float(tech.get("ml_long_pct") or 50.0)
+    ml_s = float(tech.get("ml_short_pct") or 50.0)
+    longs_pct = float(brief.get("longs_pct") or 50.0)
+    imb = float(brief.get("book_imbalance_pct") or 50.0)
+    msb = str(brief.get("msb_trend") or "neutral")
+    oi_st = str(brief.get("oi_status") or "")
+    fr = float(brief.get("funding_pct") or 0.0)
+    sup = brief.get("nearest_support")
+    res = brief.get("nearest_resistance")
+    rs = brief.get("rinsignal")
+
+    if side == "long":
+        if price > ema20 > ema50:
+            aligned_pillars += 1
+            short_tags.append("Тренд EMA↑")
+        if adx >= 22 and di_p > di_m:
+            aligned_pillars += 1
+            short_tags.append(f"ADX {adx:.0f}")
+        if ml_l >= 58 and (ml_l - ml_s) >= 12:
+            aligned_pillars += 1
+            short_tags.append(f"ML {ml_l:.0f}%")
+        if rs and rs.get("side") == "long" and int(rs.get("bar_age", 99)) <= 4:
+            aligned_pillars += 1
+            short_tags.append("RinSignal★" if rs.get("is_div") else "RinSignal")
+        if sup and sup.get("dist_pct", 99) <= 1.8:
+            aligned_pillars += 1
+            short_tags.append(f"Поддержка {_format_px(sup['mid'])}")
+        if longs_pct >= 56 or imb >= 58:
+            aligned_pillars += 1
+            short_tags.append(f"Поток {longs_pct:.0f}%")
+        if msb == "bullish" or oi_st == "bullish_div" or fr <= -0.025:
+            aligned_pillars += 1
+            if fr <= -0.025:
+                short_tags.append("Шорт-сквиз")
+            elif oi_st == "bullish_div":
+                short_tags.append("Рост OI")
+    elif side == "short":
+        if price < ema20 < ema50:
+            aligned_pillars += 1
+            short_tags.append("Тренд EMA↓")
+        if adx >= 22 and di_m > di_p:
+            aligned_pillars += 1
+            short_tags.append(f"ADX {adx:.0f}")
+        if ml_s >= 58 and (ml_s - ml_l) >= 12:
+            aligned_pillars += 1
+            short_tags.append(f"ML {ml_s:.0f}%")
+        if rs and rs.get("side") == "short" and int(rs.get("bar_age", 99)) <= 4:
+            aligned_pillars += 1
+            short_tags.append("RinSignal★" if rs.get("is_div") else "RinSignal")
+        if res and res.get("dist_pct", 99) <= 1.8:
+            aligned_pillars += 1
+            short_tags.append(f"Сопротивление {_format_px(res['mid'])}")
+        if longs_pct <= 44 or imb <= 42:
+            aligned_pillars += 1
+            short_tags.append(f"Продажи {100.0 - longs_pct:.0f}%")
+        if msb == "bearish" or oi_st == "bearish_div" or fr >= 0.035:
+            aligned_pillars += 1
+            if fr >= 0.035:
+                short_tags.append("Перегрев фандинга")
+            elif oi_st == "bearish_div":
+                short_tags.append("Див. OI")
+
+    # Low-Failure-Risk Protection Gates
+    now_ts = int(time.time())
+    imminent_macro = False
+    for ev in (brief.get("upcoming_news") or []):
+        ev_ts = int(ev.get("ts") or 0)
+        if ev.get("impact") == "high" and 0 <= (ev_ts - now_ts) <= 3600:
+            imminent_macro = True
+            block_reason = f"Скоро важное событие: {ev.get('title', 'макро')} ({ev.get('time_until', '<1ч')})"
+            break
+
+    if not side:
+        block_reason = block_reason or "Нет явного перевеса (ОЖИДАНИЕ)"
+    elif imminent_macro:
+        pass
+    elif aligned_pillars < 3:
+        block_reason = f"Мало подтверждений ({aligned_pillars}/3)"
+    elif rr < 2.0:
+        block_reason = f"Слабый R/R (1:{rr:.2f} < 1:2.0)"
+    elif risk_pct < 0.25 or risk_pct > 6.5:
+        block_reason = f"Неоптимальный риск стопа ({risk_pct:.2f}%)"
+    else:
+        dom_pts = bull_pts if side == "long" else bear_pts
+        opp_pts = bear_pts if side == "long" else bull_pts
+        if opp_pts > dom_pts * 0.55:
+            block_reason = "Есть сильные встречные сигналы (повышенный риск)"
+        elif side == "long" and rsi > 74.0:
+            block_reason = f"Перекупленность RSI ({rsi:.1f}) — риск отката"
+        elif side == "short" and rsi < 26.0:
+            block_reason = f"Перепроданность RSI ({rsi:.1f}) — риск отскока"
+        elif side == "long" and res and (float(res["low"]) - entry) < risk_d * 0.45:
+            block_reason = "Сразу над ценой стоит сильное сопротивление"
+        elif side == "short" and sup and (entry - float(sup["high"])) < risk_d * 0.45:
+            block_reason = "Сразу под ценой стоит сильная поддержка"
+
+    # Calibrated Sniper Quality Score (bonuses for confluence + clean R/R + zero opposing noise)
+    base_conf = float(quant.get("confidence") or 5.0)
+    bonus = max(0.0, (aligned_pillars - 2) * 0.35) + (0.25 if rr >= 2.5 else 0.0)
+    sniper_score = round(min(9.6, base_conf + bonus), 1)
+    if block_reason:
+        sniper_score = min(sniper_score, 6.6)
+
+    qualified = (not block_reason) and (sniper_score >= 7.0)
+    if qualified and sniper_score >= 8.2:
+        grade = "A++"
+    elif qualified and sniper_score >= 7.5:
+        grade = "A+"
+    elif qualified:
+        grade = "A"
+    else:
+        grade = "WAIT"
+
+    reasons_short = " + ".join(short_tags[:3]) if short_tags else (
+        quant["pros"][0][:90] if quant.get("pros") else "Мультифакторный перевес"
+    )
+
+    return {
+        "latest_closed_ts": int(closed_ts),
+        "qualified": qualified,
+        "grade": grade,
+        "side": side,
+        "verdict": verdict,
+        "verdict_ru": quant.get("verdict_ru", ""),
+        "confidence": sniper_score,
+        "aligned_pillars": aligned_pillars,
+        "entry": entry,
+        "entry_zone": quant.get("entry_zone", _format_px(entry)),
+        "sl": sl,
+        "tp1": tp1,
+        "tp2": tp2,
+        "rr": rr,
+        "risk_pct": round(risk_pct, 2),
+        "ml_long_pct": quant.get("ml_long_pct", 50.0),
+        "ml_short_pct": quant.get("ml_short_pct", 50.0),
+        "reasons_short": reasons_short,
+        "summary": quant.get("summary", ""),
+        "pros": quant.get("pros", []),
+        "risks": quant.get("risks", []),
+        "news_note": quant.get("news_note", ""),
+        "block_reason": block_reason,
+    }

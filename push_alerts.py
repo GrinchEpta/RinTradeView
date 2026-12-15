@@ -33,14 +33,26 @@ from analyzer import _format_px
 
 logger = logging.getLogger("push_alerts")
 
-VALID_CHARTS = {"futures", "spot", "rinsignal", "rsi", "cci", "funding", "oi"}
-VALID_CONDITIONS = {"above", "below", "cross", "signal_both", "signal_long", "signal_short", "signal_div"}
+VALID_CHARTS = {"futures", "spot", "ai_bot", "rinsignal", "rsi", "cci", "funding", "oi"}
+VALID_CONDITIONS = {
+    "above",
+    "below",
+    "cross",
+    "signal_both",
+    "signal_long",
+    "signal_short",
+    "signal_div",
+    "ai_both",
+    "ai_long",
+    "ai_short",
+}
 MAX_ALERTS_PER_CLIENT = 100
 REPEAT_COOLDOWN_SEC = 60.0
 
 CHART_LABELS_RU = {
     "futures": "Фьючерсы",
     "spot": "Спот",
+    "ai_bot": "✦ ИИ-Бот",
     "rinsignal": "★ RinSignal Pro",
     "rsi": "RSI (14)",
     "cci": "CCI (20)",
@@ -274,7 +286,9 @@ class AlertManager:
         # In-memory last observed value per alert_id to detect crossings cleanly
         self._last_values: dict[str, float] = {}
         # Recent triggered events queue per client_id for native Android background polling
-        self._event_seq: int = 0
+        # Start at 1 so initial handshake (since=0) always receives a non-zero cursor (latest_seq >= 1)
+        # and the very first alert after server restart is NEVER swallowed!
+        self._event_seq: int = 1
         self._recent_events: dict[str, list[dict[str, Any]]] = {}
         self._session: aiohttp.ClientSession | None = None
         self._load_store()
@@ -320,8 +334,21 @@ class AlertManager:
         chart = str(raw.get("chart") or "futures").strip().lower()
         if chart not in VALID_CHARTS:
             return None
-        cond = str(raw.get("condition") or ("signal_both" if chart == "rinsignal" else "cross")).strip().lower()
-        if chart == "rinsignal":
+        cond = str(
+            raw.get("condition")
+            or ("ai_both" if chart == "ai_bot" else ("signal_both" if chart == "rinsignal" else "cross"))
+        ).strip().lower()
+        if chart == "ai_bot":
+            if cond not in ("ai_both", "ai_long", "ai_short"):
+                cond = "ai_both"
+            try:
+                target = float(raw.get("target") or 7.5)
+            except (TypeError, ValueError):
+                target = 7.5
+            if not (target == target):
+                target = 7.5
+            target = round(max(6.8, min(9.2, target)), 1)
+        elif chart == "rinsignal":
             if cond not in ("signal_both", "signal_long", "signal_short", "signal_div"):
                 cond = "signal_both"
             target = 0.0
@@ -347,12 +374,13 @@ class AlertManager:
             "tf": tf,
             "condition": cond,
             "target": target,
-            "repeat": bool(raw.get("repeat", chart == "rinsignal")),
+            "repeat": bool(raw.get("repeat", chart in ("rinsignal", "ai_bot"))),
             "note": note,
             "active": bool(raw.get("active", True)),
             "triggered_count": int(raw.get("triggered_count", 0) or 0),
             "last_triggered_ts": float(raw.get("last_triggered_ts", 0.0) or 0.0),
             "last_signal_bar_ts": int(raw.get("last_signal_bar_ts", 0) or 0),
+            "last_ai_side": str(raw.get("last_ai_side") or ""),
             "created_at": float(raw.get("created_at", time.time()) or time.time()),
         }
 
@@ -376,6 +404,8 @@ class AlertManager:
                     prev = prev_by_id.get(al["id"])
                     if prev and prev.get("last_signal_bar_ts") and not al.get("last_signal_bar_ts"):
                         al["last_signal_bar_ts"] = int(prev["last_signal_bar_ts"])
+                    if prev and prev.get("last_ai_side") and not al.get("last_ai_side"):
+                        al["last_ai_side"] = str(prev["last_ai_side"])
                     seen_ids.add(al["id"])
                     cleaned.append(al)
             entry["alerts"] = cleaned
@@ -447,6 +477,14 @@ class AlertManager:
                     pairs.add((_norm_ex(al.get("exchange")), _norm_sym(al.get("symbol") or "BTC_USDT"), al.get("tf") or "1h"))
         return pairs
 
+    def get_active_ai_bot_targets(self) -> set[tuple[str, str, str]]:
+        pairs: set[tuple[str, str, str]] = set()
+        for entry in self.clients.values():
+            for al in entry.get("alerts", []):
+                if al.get("active") and al.get("chart") == "ai_bot":
+                    pairs.add((_norm_ex(al.get("exchange")), _norm_sym(al.get("symbol") or "BTC_USDT"), al.get("tf") or "1h"))
+        return pairs
+
     def get_active_osc_pairs(self) -> set[tuple[str, str]]:
         return {(sym, tf) for _, sym, tf in self.get_active_osc_targets()}
 
@@ -502,6 +540,7 @@ class AlertManager:
         metrics: dict[str, Any],
         osc_metrics: dict[Any, dict[str, float]],
         rinsig_metrics: dict[Any, dict[str, Any]] | None = None,
+        ai_bot_metrics: dict[Any, dict[str, Any]] | None = None,
     ) -> list[dict[str, Any]]:
         """
         Evaluate all active alerts across ALL symbols against live metrics.
@@ -509,12 +548,14 @@ class AlertManager:
           metrics = {"BTC_USDT": {"futures": ...}, "ETH_USDT": {...}}
           osc_metrics = {("BTC_USDT", "1h"): {"rsi": ..., "cci": ...}}
           rinsig_metrics = {("BTC_USDT", "1h"): {"latest_closed_ts": ..., "signal": ...}}
+          ai_bot_metrics = {("mexc", "BTC_USDT", "1h"): {"latest_closed_ts": ..., "qualified": ..., ...}}
         AND legacy single-symbol flat dicts for backward compatibility.
         """
         if not self.clients:
             return []
 
         rinsig_metrics = rinsig_metrics or {}
+        ai_bot_metrics = ai_bot_metrics or {}
         now = time.time()
         triggered_events: list[dict[str, Any]] = []
         dirty = False
@@ -533,6 +574,133 @@ class AlertManager:
                 ex_lbl = ex.upper()
                 sym = _norm_sym(al.get("symbol") or "BTC_USDT")
                 base = _sym_base(sym)
+
+                # Special branch: ✦ AI Sniper Bot high-profit / low-risk closed-candle entry alerts!
+                if chart == "ai_bot":
+                    tf = al.get("tf") or "1h"
+                    ai_info = ai_bot_metrics.get((ex, sym, tf)) or ai_bot_metrics.get((sym, tf))
+                    if not ai_info or not ai_info.get("latest_closed_ts"):
+                        continue
+                    latest_closed_ts = int(ai_info["latest_closed_ts"])
+                    last_bar_ts = int(al.get("last_signal_bar_ts") or 0)
+                    # On first observation after subscribing, anchor to current closed candle (zero backfill spam!)
+                    if last_bar_ts == 0:
+                        al["last_signal_bar_ts"] = latest_closed_ts
+                        dirty = True
+                        continue
+                    if latest_closed_ts <= last_bar_ts:
+                        continue
+
+                    al["last_signal_bar_ts"] = latest_closed_ts
+                    dirty = True
+
+                    if not ai_info.get("qualified"):
+                        continue
+                    side = str(ai_info.get("side") or "")
+                    if side not in ("long", "short"):
+                        continue
+                    min_conf = float(al.get("target") or 7.5)
+                    conf = float(ai_info.get("confidence") or 0.0)
+                    if conf < min_conf:
+                        continue
+
+                    cond = str(al.get("condition") or "ai_both")
+                    if (cond == "ai_long" and side != "long") or (cond == "ai_short" and side != "short"):
+                        continue
+
+                    # Anti-spam cooldown for repeated same-direction alerts on consecutive candles
+                    tf_sec_map = {"1m": 60, "5m": 300, "15m": 900, "30m": 1800, "1h": 3600, "4h": 14400, "1d": 86400, "1w": 604800}
+                    same_dir_cd = max(900.0, tf_sec_map.get(tf, 3600) * 3.0)
+                    last_trig = float(al.get("last_triggered_ts") or 0.0)
+                    if al.get("last_ai_side") == side and (now - last_trig) < same_dir_cd:
+                        continue
+
+                    al["last_ai_side"] = side
+                    al["triggered_count"] = int(al.get("triggered_count", 0)) + 1
+                    al["last_triggered_ts"] = now
+                    if not al.get("repeat", True):
+                        al["active"] = False
+
+                    is_long = side == "long"
+                    side_icon = "🟢 ЛОНГ" if is_long else "🔴 ШОРТ"
+                    grade = str(ai_info.get("grade") or "A+")
+                    entry_zone = str(ai_info.get("entry_zone") or _format_px(float(ai_info.get("entry") or 0.0)))
+                    sl_str = _format_px(float(ai_info.get("sl") or 0.0))
+                    tp1_str = _format_px(float(ai_info.get("tp1") or 0.0))
+                    tp2_str = _format_px(float(ai_info.get("tp2") or 0.0))
+                    rr_val = float(ai_info.get("rr") or 0.0)
+                    risk_pct = float(ai_info.get("risk_pct") or 0.0)
+                    reasons_short = str(ai_info.get("reasons_short") or "")
+                    note_part = f" • {al['note']}" if al.get("note") else ""
+
+                    title = f"✦ AI-БОТ {grade} • {ex_lbl} {base} ({tf}) — {side_icon} {conf:.1f}/10"
+                    body = (
+                        f"Вход: {entry_zone} • SL: {sl_str} ({risk_pct:.2f}%) • "
+                        f"TP1: {tp1_str} • TP2: {tp2_str} (R/R 1:{rr_val:.2f}) | {reasons_short}{note_part}"
+                    )
+
+                    ai_plan = {
+                        "ok": True,
+                        "engine": f"RinAI Sniper Bot ({grade})",
+                        "exchange": ex,
+                        "symbol": sym,
+                        "base": base,
+                        "tf": tf,
+                        "verdict": "LONG" if is_long else "SHORT",
+                        "verdict_ru": "ЛОНГ (Покупка)" if is_long else "ШОРТ (Продажа)",
+                        "plan_side": side,
+                        "grade": grade,
+                        "confidence": conf,
+                        "entry": float(ai_info.get("entry") or 0.0),
+                        "entry_zone": entry_zone,
+                        "sl": float(ai_info.get("sl") or 0.0),
+                        "tp1": float(ai_info.get("tp1") or 0.0),
+                        "tp2": float(ai_info.get("tp2") or 0.0),
+                        "rr": rr_val,
+                        "risk_pct": risk_pct,
+                        "ml_long_pct": float(ai_info.get("ml_long_pct") or 50.0),
+                        "ml_short_pct": float(ai_info.get("ml_short_pct") or 50.0),
+                        "summary": str(ai_info.get("summary") or ""),
+                        "pros": list(ai_info.get("pros") or []),
+                        "risks": list(ai_info.get("risks") or []),
+                        "news_note": str(ai_info.get("news_note") or ""),
+                        "reasons_short": reasons_short,
+                    }
+
+                    ev = {
+                        "client_id": cid,
+                        "alert_id": aid,
+                        "exchange": ex,
+                        "symbol": sym,
+                        "base": base,
+                        "chart": chart,
+                        "tf": tf,
+                        "target": min_conf,
+                        "value": conf,
+                        "condition": cond,
+                        "side": side,
+                        "grade": grade,
+                        "note": al.get("note", ""),
+                        "active": al["active"],
+                        "triggered_count": al["triggered_count"],
+                        "triggered_at": int(now),
+                        "title": title,
+                        "body": body,
+                        "ai_plan": ai_plan,
+                    }
+                    triggered_events.append(ev)
+
+                    if subs:
+                        push_payload = {
+                            "title": title,
+                            "body": body,
+                            "tag": f"rtv-aibot-{base}-{tf}-{latest_closed_ts}",
+                            "alertId": aid,
+                            "url": "/",
+                        }
+                        for sub in subs:
+                            push_jobs.append((cid, sub, push_payload))
+                    continue
 
                 # Special branch: ★ RinSignal Pro confirmed closed-candle LONG / SHORT entry signals!
                 if chart == "rinsignal":

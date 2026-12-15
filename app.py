@@ -53,7 +53,7 @@ except ImportError:
 import aiohttp
 from aiohttp import WSMsgType, web
 
-from ai_analyst import analyze_with_ai, build_market_brief, get_server_llm_status
+from ai_analyst import analyze_with_ai, build_market_brief, evaluate_ai_bot_setup, get_server_llm_status
 from analyzer import MarketAnalyzer, _round_px
 from mexc_client import (
     FUNDING_TF_CONFIG,
@@ -133,6 +133,7 @@ class SymbolEngine:
         self.structure_cache: dict[tuple[str, str], dict[str, Any]] = {}
         self.liq_cache: dict[tuple[str, str, str], dict[str, Any]] = {}
         self.rinsig_alert_cache: dict[str, tuple[float, int, dict[str, Any]]] = {}
+        self.ai_bot_alert_cache: dict[str, tuple[float, int, dict[str, Any]]] = {}
         self.last_sent_version: int = -1
         self.last_used_ts: float = time.time()
         self.started: bool = False
@@ -766,8 +767,66 @@ class RadarServer:
                                 eng.rinsig_alert_cache[tf] = (now_rs, closed_ts, rs_res)
                                 rinsig_by_target[(ex, sym, tf)] = rs_res
 
+                    ai_bot_by_target: dict[tuple[str, str, str], dict[str, Any]] = {}
+                    ai_targets = self.alerts.get_active_ai_bot_targets()
+                    if ai_targets:
+                        now_ai = time.time()
+                        for ex, sym, tf in ai_targets:
+                            if tf not in TF_SECONDS:
+                                continue
+                            eng = await self.get_engine(sym, exchange=ex)
+                            candles = await eng.feed.ensure_klines("futures", tf)
+                            if not candles or len(candles) < 65:
+                                continue
+                            closed_ts = int(candles[-2]["time"])
+                            cached_ai = eng.ai_bot_alert_cache.get(tf)
+                            if cached_ai and cached_ai[1] == closed_ts:
+                                ai_bot_by_target[(ex, sym, tf)] = cached_ai[2]
+                            else:
+                                try:
+                                    _, structure, liquidity, dominance, oi_series = await self._compute_view(
+                                        eng, tf, "futures", force_structure=False
+                                    )
+                                    closed_candles = candles[:-1]
+                                    ref_px = float(closed_candles[-1]["close"])
+                                    oi_chart = eng.analyzer.compute_oi_chart(closed_candles, oi_series, ref_px)
+                                    rinsig = eng.analyzer.compute_rinsignal_pro(candles)
+                                    try:
+                                        news_payload = (
+                                            await asyncio.wait_for(
+                                                self.news.get_news_bundle(self._http_session, symbol=eng.symbol),
+                                                timeout=2.5,
+                                            )
+                                            if (self._http_session and not self._http_session.closed)
+                                            else {"past": [], "upcoming": []}
+                                        )
+                                    except Exception:
+                                        news_payload = {"past": [], "upcoming": []}
+                                    fut_snap = dict(eng.feed.fut_ticker)
+                                    fut_snap["price"] = ref_px
+                                    brief = build_market_brief(
+                                        exchange=eng.exchange,
+                                        symbol=eng.symbol,
+                                        base=eng.base,
+                                        tf=tf,
+                                        candles=closed_candles,
+                                        fut_ticker=fut_snap,
+                                        spot_ticker=eng.feed.spot_ticker if eng.feed.has_spot else {},
+                                        structure=structure,
+                                        liquidity=liquidity,
+                                        dominance=dominance,
+                                        oi_chart=oi_chart,
+                                        rinsig=rinsig,
+                                        news_payload=news_payload,
+                                    )
+                                    ai_res = evaluate_ai_bot_setup(brief, closed_ts)
+                                    eng.ai_bot_alert_cache[tf] = (now_ai, closed_ts, ai_res)
+                                    ai_bot_by_target[(ex, sym, tf)] = ai_res
+                                except Exception as ai_exc:
+                                    logger.warning("AI bot alert eval warning (%s:%s %s): %s", ex, sym, tf, ai_exc)
+
                     triggered = await self.alerts.evaluate_and_dispatch(
-                        metrics_by_target, osc_by_target, rinsig_by_target
+                        metrics_by_target, osc_by_target, rinsig_by_target, ai_bot_by_target
                     )
                     for ev in triggered:
                         payload = fast_dumps({"type": "alert_triggered", "data": ev})
@@ -976,6 +1035,16 @@ class RadarServer:
             api_key=api_key,
             question=question,
         )
+        sniper_eval = evaluate_ai_bot_setup(brief, int(candles[-2]["time"]) if len(candles) >= 2 else int(time.time()))
+        result["sniper"] = {
+            "qualified": sniper_eval["qualified"],
+            "grade": sniper_eval["grade"],
+            "confidence": sniper_eval["confidence"],
+            "aligned_pillars": sniper_eval["aligned_pillars"],
+            "risk_pct": sniper_eval["risk_pct"],
+            "reasons_short": sniper_eval["reasons_short"],
+            "block_reason": sniper_eval["block_reason"],
+        }
         result["exchange"] = eng.exchange
         result["symbol"] = eng.symbol
         result["base"] = eng.base
