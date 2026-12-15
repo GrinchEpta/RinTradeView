@@ -5945,6 +5945,33 @@ html.theme-light .draw-floating-bar {
   max-width: 95vw;
 }
 
+.ai-drawer .alert-input {
+  width: 100%;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 6px 10px;
+  font-size: 12.5px;
+  font-weight: 500;
+  outline: none;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.ai-drawer .alert-input::placeholder {
+  color: var(--muted);
+  opacity: 0.8;
+}
+
+.ai-drawer .alert-input:focus {
+  border-color: var(--mono-btn-border-hi, var(--text));
+}
+
+.ai-drawer select.alert-input option {
+  background: var(--panel);
+  color: var(--text);
+}
+
 .ai-cfg-box {
   padding: 10px 14px 12px;
   border-bottom: 1px solid var(--border);
