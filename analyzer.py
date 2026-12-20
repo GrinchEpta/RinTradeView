@@ -2344,19 +2344,27 @@ class MarketAnalyzer:
             w_hi50 = max(highs[max(0, i - 50) : i + 1])
             pos50 = ((c_close - w_lo50) / (w_hi50 - w_lo50)) if (w_hi50 > w_lo50) else 0.5
 
-            # ---- HIGH-CONVICTION LONG (Extreme Divergence OR Deep V-Bottom Climax) ----
+            # ---- HIGH-CONVICTION LONG (Zone-Locked Extreme Divergence OR Deep V-Bottom Climax + ADX Guard) ----
             min_osc6 = min(osc[i - 6 : i + 1])
             osc_up = osc[i] > osc[i - 1] and (osc[i] - min_osc6 >= 1.5)
             macd_up = macd_h[i] > macd_h[i - 1]
             stoch_up = stoch_k[i] > stoch_d[i] or (stoch_k[i] > stoch_k[i - 1] and stoch_k[i - 1] <= 25.0)
             bull_confirm = (c_close > c_open) and (c_close > ema8[i] or c_close > highs[i - 1]) and bar_delta[i] > 0
 
-            if osc_up and macd_up and stoch_up and bull_confirm and (i - last_long_bar) >= min_gap and (i - last_any_bar) >= 8:
+            if (
+                osc[i] <= 34.0
+                and osc_up
+                and macd_up
+                and stoch_up
+                and bull_confirm
+                and (i - last_long_bar) >= min_gap
+                and (i - last_any_bar) >= 8
+            ):
                 cur_low = min(lows[i - 5 : i + 1])
                 cur_osc_l = min(osc[i - 5 : i + 1])
                 cur_macd_l = min(macd_h[i - 5 : i + 1])
 
-                has_div = False
+                div_pv = None
                 for pi, pv, pm, p_price in reversed(p_lows):
                     gap = i - pi
                     if gap < 10:
@@ -2369,9 +2377,10 @@ class MarketAnalyzer:
                         and cur_macd_l > pm
                         and (pv <= div_lo or cur_osc_l <= div_lo)
                     ):
-                        has_div = True
+                        div_pv = pv
                         break
 
+                has_div = div_pv is not None
                 max_vol5 = max(vol_ratio[i - 4 : i + 1])
                 is_climax = (
                     min_osc6 <= climax_lo
@@ -2380,9 +2389,19 @@ class MarketAnalyzer:
                     and (c_close > highs[i - 1] or lower_wick >= 0.38)
                     and max_vol5 >= 1.12
                 )
-                is_div_entry = has_div and pos50 <= 0.42 and min_osc6 <= (div_lo + 4.0) and c_close > ema8[i]
+                is_div_entry = (
+                    has_div
+                    and pos50 <= 0.42
+                    and min_osc6 <= (div_lo + 4.0)
+                    and (c_close > ema8[i] or c_close > highs[i - 1] or lower_wick >= 0.35)
+                )
+                adx_against = adx_arr[i] > 30.0 and dim_arr[i] > dip_arr[i] + 6.0
+                adx_ok = (not adx_against) or (
+                    (min_osc6 <= climax_lo - 1.0 and max_vol5 >= 1.25)
+                    or (has_div and div_pv <= div_lo - 4.0 and cur_osc_l <= div_lo and cur_osc_l >= div_pv + 4.0)
+                )
 
-                if is_div_entry or is_climax:
+                if (is_div_entry or is_climax) and adx_ok:
                     last_long_bar = i
                     last_any_bar = i
                     latest_sig = {
@@ -2395,19 +2414,27 @@ class MarketAnalyzer:
                         "is_div": has_div,
                     }
 
-            # ---- HIGH-CONVICTION SHORT (Extreme Divergence OR Deep V-Top Climax) ----
+            # ---- HIGH-CONVICTION SHORT (Zone-Locked Extreme Divergence OR Deep V-Top Climax + ADX Guard) ----
             max_osc6 = max(osc[i - 6 : i + 1])
             osc_dn = osc[i] < osc[i - 1] and (max_osc6 - osc[i] >= 1.5)
             macd_dn = macd_h[i] < macd_h[i - 1]
             stoch_dn = stoch_k[i] < stoch_d[i] or (stoch_k[i] < stoch_k[i - 1] and stoch_k[i - 1] >= 75.0)
             bear_confirm = (c_close < c_open) and (c_close < ema8[i] or c_close < lows[i - 1]) and bar_delta[i] < 0
 
-            if osc_dn and macd_dn and stoch_dn and bear_confirm and (i - last_short_bar) >= min_gap and (i - last_any_bar) >= 8:
+            if (
+                osc[i] >= 66.0
+                and osc_dn
+                and macd_dn
+                and stoch_dn
+                and bear_confirm
+                and (i - last_short_bar) >= min_gap
+                and (i - last_any_bar) >= 8
+            ):
                 cur_high = max(highs[i - 5 : i + 1])
                 cur_osc_h = max(osc[i - 5 : i + 1])
                 cur_macd_h = max(macd_h[i - 5 : i + 1])
 
-                has_div = False
+                div_pv = None
                 for pi, pv, pm, p_price in reversed(p_highs):
                     gap = i - pi
                     if gap < 10:
@@ -2420,9 +2447,10 @@ class MarketAnalyzer:
                         and cur_macd_h < pm
                         and (pv >= div_hi or cur_osc_h >= div_hi)
                     ):
-                        has_div = True
+                        div_pv = pv
                         break
 
+                has_div = div_pv is not None
                 max_vol5 = max(vol_ratio[i - 4 : i + 1])
                 is_climax = (
                     max_osc6 >= climax_hi
@@ -2431,9 +2459,19 @@ class MarketAnalyzer:
                     and (c_close < lows[i - 1] or upper_wick >= 0.38)
                     and max_vol5 >= 1.12
                 )
-                is_div_entry = has_div and pos50 >= 0.58 and max_osc6 >= (div_hi - 4.0) and c_close < ema8[i]
+                is_div_entry = (
+                    has_div
+                    and pos50 >= 0.58
+                    and max_osc6 >= (div_hi - 4.0)
+                    and (c_close < ema8[i] or c_close < lows[i - 1] or upper_wick >= 0.35)
+                )
+                adx_against = adx_arr[i] > 30.0 and dip_arr[i] > dim_arr[i] + 6.0
+                adx_ok = (not adx_against) or (
+                    (max_osc6 >= climax_hi + 1.0 and max_vol5 >= 1.25)
+                    or (has_div and div_pv >= div_hi + 4.0 and cur_osc_h >= div_hi and cur_osc_h <= div_pv - 4.0)
+                )
 
-                if is_div_entry or is_climax:
+                if (is_div_entry or is_climax) and adx_ok:
                     last_short_bar = i
                     last_any_bar = i
                     latest_sig = {
