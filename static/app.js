@@ -8332,13 +8332,15 @@
       }
     }
 
-    // 8. Pure Extreme-Zone Divergence + Deep Climax Reversal Engine v70 (exact analyzer.py parity!)
-    // Zero mid-range noise between 30 and 70; catches major V-bottoms, V-tops & confirmed divergences!
+    // 8. Zone-Locked Extreme Divergence + Deep Climax + ADX Trend Guard v71 (exact analyzer.py parity!)
+    // Zero mid-range chasing; catches major V-bottoms, V-tops & high-reliability extreme divergences!
     const modeVal = Number(theme.rinsigMode ?? 1);
     const divLo = modeVal === 2 ? 27 : modeVal === 0 ? 34 : 30;
     const divHi = modeVal === 2 ? 73 : modeVal === 0 ? 66 : 70;
     const climaxLo = modeVal === 2 ? 18 : modeVal === 0 ? 24 : 20;
     const climaxHi = modeVal === 2 ? 82 : modeVal === 0 ? 76 : 80;
+    const entryLo = modeVal === 2 ? 31 : modeVal === 0 ? 44 : 34;
+    const entryHi = modeVal === 2 ? 69 : modeVal === 0 ? 56 : 66;
     const minGap = modeVal === 2 ? 26 : modeVal === 0 ? 16 : 22;
 
     const signals = [];
@@ -8369,7 +8371,7 @@
       }
       const pos50 = wHi50 > wLo50 ? (cClose - wLo50) / (wHi50 - wLo50) : 0.5;
 
-      // ---- HIGH-CONVICTION LONG (Extreme Divergence OR Deep V-Bottom Climax) ----
+      // ---- HIGH-CONVICTION LONG (Zone-Locked Extreme Divergence OR Deep V-Bottom Climax + ADX Guard) ----
       let minOsc6 = 100;
       for (let k = i - 6; k <= i; k++) if (osc[k] < minOsc6) minOsc6 = osc[k];
       const oscUp = osc[i] > osc[i - 1] && (osc[i] - minOsc6 >= 1.5);
@@ -8377,7 +8379,15 @@
       const stochUp = stochK[i] > stochD[i] || (stochK[i] > stochK[i - 1] && stochK[i - 1] <= 25);
       const bullConfirm = (cClose > cOpen) && (cClose > ema8[i] || cClose > highs[i - 1]) && barDelta[i] > 0;
 
-      if (oscUp && macdUp && stochUp && bullConfirm && (i - lastLongBar) >= minGap && (i - lastAnyBar) >= 8) {
+      if (
+        osc[i] <= entryLo &&
+        oscUp &&
+        macdUp &&
+        stochUp &&
+        bullConfirm &&
+        (i - lastLongBar) >= minGap &&
+        (i - lastAnyBar) >= 8
+      ) {
         let curLow = Infinity, curOscL = 100, curMacdL = Infinity;
         for (let k = i - 5; k <= i; k++) {
           if (lows[k] < curLow) curLow = lows[k];
@@ -8410,9 +8420,18 @@
           (cClose > ema8[i] || (minOsc6 <= climaxLo - 3 && cClose > highs[i - 1])) &&
           (cClose > highs[i - 1] || lowerWick >= 0.38) &&
           maxVol5 >= 1.12;
-        const isDivEntry = Boolean(divPrev) && pos50 <= 0.42 && minOsc6 <= (divLo + 4) && cClose > ema8[i];
+        const isDivEntry =
+          Boolean(divPrev) &&
+          pos50 <= 0.42 &&
+          minOsc6 <= (divLo + 4) &&
+          (cClose > ema8[i] || cClose > highs[i - 1] || lowerWick >= 0.35);
+        const adxAgainst = adxArr[i] > 30 && dimArr[i] > dipArr[i] + 6;
+        const adxOk =
+          !adxAgainst ||
+          (minOsc6 <= climaxLo - 1 && maxVol5 >= 1.25) ||
+          (Boolean(divPrev) && divPrev.v <= divLo - 4 && curOscL <= divLo && curOscL >= divPrev.v + 4.0);
 
-        if (isDivEntry || isClimax) {
+        if ((isDivEntry || isClimax) && adxOk) {
           lastLongBar = i;
           lastAnyBar = i;
           signals.push({
@@ -8431,7 +8450,7 @@
         }
       }
 
-      // ---- HIGH-CONVICTION SHORT (Extreme Divergence OR Deep V-Top Climax) ----
+      // ---- HIGH-CONVICTION SHORT (Zone-Locked Extreme Divergence OR Deep V-Top Climax + ADX Guard) ----
       let maxOsc6 = 0;
       for (let k = i - 6; k <= i; k++) if (osc[k] > maxOsc6) maxOsc6 = osc[k];
       const oscDn = osc[i] < osc[i - 1] && (maxOsc6 - osc[i] >= 1.5);
@@ -8439,7 +8458,15 @@
       const stochDn = stochK[i] < stochD[i] || (stochK[i] < stochK[i - 1] && stochK[i - 1] >= 75);
       const bearConfirm = (cClose < cOpen) && (cClose < ema8[i] || cClose < lows[i - 1]) && barDelta[i] < 0;
 
-      if (oscDn && macdDn && stochDn && bearConfirm && (i - lastShortBar) >= minGap && (i - lastAnyBar) >= 8) {
+      if (
+        osc[i] >= entryHi &&
+        oscDn &&
+        macdDn &&
+        stochDn &&
+        bearConfirm &&
+        (i - lastShortBar) >= minGap &&
+        (i - lastAnyBar) >= 8
+      ) {
         let curHigh = -Infinity, curOscH = 0, curMacdH = -Infinity;
         for (let k = i - 5; k <= i; k++) {
           if (highs[k] > curHigh) curHigh = highs[k];
@@ -8472,9 +8499,18 @@
           (cClose < ema8[i] || (maxOsc6 >= climaxHi + 3 && cClose < lows[i - 1])) &&
           (cClose < lows[i - 1] || upperWick >= 0.38) &&
           maxVol5 >= 1.12;
-        const isDivEntry = Boolean(divPrev) && pos50 >= 0.58 && maxOsc6 >= (divHi - 4) && cClose < ema8[i];
+        const isDivEntry =
+          Boolean(divPrev) &&
+          pos50 >= 0.58 &&
+          maxOsc6 >= (divHi - 4) &&
+          (cClose < ema8[i] || cClose < lows[i - 1] || upperWick >= 0.35);
+        const adxAgainst = adxArr[i] > 30 && dipArr[i] > dimArr[i] + 6;
+        const adxOk =
+          !adxAgainst ||
+          (maxOsc6 >= climaxHi + 1 && maxVol5 >= 1.25) ||
+          (Boolean(divPrev) && divPrev.v >= divHi + 4 && curOscH >= divHi && curOscH <= divPrev.v - 4.0);
 
-        if (isDivEntry || isClimax) {
+        if ((isDivEntry || isClimax) && adxOk) {
           lastShortBar = i;
           lastAnyBar = i;
           signals.push({
