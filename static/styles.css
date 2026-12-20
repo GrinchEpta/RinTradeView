@@ -1365,7 +1365,8 @@ body.resizing-chart {
 }
 
 #overlay-canvas,
-#osc-overlay-canvas,
+#rsi-overlay-canvas,
+#cci-overlay-canvas,
 #rinsig-overlay-canvas {
   position: absolute;
   inset: 0;
@@ -1374,7 +1375,8 @@ body.resizing-chart {
 }
 
 #overlay-canvas.drawing-active,
-#osc-overlay-canvas.drawing-active {
+#rsi-overlay-canvas.drawing-active,
+#cci-overlay-canvas.drawing-active {
   pointer-events: auto;
   cursor: crosshair;
   touch-action: none !important;
@@ -2368,7 +2370,6 @@ body.resizing-chart {
   /* Hide non-active mobile sections cleanly */
   body[data-mtab="chart"] [data-mobile-tab]:not([data-mobile-tab="chart"]),
   body[data-mtab="maps"]  [data-mobile-tab]:not([data-mobile-tab="maps"]),
-  body[data-mtab="flow"]  [data-mobile-tab]:not([data-mobile-tab="flow"]),
   body[data-mtab="book"]  [data-mobile-tab]:not([data-mobile-tab="book"]),
   body[data-mtab="news"]  [data-mobile-tab]:not([data-mobile-tab="news"]) {
     display: none !important;
@@ -2380,24 +2381,18 @@ body.resizing-chart {
 
   body[data-mtab="chart"] .maps-column,
   body[data-mtab="chart"] .right-column,
-  body[data-mtab="chart"] .bottom-grid,
   body[data-mtab="maps"] .primary-column,
   body[data-mtab="maps"] .right-column,
-  body[data-mtab="maps"] .bottom-grid,
   body[data-mtab="news"] .primary-column,
   body[data-mtab="news"] .right-column,
-  body[data-mtab="news"] .bottom-grid,
-  body[data-mtab="flow"] .primary-column,
   body[data-mtab="book"] .primary-column {
     display: none !important;
   }
 
-  body[data-mtab="flow"] .maps-column,
   body[data-mtab="book"] .maps-column {
-    order: 2;
+    display: none !important;
   }
 
-  body[data-mtab="flow"] .right-column,
   body[data-mtab="book"] .right-column {
     order: 1;
   }
@@ -2571,10 +2566,10 @@ body.resizing-chart {
     bottom: calc(64px + env(safe-area-inset-bottom, 0px));
   }
 
-  /* Fixed Mobile Bottom Navigation Bar (5 monochrome tabs) */
+  /* Fixed Mobile Bottom Navigation Bar (4 monochrome tabs: График | Карты | Стакан | Новости) */
   .mobile-nav {
     display: grid;
-    grid-template-columns: repeat(5, 1fr);
+    grid-template-columns: repeat(4, 1fr);
     position: fixed;
     left: 0;
     right: 0;
@@ -3442,6 +3437,15 @@ body.resizing-chart {
   }
 
   /* Active sub-pane indicators share the fixed screen cleanly below BTC chart */
+  body[data-mtab="chart"] .subcharts-stack {
+    flex: 0 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+  }
+
+  body[data-mtab="chart"] .subcharts-stack > .subchart-card,
   body[data-mtab="chart"] .primary-column > .subchart-card {
     flex: 0 0 auto;
     display: flex;
@@ -3450,29 +3454,36 @@ body.resizing-chart {
     border-radius: 10px;
   }
 
+  body[data-mtab="chart"] .subcharts-stack > .subchart-card .subchart-header,
   body[data-mtab="chart"] .primary-column > .subchart-card .subchart-header {
     padding: 4px 8px;
     gap: 4px;
   }
 
+  body[data-mtab="chart"] .subcharts-stack > .subchart-card .subchart-title,
   body[data-mtab="chart"] .primary-column > .subchart-card .subchart-title {
     font-size: 11px;
   }
 
+  body[data-mtab="chart"] .subcharts-stack > .subchart-card .osc-pill,
   body[data-mtab="chart"] .primary-column > .subchart-card .osc-pill {
     font-size: 10px;
     padding: 1px 5px;
   }
 
+  body[data-mtab="chart"] .subcharts-stack > .subchart-card .osc-wrap,
+  body[data-mtab="chart"] .subcharts-stack > .subchart-card .ind-sub-wrap,
   body[data-mtab="chart"] .primary-column > .subchart-card .osc-wrap,
   body[data-mtab="chart"] .primary-column > .subchart-card .ind-sub-wrap {
     touch-action: none;
   }
 
+  body[data-mtab="chart"] .subcharts-stack > .subchart-card .resize-handle,
   body[data-mtab="chart"] .primary-column > .subchart-card .resize-handle {
     height: 14px;
   }
 
+  body[data-mtab="chart"] .subcharts-stack > .subchart-card .resize-handle span,
   body[data-mtab="chart"] .primary-column > .subchart-card .resize-handle span {
     height: 14px;
   }
@@ -6246,6 +6257,81 @@ html.theme-light .draw-floating-bar {
 @media (max-width: 420px) {
   .ai-bot-opts-grid {
     grid-template-columns: 1fr;
+  }
+}
+
+/* =========================================================================
+   v65: Reorderable Subcharts Stack, Pane Order Controls & Sync Crosshair Line
+   ========================================================================= */
+.subcharts-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.pane-order-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.btn-pane-move {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 6px;
+  border: 1px solid var(--mono-btn-border) !important;
+  background: var(--mono-btn-bg) !important;
+  color: var(--mono-btn-fg) !important;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-grid;
+  place-items: center;
+  transition: background 0.12s ease, opacity 0.12s ease;
+}
+
+.btn-pane-move:hover:not(:disabled) {
+  background: var(--mono-btn-hover) !important;
+  border-color: var(--mono-btn-border-hi) !important;
+}
+
+.btn-pane-move:disabled {
+  opacity: 0.28;
+  cursor: default;
+  pointer-events: none;
+}
+
+.sync-vline {
+  position: absolute;
+  top: 0;
+  bottom: 24px;
+  width: 0;
+  border-left: 1px dashed rgba(148, 163, 184, 0.55);
+  pointer-events: none;
+  z-index: 8;
+  display: none;
+  will-change: transform;
+}
+
+html.theme-light .sync-vline {
+  border-left-color: rgba(71, 85, 105, 0.55);
+}
+
+@media (min-width: 769px) {
+  .right-column .dom-card {
+    position: sticky;
+    top: 10px;
+  }
+}
+
+@media (max-width: 768px) {
+  .btn-pane-move {
+    width: 20px;
+    height: 20px;
+    font-size: 10px;
   }
 }
 

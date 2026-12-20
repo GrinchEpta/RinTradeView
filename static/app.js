@@ -125,7 +125,7 @@
   }
 
   function roundDrawVal(chartKey, val) {
-    if (chartKey === "osc") return Number(Number(val).toFixed(2));
+    if (chartKey === "osc" || chartKey === "rsi" || chartKey === "cci") return Number(Number(val).toFixed(2));
     const dec = Math.max(2, getPriceDecimals(val, false) + 1);
     return Number(Number(val).toFixed(Math.min(10, dec)));
   }
@@ -580,6 +580,7 @@
     rsiLine30Style: 2,
     rsiDivBull: "#22c55e",
     rsiDivBear: "#ef4444",
+    cciBg: "#0c111b",
     cciW: 1.6,
     cciLine100: "#ef4444",
     cciLine100Style: 2,
@@ -657,7 +658,8 @@
 
   const IND_ACC_KEYS = {
     rinsignal: ["rinsigBg", "rinsigLine", "rinsigW", "rinsigLine70", "rinsigLine70Style", "rinsigLine30", "rinsigLine30Style", "rinsigFillHigh", "rinsigFillLow", "rinsigFillAlpha", "rinsigLong", "rinsigShort"],
-    osc: ["oscBg", "rsiColor", "rsiW", "rsiLine70", "rsiLine70Style", "rsiLine30", "rsiLine30Style", "rsiDivBull", "rsiDivBear", "cciColor", "cciW", "cciLine100", "cciLine100Style", "cciLineM100", "cciLineM100Style"],
+    rsi: ["oscBg", "rsiColor", "rsiW", "rsiLine70", "rsiLine70Style", "rsiLine30", "rsiLine30Style", "rsiDivBull", "rsiDivBear"],
+    cci: ["cciBg", "cciColor", "cciW", "cciLine100", "cciLine100Style", "cciLineM100", "cciLineM100Style"],
     overlays: ["ribbonBull", "ribbonBullCloud", "ribbonBear", "ribbonBearCloud", "ribbonAlpha", "ribbonW", "ema20Color", "ema20W", "ema20Style", "ema50Color", "ema50W", "ema50Style", "ema200Color", "ema200W", "ema200Style", "bbOuterColor", "bbUpperColor", "bbLowerColor", "bbMidColor", "bbW", "bbMidStyle", "vwapColor", "vwapW", "vwapStyle", "stUpColor", "stDownColor", "stW"],
     macd: ["macdBg", "macdLineColor", "macdLineW", "macdSigColor", "macdSigW", "macdHistUp", "macdHistDown"],
     stoch: ["stochBg", "stochKColor", "stochKW", "stochDColor", "stochDW", "stochLine80", "stochLine80Style", "stochLine20", "stochLine20Style"],
@@ -681,6 +683,7 @@
       return {
         ...IND_COLOR_DEFAULTS,
         ...THEME_PRESETS.dark,
+        cciBg: baseOscBg,
         rinsigBg: baseOscBg,
         macdBg: baseOscBg,
         stochBg: baseOscBg,
@@ -703,14 +706,18 @@
   const chartContainer = $("tv-chart");
   const overlayCanvas = $("overlay-canvas");
   const overlayCtx = overlayCanvas.getContext("2d");
-  const oscOverlayCanvas = $("osc-overlay-canvas");
-  const oscOverlayCtx = oscOverlayCanvas.getContext("2d");
+  const rsiOverlayCanvas = $("rsi-overlay-canvas");
+  const rsiOverlayCtx = rsiOverlayCanvas ? rsiOverlayCanvas.getContext("2d") : null;
+  const cciOverlayCanvas = $("cci-overlay-canvas");
+  const cciOverlayCtx = cciOverlayCanvas ? cciOverlayCanvas.getContext("2d") : null;
   const liqWrap = $("liq-wrap");
   const liqCanvas = $("liq-canvas");
   const liqCtx = liqCanvas.getContext("2d");
   const liqTooltip = $("liq-tooltip");
   let liqHoverX = null;
   let liqHoverY = null;
+  let syncedCrosshairTime = null;
+  let syncedRightAxisW = window.innerWidth <= 768 ? 58 : 76;
   const liqOffscreen = document.createElement("canvas");
   const liqOffCtx = liqOffscreen.getContext("2d");
 
@@ -805,42 +812,31 @@
     chart.addLineSeries({ ...overlayIndOpts, color: "#22d3ee", lineWidth: idx === 0 || idx === RIBBON_PERIODS.length - 1 ? 1.4 : 1 })
   );
 
-  // ------------------------------------------------------------------
-  // Sub-Chart 1: Synchronized RSI(14) & CCI(20)
-  // ------------------------------------------------------------------
-  const oscWrap = $("osc-wrap");
-  const oscChart = LightweightCharts.createChart($("osc-chart"), {
-    layout: {
-      background: { type: "solid", color: "#0c111b" },
-      textColor: "#94a3b8",
-      fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
-      fontSize: 10,
-    },
-    grid: {
-      vertLines: { color: "rgba(34, 46, 68, 0.3)" },
-      horzLines: { color: "rgba(34, 46, 68, 0.3)" },
-    },
-    crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
-    leftPriceScale: {
-      visible: true,
-      borderColor: "#222e44",
-      scaleMargins: { top: 0.1, bottom: 0.1 },
-    },
-    rightPriceScale: {
-      visible: true,
-      borderColor: "#222e44",
-      scaleMargins: { top: 0.1, bottom: 0.1 },
-    },
-    timeScale: {
-      borderColor: "#222e44",
-      timeVisible: true,
-      secondsVisible: false,
-      rightOffset: 10,
-    },
-  });
+  // Dynamic Stackable & Axis-Aligned Sub-Chart Panes (all right-aligned, leftPriceScale hidden for pixel-exact alignment!)
+  function createIndicatorSubChart(containerEl) {
+    return LightweightCharts.createChart(containerEl, {
+      layout: {
+        background: { type: "solid", color: "#0c111b" },
+        textColor: "#94a3b8",
+        fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
+        fontSize: 10,
+      },
+      grid: {
+        vertLines: { color: "rgba(34, 46, 68, 0.28)" },
+        horzLines: { color: "rgba(34, 46, 68, 0.28)" },
+      },
+      crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
+      leftPriceScale: { visible: false },
+      rightPriceScale: { visible: true, borderColor: "#222e44", minimumWidth: syncedRightAxisW, scaleMargins: { top: 0.12, bottom: 0.12 } },
+      timeScale: { borderColor: "#222e44", timeVisible: true, secondsVisible: false, rightOffset: 10 },
+    });
+  }
 
-  const rsiSeries = oscChart.addLineSeries({
-    priceScaleId: "left",
+  // Independent Sub-Chart 1: RSI (14) + Divergences (right-aligned)
+  const rsiWrap = $("rsi-wrap");
+  const rsiChart = createIndicatorSubChart($("rsi-chart"));
+  const rsiSeries = rsiChart.addLineSeries({
+    priceScaleId: "right",
     color: "#c084fc",
     lineWidth: 2,
     priceLineVisible: false,
@@ -863,7 +859,10 @@
     title: "",
   });
 
-  const cciSeries = oscChart.addLineSeries({
+  // Independent Sub-Chart 2: CCI (20) (right-aligned)
+  const cciWrap = $("cci-wrap");
+  const cciChart = createIndicatorSubChart($("cci-chart"));
+  const cciSeries = cciChart.addLineSeries({
     priceScaleId: "right",
     color: "#38bdf8",
     lineWidth: 1.6,
@@ -886,25 +885,6 @@
     axisLabelVisible: false,
     title: "",
   });
-
-  // Dynamic Stackable Sub-Chart Panes (MACD, Stochastic RSI, Squeeze Momentum)
-  function createIndicatorSubChart(containerEl) {
-    return LightweightCharts.createChart(containerEl, {
-      layout: {
-        background: { type: "solid", color: "#0c111b" },
-        textColor: "#94a3b8",
-        fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
-        fontSize: 10,
-      },
-      grid: {
-        vertLines: { color: "rgba(34, 46, 68, 0.28)" },
-        horzLines: { color: "rgba(34, 46, 68, 0.28)" },
-      },
-      crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
-      rightPriceScale: { visible: true, borderColor: "#222e44", scaleMargins: { top: 0.12, bottom: 0.12 } },
-      timeScale: { borderColor: "#222e44", timeVisible: true, secondsVisible: false, rightOffset: 10 },
-    });
-  }
 
   const rinsigWrap = $("rinsig-wrap");
   const rinsigOverlayCanvas = $("rinsig-overlay-canvas");
@@ -987,18 +967,19 @@
   });
 
   const syncedSubCharts = [
-    { chart: oscChart, wrap: oscWrap, cardId: "osc-card" },
-    { chart: rinsigChart, wrap: rinsigWrap, cardId: "rinsig-card" },
-    { chart: macdChart, wrap: macdWrap, cardId: "macd-card" },
-    { chart: stochChart, wrap: stochWrap, cardId: "stoch-card" },
-    { chart: squeezeChart, wrap: squeezeWrap, cardId: "squeeze-card" },
-    { chart: adxChart, wrap: adxWrap, cardId: "adx-card" },
-    { chart: deltaChart, wrap: deltaWrap, cardId: "delta-card" },
+    { id: "rsi", chart: rsiChart, wrap: rsiWrap, cardId: "rsi-card", series: rsiSeries },
+    { id: "cci", chart: cciChart, wrap: cciWrap, cardId: "cci-card", series: cciSeries },
+    { id: "rinsignal", chart: rinsigChart, wrap: rinsigWrap, cardId: "rinsig-card", series: rinsigSeries },
+    { id: "macd", chart: macdChart, wrap: macdWrap, cardId: "macd-card", series: macdLineSeries },
+    { id: "stoch", chart: stochChart, wrap: stochWrap, cardId: "stoch-card", series: stochKSeries },
+    { id: "squeeze", chart: squeezeChart, wrap: squeezeWrap, cardId: "squeeze-card", series: squeezeHistSeries },
+    { id: "adx", chart: adxChart, wrap: adxWrap, cardId: "adx-card", series: adxLineSeries },
+    { id: "delta", chart: deltaChart, wrap: deltaWrap, cardId: "delta-card", series: deltaHistSeries },
   ];
 
   // ------------------------------------------------------------------
   // Sub-Chart 2: Minimalist Price vs Open Interest Divergence Chart
-  // (White BTC price line on left axis + Emerald shaded OI area on right)
+  // (Left axis hidden so plot edge aligns 100% with main chart & all indicators!)
   // ------------------------------------------------------------------
   const oiWrap = $("oi-wrap");
   const oiChart = LightweightCharts.createChart($("oi-chart"), {
@@ -1009,25 +990,26 @@
       fontSize: 10.5,
     },
     grid: {
-      vertLines: { visible: false },
+      vertLines: { color: "rgba(34, 46, 68, 0.22)" },
       horzLines: { color: "rgba(34, 46, 68, 0.28)" },
     },
     crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
     leftPriceScale: {
-      visible: true,
+      visible: false,
       borderColor: "#1e293b",
       scaleMargins: { top: 0.1, bottom: 0.1 },
     },
     rightPriceScale: {
       visible: true,
       borderColor: "#1e293b",
+      minimumWidth: syncedRightAxisW,
       scaleMargins: { top: 0.1, bottom: 0.08 },
     },
     timeScale: {
       borderColor: "#1e293b",
       timeVisible: true,
       secondsVisible: false,
-      rightOffset: 6,
+      rightOffset: 10,
     },
   });
 
@@ -1079,25 +1061,26 @@
       fontSize: 10.5,
     },
     grid: {
-      vertLines: { visible: false },
+      vertLines: { color: "rgba(34, 46, 68, 0.22)" },
       horzLines: { color: "rgba(34, 46, 68, 0.28)" },
     },
     crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
     leftPriceScale: {
-      visible: true,
+      visible: false,
       borderColor: "#1e293b",
       scaleMargins: { top: 0.12, bottom: 0.12 },
     },
     rightPriceScale: {
       visible: true,
       borderColor: "#1e293b",
+      minimumWidth: syncedRightAxisW,
       scaleMargins: { top: 0.1, bottom: 0.1 },
     },
     timeScale: {
       borderColor: "#1e293b",
       timeVisible: true,
       secondsVisible: false,
-      rightOffset: 6,
+      rightOffset: 10,
     },
   });
 
@@ -1157,7 +1140,19 @@
       if (pts.length) {
         fundingBaselineSeries.setData(pts.map((p) => ({ time: p.time, value: p.funding })));
         fundingPriceSeries.setData(pts.map((p) => ({ time: p.time, value: p.price })));
-        fundingChart.timeScale().fitContent();
+        let mainVis = null;
+        try { mainVis = chart.timeScale().getVisibleRange(); } catch (_) {}
+        let synced = false;
+        if (mainVis && mainVis.from != null && mainVis.to != null) {
+          const minT = pts[0].time;
+          const maxT = pts[pts.length - 1].time;
+          if (mainVis.to >= minT && mainVis.from <= maxT) {
+            syncTimeRangeToExtraChart(fundingChart, pts, mainVis);
+            synced = true;
+          }
+        }
+        if (!synced) fundingChart.timeScale().fitContent();
+        requestAnimationFrame(() => syncAllRightPriceScaleWidths());
       } else {
         fundingBaselineSeries.setData([]);
         fundingPriceSeries.setData([]);
@@ -1214,15 +1209,61 @@
     }
   }
 
+  let oiPoints = [];
+
   function resetAllPriceScalesAuto() {
     try { chart.priceScale("right").applyOptions({ autoScale: true }); } catch (_) {}
     try { chart.clearCrosshairPosition(); } catch (_) {}
-    try { oscChart.priceScale("left").applyOptions({ autoScale: true }); } catch (_) {}
-    try { oscChart.priceScale("right").applyOptions({ autoScale: true }); } catch (_) {}
     for (const sc of syncedSubCharts) {
       try { sc.chart.priceScale("right").applyOptions({ autoScale: true }); } catch (_) {}
       try { sc.chart.clearCrosshairPosition(); } catch (_) {}
     }
+    for (const extraC of [oiChart, fundingChart]) {
+      try { extraC.priceScale("right").applyOptions({ autoScale: true }); } catch (_) {}
+      try { extraC.priceScale("left").applyOptions({ autoScale: true }); } catch (_) {}
+      try { extraC.clearCrosshairPosition(); } catch (_) {}
+    }
+  }
+
+  // Pixel-exact right price-axis width sync across main chart, all 8 sub-indicators, OI, Funding & Heatmap
+  let lastAppliedRightAxisW = 0;
+  function syncAllRightPriceScaleWidths(force = false) {
+    const isMob = window.innerWidth <= 768;
+    const baseMin = isMob ? 58 : 76;
+    const maxCap = isMob ? 78 : 98;
+    let measured = 0;
+    try {
+      measured = Math.ceil(chart.priceScale("right").width() || 0);
+    } catch (_) {}
+    const targetW = Math.max(baseMin, Math.min(maxCap, measured || baseMin));
+    syncedRightAxisW = targetW;
+    if (!force && targetW === lastAppliedRightAxisW) return;
+    lastAppliedRightAxisW = targetW;
+
+    const psOpts = { rightPriceScale: { minimumWidth: targetW } };
+    try { chart.applyOptions(psOpts); } catch (_) {}
+    for (const sc of syncedSubCharts) {
+      try { sc.chart.applyOptions(psOpts); } catch (_) {}
+    }
+    try { oiChart.applyOptions(psOpts); } catch (_) {}
+    try { fundingChart.applyOptions(psOpts); } catch (_) {}
+    if (typeof drawLiquidationsChart === "function") {
+      try { drawLiquidationsChart(); } catch (_) {}
+    }
+  }
+
+  // Sync time range safely to secondary charts (OI & Funding) whose history timestamps may differ in length
+  function syncTimeRangeToExtraChart(extraChart, ptsArr, timeRange) {
+    if (!extraChart || !timeRange || !Array.isArray(ptsArr) || ptsArr.length < 2) return;
+    const firstT = ptsArr[0].time;
+    const lastT = ptsArr[ptsArr.length - 1].time;
+    if (!firstT || !lastT || lastT <= firstT) return;
+    const from = Math.max(firstT, Math.min(lastT - 1, Number(timeRange.from)));
+    const to = Math.max(from + 1, Math.min(lastT, Number(timeRange.to)));
+    if (to <= from) return;
+    try {
+      extraChart.timeScale().setVisibleRange({ from, to });
+    } catch (_) {}
   }
 
   function syncAllSubRanges(range, exceptChart = null) {
@@ -1238,6 +1279,18 @@
           try { sc.chart.timeScale().setVisibleLogicalRange(range); } catch (_) {}
         }
       }
+      // Sync OI chart (1:1 logical if padded to candles, else by time range) & Funding chart (by time range)
+      const visTime = chart.timeScale().getVisibleRange();
+      if (exceptChart !== oiChart && oiPoints.length >= 2) {
+        if (state.candles.length && oiPoints.length === state.candles.length && oiPoints[0].time === state.candles[0].time) {
+          try { oiChart.timeScale().setVisibleLogicalRange(range); } catch (_) {}
+        } else if (visTime) {
+          syncTimeRangeToExtraChart(oiChart, oiPoints, visTime);
+        }
+      }
+      if (exceptChart !== fundingChart && fundingPoints.length >= 2 && visTime) {
+        syncTimeRangeToExtraChart(fundingChart, fundingPoints, visTime);
+      }
     } catch (_) {}
     syncingRange = false;
   }
@@ -1250,6 +1303,156 @@
     }
     syncAllSubRanges(range, chart);
   });
+
+  // Allow scrolling/zooming OI or Funding chart to stay synchronized across maps & main chart
+  oiChart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
+    if (!range || syncingRange) return;
+    if (state.candles.length && oiPoints.length === state.candles.length && oiPoints[0].time === state.candles[0].time) {
+      syncAllSubRanges(range, oiChart);
+    } else {
+      const tr = oiChart.timeScale().getVisibleRange();
+      if (tr) {
+        syncingRange = true;
+        try {
+          if (fundingPoints.length >= 2) syncTimeRangeToExtraChart(fundingChart, fundingPoints, tr);
+        } catch (_) {}
+        syncingRange = false;
+      }
+    }
+  });
+
+  fundingChart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
+    if (!range || syncingRange) return;
+    const tr = fundingChart.timeScale().getVisibleRange();
+    if (!tr) return;
+    syncingRange = true;
+    try {
+      if (oiPoints.length >= 2) syncTimeRangeToExtraChart(oiChart, oiPoints, tr);
+    } catch (_) {}
+    syncingRange = false;
+  });
+
+  // ------------------------------------------------------------------
+  // v65: Universal Crosshair Vertical Line Synchronization Across ALL Charts + Heatmap
+  // ------------------------------------------------------------------
+  const ALL_CROSSHAIR_CHARTS = [
+    { id: "btc", chart, wrap: chartWrap, cardId: null, series: candleSeries },
+    ...syncedSubCharts,
+    { id: "oi", chart: oiChart, wrap: oiWrap, cardId: null, series: oiAreaSeries },
+    { id: "funding", chart: fundingChart, wrap: fundingWrap, cardId: null, series: fundingPriceSeries },
+  ];
+
+  for (const entry of ALL_CROSSHAIR_CHARTS) {
+    if (entry.wrap) {
+      const vl = document.createElement("div");
+      vl.className = "sync-vline";
+      entry.wrap.appendChild(vl);
+      entry.vline = vl;
+    }
+  }
+
+  let syncingCrosshair = false;
+
+  function hideAllSyncVlines() {
+    for (const entry of ALL_CROSSHAIR_CHARTS) {
+      if (entry.vline) entry.vline.style.display = "none";
+    }
+  }
+
+  function clearAllSyncedCrosshairs(exceptChart = null) {
+    if (syncingCrosshair) return;
+    syncingCrosshair = true;
+    try {
+      for (const entry of ALL_CROSSHAIR_CHARTS) {
+        if (entry.chart !== exceptChart) {
+          try { entry.chart.clearCrosshairPosition(); } catch (_) {}
+        }
+        if (entry.vline) entry.vline.style.display = "none";
+      }
+      if (syncedCrosshairTime !== null) {
+        syncedCrosshairTime = null;
+        scheduleOverlayDraw();
+        if (typeof drawLiquidationsChart === "function") {
+          requestAnimationFrame(() => drawLiquidationsChart());
+        }
+      }
+    } finally {
+      syncingCrosshair = false;
+    }
+  }
+
+  function syncCrosshairFromTime(timeSec, sourceChart = null, fallbackX = null) {
+    if (syncingCrosshair) return;
+    syncingCrosshair = true;
+    try {
+      syncedCrosshairTime = timeSec ?? null;
+      for (const entry of ALL_CROSSHAIR_CHARTS) {
+        if (entry.chart === sourceChart) {
+          if (entry.vline) entry.vline.style.display = "none";
+          continue;
+        }
+        if (entry.cardId) {
+          const c = $(entry.cardId);
+          if (c && c.classList.contains("ind-pane-hidden")) {
+            if (entry.vline) entry.vline.style.display = "none";
+            continue;
+          }
+        }
+        let placedNative = false;
+        if (timeSec !== null && timeSec !== undefined) {
+          try {
+            const xCoord = entry.chart.timeScale().timeToCoordinate(timeSec);
+            if (xCoord !== null && Number.isFinite(xCoord)) {
+              entry.chart.setCrosshairPosition(NaN, timeSec, entry.series);
+              placedNative = true;
+              if (entry.vline) {
+                const plotW = Math.max(20, (entry.wrap?.clientWidth || 0) - syncedRightAxisW);
+                if (xCoord >= 0 && xCoord <= plotW) {
+                  entry.vline.style.transform = `translateX(${Math.round(xCoord)}px)`;
+                  entry.vline.style.display = "block";
+                } else {
+                  entry.vline.style.display = "none";
+                }
+              }
+            }
+          } catch (_) {}
+        }
+        if (!placedNative) {
+          try { entry.chart.clearCrosshairPosition(); } catch (_) {}
+          if (entry.vline) {
+            const plotW = Math.max(20, (entry.wrap?.clientWidth || 0) - syncedRightAxisW);
+            if (fallbackX !== null && Number.isFinite(fallbackX) && fallbackX >= 0 && fallbackX <= plotW) {
+              entry.vline.style.transform = `translateX(${Math.round(fallbackX)}px)`;
+              entry.vline.style.display = "block";
+            } else {
+              entry.vline.style.display = "none";
+            }
+          }
+        }
+      }
+      scheduleOverlayDraw();
+      if (liqHoverX === null && typeof drawLiquidationsChart === "function") {
+        requestAnimationFrame(() => drawLiquidationsChart());
+      }
+    } finally {
+      syncingCrosshair = false;
+    }
+  }
+
+  for (const entry of ALL_CROSSHAIR_CHARTS) {
+    entry.chart.subscribeCrosshairMove((param) => {
+      if (syncingCrosshair) return;
+      if (!param || !param.point || param.point.x < 0 || param.point.y < 0) {
+        clearAllSyncedCrosshairs(entry.chart);
+        return;
+      }
+      const t = param.time !== undefined && param.time !== null ? Number(param.time) : null;
+      syncCrosshairFromTime(t, entry.chart, param.point.x);
+    });
+    if (entry.wrap) {
+      entry.wrap.addEventListener("mouseleave", () => clearAllSyncedCrosshairs(null));
+    }
+  }
 
   function computeOscillatorsClient(candles) {
     const n = candles.length;
@@ -1430,7 +1633,8 @@
   }
 
   attachSmartMobileAxisTouch(chartWrap, chart, true);
-  attachSmartMobileAxisTouch(oscWrap, oscChart, true);
+  attachSmartMobileAxisTouch(rsiWrap, rsiChart, true);
+  attachSmartMobileAxisTouch(cciWrap, cciChart, true);
   attachSmartMobileAxisTouch(rinsigWrap, rinsigChart, false);
   attachSmartMobileAxisTouch(macdWrap, macdChart, false);
   attachSmartMobileAxisTouch(stochWrap, stochChart, false);
@@ -1483,18 +1687,23 @@
       ? getUnlockedChartOpts()
       : { handleScroll: false, handleScale: false };
 
+    const rightOff = isMobile ? 5 : 10;
+    const minRightW = isMobile ? 58 : 76;
+    syncedRightAxisW = Math.max(minRightW, syncedRightAxisW);
+
     chart.applyOptions({
       ...interactionOpts,
       layout: {
         fontSize: isMobile ? 8.5 : 11,
         fontFamily: fontFam,
       },
+      leftPriceScale: { visible: false },
       rightPriceScale: {
         ticksVisible: !isMobile,
-        minimumWidth: 0,
+        minimumWidth: syncedRightAxisW,
       },
       timeScale: {
-        rightOffset: isMobile ? 4 : 10,
+        rightOffset: rightOff,
       },
     });
     applyCoinPriceFormat(state.lastFutPrice, true);
@@ -1502,43 +1711,27 @@
       lastValueVisible: !isMobile,
     });
 
-    oscChart.applyOptions({
-      ...interactionOpts,
-      layout: {
-        fontSize: isMobile ? 8.5 : 10,
-        fontFamily: fontFam,
-      },
-      leftPriceScale: {
-        ticksVisible: !isMobile,
-        minimumWidth: 0,
-      },
-      rightPriceScale: {
-        ticksVisible: !isMobile,
-        minimumWidth: 0,
-      },
-      timeScale: {
-        rightOffset: isMobile ? 4 : 10,
-      },
-    });
     const oscFmt = isMobile
       ? { type: "price", precision: 0, minMove: 1 }
       : { type: "price", precision: 2, minMove: 0.01 };
     rsiSeries.applyOptions({ priceFormat: oscFmt });
     cciSeries.applyOptions({ priceFormat: oscFmt });
 
-    for (const subC of [rinsigChart, macdChart, stochChart, squeezeChart, adxChart, deltaChart]) {
+    for (const subC of [rsiChart, cciChart, rinsigChart, macdChart, stochChart, squeezeChart, adxChart, deltaChart]) {
+      const subInter = (subC === rsiChart || subC === cciChart) ? interactionOpts : getUnlockedChartOpts();
       subC.applyOptions({
-        ...getUnlockedChartOpts(),
+        ...subInter,
         layout: {
           fontSize: isMobile ? 8.5 : 10,
           fontFamily: fontFam,
         },
+        leftPriceScale: { visible: false },
         rightPriceScale: {
           ticksVisible: !isMobile,
-          minimumWidth: 0,
+          minimumWidth: syncedRightAxisW,
         },
         timeScale: {
-          rightOffset: isMobile ? 4 : 10,
+          rightOffset: rightOff,
         },
       });
     }
@@ -1557,12 +1750,14 @@
         fontFamily: fontFam,
       },
       leftPriceScale: {
-        ticksVisible: !isMobile,
-        minimumWidth: 0,
+        visible: false,
       },
       rightPriceScale: {
         ticksVisible: !isMobile,
-        minimumWidth: 0,
+        minimumWidth: syncedRightAxisW,
+      },
+      timeScale: {
+        rightOffset: rightOff,
       },
     });
 
@@ -1573,12 +1768,14 @@
         fontFamily: fontFam,
       },
       leftPriceScale: {
-        ticksVisible: !isMobile,
-        minimumWidth: 0,
+        visible: false,
       },
       rightPriceScale: {
         ticksVisible: !isMobile,
-        minimumWidth: 0,
+        minimumWidth: syncedRightAxisW,
+      },
+      timeScale: {
+        rightOffset: rightOff,
       },
     });
     fundingBaselineSeries.applyOptions({
@@ -1586,6 +1783,7 @@
         ? { type: "custom", formatter: (v) => `${v >= 0 ? "+" : ""}${Number(v).toFixed(3)}%` }
         : { type: "custom", formatter: (v) => `${v >= 0 ? "+" : ""}${Number(v).toFixed(4)}%` },
     });
+    requestAnimationFrame(() => syncAllRightPriceScaleWidths(true));
   }
 
   function scheduleOverlayDraw() {
@@ -1593,21 +1791,20 @@
     overlayRaf = requestAnimationFrame(() => {
       overlayRaf = null;
       drawOverlay();
-      drawOscOverlay();
+      drawRsiOverlay();
+      drawCciOverlay();
       drawRinSigOverlay();
       drawLiquidationsChart();
     });
   }
 
   function getMobileAxisTrim() {
-    // Lightweight Charts enforces a 54px minimum priceScale width even when compact 8.5px labels only need ~45px.
-    // Trimming 6px gives crisp right padding without clipping 5-digit prices on Android Roboto or iOS SF Pro.
-    return window.innerWidth <= 768 ? 6 : 0;
+    // Keep 0px trim so main chart, all 8 indicators, OI, Funding & Heatmap align pixel-perfect vertically!
+    return 0;
   }
 
   function resizeChart() {
     applyResponsiveChartScales();
-    const axisTrim = getMobileAxisTrim();
     const vpMaxW = Math.max(240, document.documentElement.clientWidth - 10);
     const dpr = window.devicePixelRatio || 1;
     let resizedAnyOverlay = false;
@@ -1616,11 +1813,10 @@
     const w = Math.max(200, Math.min(Math.floor(rect.width), vpMaxW));
     const h = Math.max(130, Math.floor(rect.height));
     if (rect.width > 50) {
-      const targetW = w + axisTrim;
-      if (chartWrap._lastW !== targetW || chartWrap._lastH !== h) {
-        chartWrap._lastW = targetW;
+      if (chartWrap._lastW !== w || chartWrap._lastH !== h) {
+        chartWrap._lastW = w;
         chartWrap._lastH = h;
-        chart.applyOptions({ width: targetW, height: h });
+        chart.applyOptions({ width: w, height: h });
       }
       const pw = Math.floor(w * dpr);
       const ph = Math.floor(h * dpr);
@@ -1634,64 +1830,37 @@
       }
     }
 
-    const oscRect = oscWrap.getBoundingClientRect();
-    if (oscRect.width > 50 && oscRect.height > 30) {
-      const ow = Math.max(200, Math.min(Math.floor(oscRect.width), vpMaxW));
-      const oh = Math.max(60, Math.floor(oscRect.height));
-      if (oscWrap._lastW !== ow || oscWrap._lastH !== oh) {
-        oscWrap._lastW = ow;
-        oscWrap._lastH = oh;
-        oscChart.applyOptions({ width: ow, height: oh });
+    const resizeSubWithOverlay = (wrapEl, chartObj, canvasEl, ctxObj) => {
+      if (!wrapEl || !chartObj) return;
+      const r = wrapEl.getBoundingClientRect();
+      if (r.width <= 50 || r.height <= 30) return;
+      const sw = Math.max(200, Math.min(Math.floor(r.width), vpMaxW));
+      const sh = Math.max(60, Math.floor(r.height));
+      if (wrapEl._lastW !== sw || wrapEl._lastH !== sh) {
+        wrapEl._lastW = sw;
+        wrapEl._lastH = sh;
+        chartObj.applyOptions({ width: sw, height: sh });
       }
-      const opw = Math.floor(ow * dpr);
-      const oph = Math.floor(oh * dpr);
-      if (oscOverlayCanvas.width !== opw || oscOverlayCanvas.height !== oph) {
-        oscOverlayCanvas.width = opw;
-        oscOverlayCanvas.height = oph;
-        oscOverlayCanvas.style.width = ow + "px";
-        oscOverlayCanvas.style.height = oh + "px";
-        oscOverlayCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        resizedAnyOverlay = true;
+      if (canvasEl && ctxObj) {
+        const spw = Math.floor(sw * dpr);
+        const sph = Math.floor(sh * dpr);
+        if (canvasEl.width !== spw || canvasEl.height !== sph) {
+          canvasEl.width = spw;
+          canvasEl.height = sph;
+          canvasEl.style.width = sw + "px";
+          canvasEl.style.height = sh + "px";
+          ctxObj.setTransform(dpr, 0, 0, dpr, 0, 0);
+          resizedAnyOverlay = true;
+        }
       }
-    }
+    };
 
-    if (rinsigWrap) {
-      const rr = rinsigWrap.getBoundingClientRect();
-      if (rr.width > 50 && rr.height > 30) {
-        const rw = Math.max(200, Math.min(Math.floor(rr.width), vpMaxW));
-        const rh = Math.max(60, Math.floor(rr.height));
-        if (rinsigWrap._lastW !== rw || rinsigWrap._lastH !== rh) {
-          rinsigWrap._lastW = rw;
-          rinsigWrap._lastH = rh;
-          rinsigChart.applyOptions({ width: rw, height: rh });
-        }
-        if (rinsigOverlayCanvas && rinsigOverlayCtx) {
-          const rpw = Math.floor(rw * dpr);
-          const rph = Math.floor(rh * dpr);
-          if (rinsigOverlayCanvas.width !== rpw || rinsigOverlayCanvas.height !== rph) {
-            rinsigOverlayCanvas.width = rpw;
-            rinsigOverlayCanvas.height = rph;
-            rinsigOverlayCanvas.style.width = rw + "px";
-            rinsigOverlayCanvas.style.height = rh + "px";
-            rinsigOverlayCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-            resizedAnyOverlay = true;
-          }
-        }
-      }
-    }
+    resizeSubWithOverlay(rsiWrap, rsiChart, rsiOverlayCanvas, rsiOverlayCtx);
+    resizeSubWithOverlay(cciWrap, cciChart, cciOverlayCanvas, cciOverlayCtx);
+    resizeSubWithOverlay(rinsigWrap, rinsigChart, rinsigOverlayCanvas, rinsigOverlayCtx);
 
     for (const [subW, subC] of [[macdWrap, macdChart], [stochWrap, stochChart], [squeezeWrap, squeezeChart], [adxWrap, adxChart], [deltaWrap, deltaChart]]) {
-      if (!subW) continue;
-      const sr = subW.getBoundingClientRect();
-      if (sr.width > 50 && sr.height > 30) {
-        const sw = Math.max(200, Math.min(Math.floor(sr.width), vpMaxW));
-        const sh = Math.max(60, Math.floor(sr.height));
-        if (subW._lastW !== sw || subW._lastH !== sh) {
-          subW._lastW = sw;
-          subW._lastH = sh;
-          subC.applyOptions({ width: sw, height: sh });
-        }
-      }
+      resizeSubWithOverlay(subW, subC, null, null);
     }
 
     const oiRect = oiWrap.getBoundingClientRect();
@@ -1716,10 +1885,13 @@
       }
     }
 
+    syncAllRightPriceScaleWidths();
+
     // Redraw overlays synchronously right after a real canvas resize so there is NEVER a 1-frame blank flash!
     if (resizedAnyOverlay) {
       try { drawOverlay(); } catch (_) {}
-      try { drawOscOverlay(); } catch (_) {}
+      try { drawRsiOverlay(); } catch (_) {}
+      try { drawCciOverlay(); } catch (_) {}
       try { drawRinSigOverlay(); } catch (_) {}
     } else {
       scheduleOverlayDraw();
@@ -1730,7 +1902,8 @@
 
   const ro = new ResizeObserver(resizeChart);
   ro.observe(chartWrap);
-  ro.observe(oscWrap);
+  if (rsiWrap) ro.observe(rsiWrap);
+  if (cciWrap) ro.observe(cciWrap);
   if (rinsigWrap) ro.observe(rinsigWrap);
   if (macdWrap) ro.observe(macdWrap);
   if (stochWrap) ro.observe(stochWrap);
@@ -1741,8 +1914,6 @@
   ro.observe(liqWrap);
   ro.observe(fundingWrap);
   chart.timeScale().subscribeVisibleTimeRangeChange(scheduleOverlayDraw);
-  chart.subscribeCrosshairMove(scheduleOverlayDraw);
-  oscChart.subscribeCrosshairMove(scheduleOverlayDraw);
 
   // ------------------------------------------------------------------
   // Drag-to-Resize Handles for BTC, RSI/CCI & OI Charts (saved in localStorage)
@@ -2374,7 +2545,7 @@
     if (chartKey === "btc") {
       const rect = chartWrap.getBoundingClientRect();
       const axisTrim = getMobileAxisTrim();
-      const rightW = chart.priceScale("right").width() || (window.innerWidth <= 768 ? 54 : 66);
+      const rightW = chart.priceScale("right").width() || syncedRightAxisW || (window.innerWidth <= 768 ? 58 : 76);
       const botH = chart.timeScale().height() || 28;
       return {
         key: "btc",
@@ -2389,29 +2560,43 @@
         fmtVal: (v) => fmtPrice(v),
       };
     }
-    const rect = oscWrap.getBoundingClientRect();
-    const leftW = state.oscMode === "cci" ? 0 : (oscChart.priceScale("left").width() || 46);
-    const rightW = state.oscMode === "rsi" ? 0 : (oscChart.priceScale("right").width() || 46);
-    const botH = oscChart.timeScale().height() || 26;
+    if (chartKey === "cci") {
+      const rect = cciWrap.getBoundingClientRect();
+      const rightW = cciChart.priceScale("right").width() || syncedRightAxisW || (window.innerWidth <= 768 ? 58 : 76);
+      const botH = cciChart.timeScale().height() || 24;
+      return {
+        key: "cci",
+        chartObj: cciChart,
+        wrap: cciWrap,
+        canvas: cciOverlayCanvas,
+        ctx: cciOverlayCtx,
+        leftX: 0,
+        rightX: Math.max(50, rect.width - rightW),
+        plotH: Math.max(40, rect.height - botH),
+        getSeries: () => cciSeries,
+        fmtVal: (v) => Number(v).toFixed(1),
+      };
+    }
+    // "rsi" (and legacy "osc" fallback)
+    const rect = rsiWrap.getBoundingClientRect();
+    const rightW = rsiChart.priceScale("right").width() || syncedRightAxisW || (window.innerWidth <= 768 ? 58 : 76);
+    const botH = rsiChart.timeScale().height() || 24;
     return {
-      key: "osc",
-      chartObj: oscChart,
-      wrap: oscWrap,
-      canvas: oscOverlayCanvas,
-      ctx: oscOverlayCtx,
-      leftX: leftW,
-      rightX: Math.max(leftW + 50, rect.width - rightW),
+      key: "rsi",
+      chartObj: rsiChart,
+      wrap: rsiWrap,
+      canvas: rsiOverlayCanvas,
+      ctx: rsiOverlayCtx,
+      leftX: 0,
+      rightX: Math.max(50, rect.width - rightW),
       plotH: Math.max(40, rect.height - botH),
-      getSeries: (oscScale) => {
-        const sc = oscScale || (state.oscMode === "cci" ? "cci" : "rsi");
-        return sc === "cci" ? cciSeries : rsiSeries;
-      },
+      getSeries: () => rsiSeries,
       fmtVal: (v) => Number(v).toFixed(1),
     };
   }
 
   function getChartTimeAccessor(meta) {
-    if (meta.key === "osc" && state.oscTimes.length) {
+    if ((meta.key === "rsi" || meta.key === "cci" || meta.key === "osc") && state.oscTimes.length) {
       return {
         len: state.oscTimes.length,
         at: (i) => state.oscTimes[i],
@@ -2596,10 +2781,20 @@
     ctx.restore();
   }
 
+  function matchesDrawingChart(d, chartKey) {
+    if (!d) return false;
+    if (d.chart === chartKey) return true;
+    if (d.chart === "osc") {
+      if (chartKey === "cci") return d.oscScale === "cci";
+      if (chartKey === "rsi") return d.oscScale !== "cci";
+    }
+    return false;
+  }
+
   function drawUserDrawings(chartKey, ctx, leftX, rightX, plotH) {
     const meta = getTargetMeta(chartKey);
-    const list = state.drawings.filter((d) => d.chart === chartKey);
-    if (draftDrawing && draftDrawing.chart === chartKey) {
+    const list = state.drawings.filter((d) => matchesDrawingChart(d, chartKey));
+    if (draftDrawing && matchesDrawingChart(draftDrawing, chartKey)) {
       list.push(draftDrawing);
     }
     if (!list.length) return;
@@ -2607,12 +2802,6 @@
     const handleBg = isLightHex(theme.btcBg) ? "#ffffff" : "#0c111b";
 
     for (const d of list) {
-      // On RSI/CCI chart, hide drawings belonging to a hidden scale
-      if (chartKey === "osc") {
-        if (state.oscMode === "rsi" && d.oscScale === "cci") continue;
-        if (state.oscMode === "cci" && d.oscScale === "rsi") continue;
-      }
-
       const g = getDrawingScreenGeom(meta, d);
       if (!g) continue;
 
@@ -2887,21 +3076,25 @@
     }
   }
 
-  function drawOscOverlay() {
-    const rect = oscWrap.getBoundingClientRect();
+  function drawRsiOverlay() {
+    if (!rsiWrap || !rsiOverlayCanvas || !rsiOverlayCtx) return;
+    const card = $("rsi-card");
+    if (!card || card.classList.contains("ind-pane-hidden")) return;
+    const rect = rsiWrap.getBoundingClientRect();
     const fullW = rect.width;
     const fullH = rect.height;
-    oscOverlayCtx.clearRect(0, 0, fullW, fullH);
+    if (fullW < 40 || fullH < 24) return;
+    rsiOverlayCtx.clearRect(0, 0, fullW, fullH);
 
-    const meta = getTargetMeta("osc");
-    oscOverlayCtx.save();
-    oscOverlayCtx.beginPath();
-    oscOverlayCtx.rect(meta.leftX, 0, Math.max(10, meta.rightX - meta.leftX), meta.plotH);
-    oscOverlayCtx.clip();
+    const meta = getTargetMeta("rsi");
+    rsiOverlayCtx.save();
+    rsiOverlayCtx.beginPath();
+    rsiOverlayCtx.rect(meta.leftX, 0, Math.max(10, meta.rightX - meta.leftX), meta.plotH);
+    rsiOverlayCtx.clip();
 
     // Draw TradingView-style RSI Divergence lines & badges (Bull / Bear / H Bull / H Bear)
-    if (state.oscMode !== "cci" && Array.isArray(state.rsiDivergences) && state.rsiDivergences.length) {
-      oscOverlayCtx.font = "700 9.5px -apple-system, Segoe UI, sans-serif";
+    if (Array.isArray(state.rsiDivergences) && state.rsiDivergences.length) {
+      rsiOverlayCtx.font = "700 9.5px -apple-system, Segoe UI, sans-serif";
       for (const dv of state.rsiDivergences) {
         const x1 = dataTimeToX(meta, dv.t1);
         const x2 = dataTimeToX(meta, dv.t2);
@@ -2912,35 +3105,56 @@
 
         const isBull = dv.kind === "bull" || dv.kind === "hbull";
         const col = isBull ? (theme.rsiDivBull || "#22c55e") : (theme.rsiDivBear || "#ef4444");
-        oscOverlayCtx.save();
-        oscOverlayCtx.strokeStyle = hexToRgba(col, dv.hidden ? 0.55 : 0.85);
-        oscOverlayCtx.lineWidth = dv.hidden ? 1.2 : 1.7;
-        if (dv.hidden) oscOverlayCtx.setLineDash([3, 2]);
-        oscOverlayCtx.beginPath();
-        oscOverlayCtx.moveTo(x1, y1);
-        oscOverlayCtx.lineTo(x2, y2);
-        oscOverlayCtx.stroke();
-        oscOverlayCtx.setLineDash([]);
+        rsiOverlayCtx.save();
+        rsiOverlayCtx.strokeStyle = hexToRgba(col, dv.hidden ? 0.55 : 0.85);
+        rsiOverlayCtx.lineWidth = dv.hidden ? 1.2 : 1.7;
+        if (dv.hidden) rsiOverlayCtx.setLineDash([3, 2]);
+        rsiOverlayCtx.beginPath();
+        rsiOverlayCtx.moveTo(x1, y1);
+        rsiOverlayCtx.lineTo(x2, y2);
+        rsiOverlayCtx.stroke();
+        rsiOverlayCtx.setLineDash([]);
 
         const lbl = dv.label;
-        const tw = oscOverlayCtx.measureText(lbl).width;
+        const tw = rsiOverlayCtx.measureText(lbl).width;
         const bw = tw + 8;
         const bh = 14;
         const by = isBull ? Math.min(meta.plotH - bh - 2, y2 + 4) : Math.max(2, y2 - bh - 4);
         const bx = Math.max(meta.leftX + 2, Math.min(meta.rightX - bw - 2, x2 - bw / 2));
-        oscOverlayCtx.fillStyle = col;
-        oscOverlayCtx.fillRect(bx, by, bw, bh);
-        oscOverlayCtx.fillStyle = "#ffffff";
-        oscOverlayCtx.textAlign = "center";
-        oscOverlayCtx.textBaseline = "middle";
-        oscOverlayCtx.fillText(lbl, bx + bw / 2, by + bh / 2);
-        oscOverlayCtx.restore();
+        rsiOverlayCtx.fillStyle = col;
+        rsiOverlayCtx.fillRect(bx, by, bw, bh);
+        rsiOverlayCtx.fillStyle = "#ffffff";
+        rsiOverlayCtx.textAlign = "center";
+        rsiOverlayCtx.textBaseline = "middle";
+        rsiOverlayCtx.fillText(lbl, bx + bw / 2, by + bh / 2);
+        rsiOverlayCtx.restore();
       }
     }
 
-    drawUserDrawings("osc", oscOverlayCtx, meta.leftX, meta.rightX, meta.plotH);
-    drawAlertLines("osc", oscOverlayCtx, meta.leftX, meta.rightX, meta.plotH);
-    oscOverlayCtx.restore();
+    drawUserDrawings("rsi", rsiOverlayCtx, meta.leftX, meta.rightX, meta.plotH);
+    drawAlertLines("rsi", rsiOverlayCtx, meta.leftX, meta.rightX, meta.plotH);
+    rsiOverlayCtx.restore();
+  }
+
+  function drawCciOverlay() {
+    if (!cciWrap || !cciOverlayCanvas || !cciOverlayCtx) return;
+    const card = $("cci-card");
+    if (!card || card.classList.contains("ind-pane-hidden")) return;
+    const rect = cciWrap.getBoundingClientRect();
+    const fullW = rect.width;
+    const fullH = rect.height;
+    if (fullW < 40 || fullH < 24) return;
+    cciOverlayCtx.clearRect(0, 0, fullW, fullH);
+
+    const meta = getTargetMeta("cci");
+    cciOverlayCtx.save();
+    cciOverlayCtx.beginPath();
+    cciOverlayCtx.rect(meta.leftX, 0, Math.max(10, meta.rightX - meta.leftX), meta.plotH);
+    cciOverlayCtx.clip();
+
+    drawUserDrawings("cci", cciOverlayCtx, meta.leftX, meta.rightX, meta.plotH);
+    drawAlertLines("cci", cciOverlayCtx, meta.leftX, meta.rightX, meta.plotH);
+    cciOverlayCtx.restore();
   }
 
   // Exact Screenshot-5 Aesthetic Renderer for RinSignal Pro:
@@ -3134,16 +3348,12 @@
 
   function hitTestDrawings(chartKey, x, y, isTouch = false) {
     const meta = getTargetMeta(chartKey);
-    const list = state.drawings.filter((d) => d.chart === chartKey);
+    const list = state.drawings.filter((d) => matchesDrawingChart(d, chartKey));
     const handleRad = isTouch ? 20 : 10;
     const lineRad = isTouch ? 16 : 8;
     // Test newest first
     for (let i = list.length - 1; i >= 0; i--) {
       const d = list[i];
-      if (chartKey === "osc") {
-        if (state.oscMode === "rsi" && d.oscScale === "cci") continue;
-        if (state.oscMode === "cci" && d.oscScale === "rsi") continue;
-      }
       const g = getDrawingScreenGeom(meta, d);
       if (!g) continue;
       if (g.type === "hline") {
@@ -3207,7 +3417,8 @@
       ? { handleScroll: false, handleScale: false }
       : getUnlockedChartOpts();
     chart.applyOptions(opts);
-    oscChart.applyOptions(opts);
+    rsiChart.applyOptions(opts);
+    cciChart.applyOptions(opts);
   }
 
   function showLockBadge(visible, text = "🔒 График зафиксирован — рисуйте") {
@@ -3251,7 +3462,8 @@
 
     const isDrawing = tool !== "cursor";
     overlayCanvas.classList.toggle("drawing-active", isDrawing);
-    oscOverlayCanvas.classList.toggle("drawing-active", isDrawing);
+    rsiOverlayCanvas.classList.toggle("drawing-active", isDrawing);
+    cciOverlayCanvas.classList.toggle("drawing-active", isDrawing);
     // Lock pan & pinch-zoom on charts so smartphones NEVER slip or zoom while drawing!
     setChartInteractionLocked(isDrawing);
 
@@ -3454,8 +3666,8 @@
   } catch (_) {}
 
   function attachDrawingHandlers(chartKey) {
-    const wrap = chartKey === "btc" ? chartWrap : oscWrap;
-    const canvas = chartKey === "btc" ? overlayCanvas : oscOverlayCanvas;
+    const wrap = chartKey === "btc" ? chartWrap : chartKey === "cci" ? cciWrap : rsiWrap;
+    const canvas = chartKey === "btc" ? overlayCanvas : chartKey === "cci" ? cciOverlayCanvas : rsiOverlayCanvas;
     let draftDownScreen = null;
 
     // 1. Drawing creation directly on active overlay canvas (supports BOTH touch-drag & 2-tap!)
@@ -3468,7 +3680,7 @@
       const y = e.clientY - rect.top;
       if (x < meta.leftX || x > meta.rightX || y < 0 || y > meta.plotH) return;
 
-      const oscScale = chartKey === "osc" ? (state.oscMode === "cci" ? "cci" : "rsi") : undefined;
+      const oscScale = chartKey === "cci" ? "cci" : chartKey === "rsi" ? "rsi" : undefined;
       const series = meta.getSeries(oscScale);
       const val = series.coordinateToPrice(y);
       const tSec = xToDataTime(meta, x);
@@ -3856,7 +4068,8 @@
   }
 
   attachDrawingHandlers("btc");
-  attachDrawingHandlers("osc");
+  attachDrawingHandlers("rsi");
+  attachDrawingHandlers("cci");
   updateDrawButtons();
 
   // ------------------------------------------------------------------
@@ -4059,21 +4272,6 @@
       } catch (_) {}
     }
 
-    // Dominance Panel
-    const badge = $("dom-badge");
-    badge.textContent = dom.badge || "АНАЛИЗ";
-    badge.className = `verdict-badge ${dom.side || "neutral"}`;
-    $("dom-headline").textContent = dom.headline || "—";
-    $("dom-long-pct").textContent = `${dom.long_pct ?? 50}%`;
-    $("dom-short-pct").textContent = `${dom.short_pct ?? 50}%`;
-    $("tug-long").style.width = `${dom.long_pct ?? 50}%`;
-
-    renderFlowCompare(dom);
-    drawCvdChart(dom.cvd_history || []);
-
-    // Key Zones List (skip DOM rebuild if unchanged)
-    renderZonesList(struct.zones || []);
-
     // Order Book Liquidity Panel (skip DOM rebuild if unchanged)
     renderLiquidityBook(snap.liquidity || {}, struct.zones || []);
 
@@ -4084,12 +4282,12 @@
 
   function updateOscBadges(rsiVal, cciVal) {
     const rsiEl = $("rsi-val");
-    if (rsiVal !== null && rsiVal !== undefined) {
+    if (rsiEl && rsiVal !== null && rsiVal !== undefined) {
       rsiEl.textContent = `RSI: ${Number(rsiVal).toFixed(1)}`;
       rsiEl.className = "osc-pill rsi" + (rsiVal >= 70 ? " overbought" : rsiVal <= 30 ? " oversold" : "");
     }
     const cciEl = $("cci-val");
-    if (cciVal !== null && cciVal !== undefined) {
+    if (cciEl && cciVal !== null && cciVal !== undefined) {
       cciEl.textContent = `CCI: ${Number(cciVal).toFixed(0)}`;
       cciEl.className = "osc-pill cci" + (cciVal >= 100 ? " overbought" : cciVal <= -100 ? " oversold" : "");
     }
@@ -4128,7 +4326,6 @@
 
     if (Array.isArray(snap.events)) {
       state.events = snap.events;
-      renderTape();
     }
 
     const candles = snap.candles || [];
@@ -4181,13 +4378,25 @@
         state.oscTimes = candles.map((c) => c.time);
         updateOscBadges(osc.rsi_last, osc.cci_last);
 
-        // Minimalist Price vs Open Interest Divergence chart
+        // Minimalist Price vs Open Interest Divergence chart (aligned 1:1 with candles when timestamps match)
         const oic = snap.oi_chart || {};
         if (Array.isArray(oic.points) && oic.points.length) {
-          oiAreaSeries.setData(oic.points.map((p) => ({ time: p.time, value: p.oi })));
-          oiPriceSeries.setData(oic.points.map((p) => ({ time: p.time, value: p.price })));
-          oiChart.timeScale().fitContent();
+          const candleSet = new Set(candles.map((c) => c.time));
+          const oiMatchesCandles = oic.points.length >= 2 && oic.points.every((p) => candleSet.has(p.time));
+          if (oiMatchesCandles) {
+            const oiAreaPts = oic.points.map((p) => ({ time: p.time, value: p.oi }));
+            const oiPxPts = oic.points.map((p) => ({ time: p.time, value: p.price }));
+            oiAreaSeries.setData(padSeriesToCandles(candles, oiAreaPts));
+            oiPriceSeries.setData(padSeriesToCandles(candles, oiPxPts));
+            oiPoints = candles.map((c) => ({ time: c.time }));
+          } else {
+            oiPoints = oic.points.slice();
+            oiAreaSeries.setData(oic.points.map((p) => ({ time: p.time, value: p.oi })));
+            oiPriceSeries.setData(oic.points.map((p) => ({ time: p.time, value: p.price })));
+            oiChart.timeScale().fitContent();
+          }
         } else {
+          oiPoints = [];
           oiAreaSeries.setData([]);
           oiPriceSeries.setData([]);
         }
@@ -4224,12 +4433,14 @@
         requestAnimationFrame(() => {
           layoutMobileChartPanes();
           resizeChart();
+          syncAllRightPriceScaleWidths(true);
           const finalRange = targetRange || chart.timeScale().getVisibleLogicalRange();
           if (finalRange) syncAllSubRanges(finalRange, null);
           scheduleOverlayDraw();
         });
       } else if (prevRange) {
         syncAllSubRanges(prevRange, null);
+        requestAnimationFrame(() => syncAllRightPriceScaleWidths());
       }
     }
 
@@ -4308,6 +4519,14 @@
     if (tick.oi_tick) {
       const pt = tick.oi_tick.point;
       if (pt && pt.time) {
+        if (oiPoints.length) {
+          const lastOi = oiPoints[oiPoints.length - 1];
+          if (pt.time === lastOi.time) {
+            oiPoints[oiPoints.length - 1] = { ...lastOi, oi: pt.oi, price: pt.price };
+          } else if (pt.time > lastOi.time) {
+            oiPoints.push({ time: pt.time, oi: pt.oi, price: pt.price });
+          }
+        }
         try {
           oiAreaSeries.update({ time: pt.time, value: pt.oi });
           oiPriceSeries.update({ time: pt.time, value: pt.price });
@@ -4446,9 +4665,8 @@
       }
 
       const isNarrow = w < 520;
-      const isMicroPx = (hm.max_price || 0) > 0 && (hm.max_price || 0) < 0.01;
-      const padL = isNarrow ? 42 : 66; // Left vertical Coinglass colorbar legend
-      const padR = isMicroPx ? (isNarrow ? 58 : 84) : (isNarrow ? 44 : 66); // Right price axis
+      const padL = 0; // Pixel-aligned with main chart, sub-indicators, OI & Funding (x = 0)
+      const padR = syncedRightAxisW || (isNarrow ? 58 : 76); // Identical right axis width across ALL charts!
       const padT = 10;
       const padB = 24; // Bottom time axis
       const pw = Math.max(60, w - padL - padR);
@@ -4499,29 +4717,35 @@
       liqCtx.drawImage(liqOffscreen, sx, sy, sw, sh, padL, padT, pw, ph);
       liqCtx.restore();
 
-      // 2. Left Vertical Colorbar Legend (0 -> max_usd, identical to Coinglass)
-      const cbX = isNarrow ? 4 : 10;
-      const cbW = isNarrow ? 7 : 10;
-      const cbGrad = liqCtx.createLinearGradient(0, padT + ph, 0, padT);
+      // 2. Compact floating Coinglass colorbar legend inside top-left (keeps padL = 0 for exact axis alignment!)
+      const cbH = Math.min(110, Math.max(64, ph * 0.44));
+      const cbX = 8;
+      const cbY = padT + 8;
+      const cbW = isNarrow ? 6 : 8;
+      liqCtx.save();
+      liqCtx.fillStyle = "rgba(8, 12, 22, 0.72)";
+      liqCtx.fillRect(cbX - 4, cbY - 4, cbW + (isNarrow ? 42 : 50), cbH + 8);
+      const cbGrad = liqCtx.createLinearGradient(0, cbY + cbH, 0, cbY);
       cbGrad.addColorStop(0.0, "#140930");
       cbGrad.addColorStop(0.25, "#2e155e");
       cbGrad.addColorStop(0.50, "#16908a");
       cbGrad.addColorStop(0.78, "#5ccc62");
       cbGrad.addColorStop(1.0, "#fef48a");
       liqCtx.fillStyle = cbGrad;
-      liqCtx.fillRect(cbX, padT, cbW, ph);
-      liqCtx.strokeStyle = "rgba(255, 255, 255, 0.16)";
-      liqCtx.strokeRect(cbX + 0.5, padT + 0.5, cbW - 1, ph - 1);
+      liqCtx.fillRect(cbX, cbY, cbW, cbH);
+      liqCtx.strokeStyle = "rgba(255, 255, 255, 0.22)";
+      liqCtx.strokeRect(cbX + 0.5, cbY + 0.5, cbW - 1, cbH - 1);
 
-      liqCtx.font = "600 9.5px ui-monospace, Consolas, monospace";
-      liqCtx.fillStyle = theme.axisText || "#94a3b8";
+      liqCtx.font = "600 9px ui-monospace, Consolas, monospace";
+      liqCtx.fillStyle = "#cbd5e1";
       liqCtx.textAlign = "left";
       liqCtx.textBaseline = "top";
-      liqCtx.fillText(fmtUsdCompact(maxUsd), cbX + cbW + 4, padT);
+      liqCtx.fillText(fmtUsdCompact(maxUsd), cbX + cbW + 4, cbY);
       liqCtx.textBaseline = "middle";
-      liqCtx.fillText(fmtUsdCompact(maxUsd * 0.5), cbX + cbW + 4, padT + ph * 0.5);
+      liqCtx.fillText(fmtUsdCompact(maxUsd * 0.5), cbX + cbW + 4, cbY + cbH * 0.5);
       liqCtx.textBaseline = "bottom";
-      liqCtx.fillText("0", cbX + cbW + 4, padT + ph);
+      liqCtx.fillText("0", cbX + cbW + 4, cbY + cbH);
+      liqCtx.restore();
 
       // 3. Overlay BTC Candlesticks right on top of the zoomed 2D Heatmap!
       const yForP = (p) => padT + ph - ((p - visMinP) / visSpanP) * ph;
@@ -4666,6 +4890,31 @@
         liqTooltip.style.top = `${ty}px`;
       } else {
         liqTooltip.classList.add("hidden");
+        // Draw synced vertical crosshair line from another chart if timestamp falls within Heatmap range
+        if (syncedCrosshairTime !== null && hmCandles.length >= 2) {
+          const t0 = hmCandles[0][0];
+          const t1 = hmCandles[hmCandles.length - 1][0];
+          if (syncedCrosshairTime >= t0 && syncedCrosshairTime <= t1) {
+            let bestI = 0;
+            let bestD = Infinity;
+            for (let i = 0; i < hmCandles.length; i++) {
+              const d = Math.abs(hmCandles[i][0] - syncedCrosshairTime);
+              if (d < bestD) { bestD = d; bestI = i; }
+            }
+            const sx = padL + (bestI + 0.5 - colStartF) * stepX;
+            if (sx >= padL && sx <= padL + pw) {
+              liqCtx.save();
+              liqCtx.strokeStyle = "rgba(148, 163, 184, 0.65)";
+              liqCtx.setLineDash([4, 3]);
+              liqCtx.lineWidth = 1;
+              liqCtx.beginPath();
+              liqCtx.moveTo(sx, padT);
+              liqCtx.lineTo(sx, padT + ph);
+              liqCtx.stroke();
+              liqCtx.restore();
+            }
+          }
+        }
       }
       return;
     }
@@ -4686,8 +4935,8 @@
       return;
     }
 
-    const padL = 52;
-    const padR = 58;
+    const padL = 0; // Pixel-aligned with all charts
+    const padR = syncedRightAxisW || (w < 520 ? 58 : 76);
     const padT = 16;
     const padB = 26;
     const pw = Math.max(40, w - padL - padR);
@@ -4740,18 +4989,18 @@
     liqCtx.lineWidth = 1.6;
     liqCtx.stroke();
 
-    // Left Y labels (USD) & Right Y labels (Price)
+    // Floating Left Y labels (USD) inside plot + Right Y labels (Price) aligned to syncedRightAxisW
     liqCtx.font = "10px ui-monospace, Consolas, monospace";
     liqCtx.fillStyle = theme.axisText || "#94a3b8";
-    liqCtx.textAlign = "right";
+    liqCtx.textAlign = "left";
     liqCtx.textBaseline = "middle";
-    liqCtx.fillText("+" + fmtUsdCompact(maxLiq), padL - 5, padT + 6);
-    liqCtx.fillText("0", padL - 5, midY);
-    liqCtx.fillText("-" + fmtUsdCompact(maxLiq), padL - 5, padT + ph - 4);
+    liqCtx.fillText("+" + fmtUsdCompact(maxLiq), 6, padT + 6);
+    liqCtx.fillText("0", 6, midY - 7);
+    liqCtx.fillText("-" + fmtUsdCompact(maxLiq), 6, padT + ph - 4);
 
     liqCtx.textAlign = "left";
-    liqCtx.fillText("$" + Math.round(maxP).toLocaleString("en-US"), padL + pw + 5, padT + 6);
-    liqCtx.fillText("$" + Math.round(minP).toLocaleString("en-US"), padL + pw + 5, padT + ph - 4);
+    liqCtx.fillText(fmtAxisPrice(maxP, w < 520), padL + pw + 5, padT + 6);
+    liqCtx.fillText(fmtAxisPrice(minP, w < 520), padL + pw + 5, padT + ph - 4);
 
     // X-axis time labels
     liqCtx.textAlign = "center";
@@ -4789,6 +5038,30 @@
       liqTooltip.style.top = `16px`;
     } else {
       liqTooltip.classList.add("hidden");
+      if (syncedCrosshairTime !== null && bars.length >= 2) {
+        const t0 = bars[0].time;
+        const t1 = bars[bars.length - 1].time;
+        if (syncedCrosshairTime >= t0 && syncedCrosshairTime <= t1) {
+          let bestI = 0;
+          let bestD = Infinity;
+          for (let i = 0; i < bars.length; i++) {
+            const d = Math.abs(bars[i].time - syncedCrosshairTime);
+            if (d < bestD) { bestD = d; bestI = i; }
+          }
+          const hx = padL + (bestI + 0.5) * stepX;
+          if (hx >= padL && hx <= padL + pw) {
+            liqCtx.save();
+            liqCtx.strokeStyle = "rgba(148, 163, 184, 0.65)";
+            liqCtx.setLineDash([4, 3]);
+            liqCtx.lineWidth = 1;
+            liqCtx.beginPath();
+            liqCtx.moveTo(hx, padT);
+            liqCtx.lineTo(hx, padT + ph);
+            liqCtx.stroke();
+            liqCtx.restore();
+          }
+        }
+      }
     }
   }
 
@@ -4868,6 +5141,23 @@
     }
     liqHoverX = mx;
     liqHoverY = my;
+    // Sync hovered timestamp from Heatmap / Live liquidations to ALL other charts
+    const lq = state.snapshot?.liquidations;
+    if (lq) {
+      const { padL, pw } = hmPlotBox;
+      if (state.liqMode === "map" && lq.heatmap?.candles?.length && mx >= padL && mx <= padL + pw) {
+        const cols = lq.heatmap.cols || lq.heatmap.candles.length;
+        const normX = (mx - padL) / Math.max(1, pw);
+        const colIdx = Math.max(0, Math.min(lq.heatmap.candles.length - 1, Math.floor((hmView.x0 + normX * (hmView.x1 - hmView.x0)) * cols)));
+        const hoverTs = lq.heatmap.candles[colIdx]?.[0];
+        if (hoverTs) syncCrosshairFromTime(hoverTs, null, mx);
+      } else if (state.liqMode !== "map" && lq.bars?.length && mx >= 0 && mx <= r.width - (syncedRightAxisW || 66)) {
+        const livePw = Math.max(40, r.width - (syncedRightAxisW || 66));
+        const idx = Math.max(0, Math.min(lq.bars.length - 1, Math.floor((mx / livePw) * lq.bars.length)));
+        const hoverTs = lq.bars[idx]?.time;
+        if (hoverTs) syncCrosshairFromTime(hoverTs, null, mx);
+      }
+    }
     drawLiquidationsChart();
   });
 
@@ -4949,6 +5239,7 @@
     liqHoverX = null;
     liqHoverY = null;
     liqTooltip.classList.add("hidden");
+    clearAllSyncedCrosshairs(null);
     drawLiquidationsChart();
   });
 
@@ -5522,7 +5813,7 @@
           tf: state.tf,
           market: state.market,
           hm_range: state.hmRange,
-          whale_usd: Number($("whale-threshold").value || 40000),
+          whale_usd: 40000,
         })
       );
       // Safety fallback on flaky mobile connections: if WS snapshot doesn't land in 3.5s, fetch via REST
@@ -5585,7 +5876,6 @@
           if (msg.symbol && msg.symbol !== state.symbol) return;
           state.events.unshift(msg.data);
           if (state.events.length > 50) state.events.pop();
-          renderTape();
         } else if (msg.type === "alert_triggered" && msg.data) {
           handleServerAlertTriggered(msg.data);
         }
@@ -5671,14 +5961,6 @@
     sendConfig();
   });
 
-  $("flow-win-group").addEventListener("click", (e) => {
-    const btn = e.target.closest("button[data-win]");
-    if (!btn) return;
-    state.flowWin = btn.dataset.win;
-    $("flow-win-group").querySelectorAll("button").forEach((b) => b.classList.toggle("active", b === btn));
-    if (state.snapshot?.dominance) renderFlowCompare(state.snapshot.dominance);
-  });
-
   // MetaScalp DOM Controls (Step Multiplier, Sound Toggle, Large Order Threshold, Pattern Test)
   $("dom-mult-group")?.addEventListener("click", (e) => {
     const btn = e.target.closest("button[data-dmult]");
@@ -5743,22 +6025,6 @@
       syncDomControlsUi();
     }
     playDomPatternSound(tBtn.dataset.testSnd, true);
-  });
-
-  $("osc-mode-group").addEventListener("click", (e) => {
-    const btn = e.target.closest("button[data-omode]");
-    if (!btn) return;
-    state.oscMode = btn.dataset.omode;
-    $("osc-mode-group").querySelectorAll("button").forEach((b) => b.classList.toggle("active", b === btn));
-    const showRsi = state.oscMode === "both" || state.oscMode === "rsi";
-    const showCci = state.oscMode === "both" || state.oscMode === "cci";
-    rsiSeries.applyOptions({ visible: showRsi });
-    cciSeries.applyOptions({ visible: showCci });
-    oscChart.applyOptions({
-      leftPriceScale: { visible: showRsi },
-      rightPriceScale: { visible: showCci },
-    });
-    scheduleOverlayDraw();
   });
 
   // Drawing Toolbar Events & Hotkeys
@@ -6010,15 +6276,6 @@
   }
   syncLayerCheckboxes();
 
-  $("only-zone-events").addEventListener("change", (e) => {
-    state.onlyZoneEvents = e.target.checked;
-    renderTape();
-  });
-
-  $("whale-threshold").addEventListener("change", () => {
-    sendConfig();
-  });
-
   // ------------------------------------------------------------------
   // Live Theme & Color Application Engine (applies to ALL charts, indicators & UI)
   // ------------------------------------------------------------------
@@ -6113,6 +6370,7 @@
     });
 
     const oscBgCol = theme.oscBg;
+    const cciBgCol = theme.cciBg || oscBgCol;
     const rinsigBgCol = theme.rinsigBg || oscBgCol;
     const macdBgCol = theme.macdBg || oscBgCol;
     const stochBgCol = theme.stochBg || oscBgCol;
@@ -6120,7 +6378,8 @@
     const adxBgCol = theme.adxBg || oscBgCol;
     const deltaBgCol = theme.deltaBg || oscBgCol;
 
-    oscChart.applyOptions(mkSubOpts(oscBgCol));
+    rsiChart.applyOptions(mkSubOpts(oscBgCol));
+    cciChart.applyOptions(mkSubOpts(cciBgCol));
     rinsigChart.applyOptions(mkSubOpts(rinsigBgCol));
     macdChart.applyOptions(mkSubOpts(macdBgCol));
     stochChart.applyOptions(mkSubOpts(stochBgCol));
@@ -6129,7 +6388,8 @@
     deltaChart.applyOptions(mkSubOpts(deltaBgCol));
 
     if (chartWrap) chartWrap.style.background = theme.btcBg;
-    if (oscWrap) oscWrap.style.background = oscBgCol;
+    if (rsiWrap) rsiWrap.style.background = oscBgCol;
+    if (cciWrap) cciWrap.style.background = cciBgCol;
     if (rinsigWrap) rinsigWrap.style.background = rinsigBgCol;
     if (macdWrap) macdWrap.style.background = macdBgCol;
     if (stochWrap) stochWrap.style.background = stochBgCol;
@@ -6173,10 +6433,10 @@
         textColor: theme.axisText,
       },
       grid: {
-        vertLines: { visible: false },
+        vertLines: { color: hexToRgba(theme.grid, 0.22) },
         horzLines: { color: hexToRgba(theme.grid, 0.28) },
       },
-      leftPriceScale: { borderColor: theme.border },
+      leftPriceScale: { visible: false, borderColor: theme.border },
       rightPriceScale: { borderColor: theme.border },
       timeScale: { borderColor: theme.border },
     });
@@ -6197,10 +6457,10 @@
         textColor: theme.axisText,
       },
       grid: {
-        vertLines: { visible: false },
+        vertLines: { color: hexToRgba(theme.grid, 0.22) },
         horzLines: { color: hexToRgba(theme.grid, 0.28) },
       },
-      leftPriceScale: { borderColor: theme.border },
+      leftPriceScale: { visible: false, borderColor: theme.border },
       rightPriceScale: { borderColor: theme.border },
       timeScale: { borderColor: theme.border },
     });
@@ -6269,7 +6529,7 @@
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
       const targetId = btn.dataset.openIndColor;
-      const indMap = { osc: "rsi", rinsignal: "rinsignal", macd: "macd", stoch: "stoch", squeeze: "squeeze", adx: "adx", delta: "delta" };
+      const indMap = { rsi: "rsi", cci: "cci", rinsignal: "rinsignal", macd: "macd", stoch: "stoch", squeeze: "squeeze", adx: "adx", delta: "delta" };
       if (indMap[targetId] && typeof openIndicatorsDrawer === "function") {
         openIndicatorsDrawer(true, indMap[targetId]);
       } else {
@@ -6289,6 +6549,7 @@
       applyTheme({
         ...theme,
         ...p,
+        cciBg: p.oscBg,
         rinsigBg: p.oscBg,
         macdBg: p.oscBg,
         stochBg: p.oscBg,
@@ -6319,9 +6580,9 @@
     const basePreset = isLight ? THEME_PRESETS.light : THEME_PRESETS.dark;
     const patch = {};
     for (const k of keys) {
-      if (k === "oscBg") {
+      if (k === "oscBg" || k === "cciBg") {
         patch[k] = theme.btcBg || basePreset.oscBg;
-      } else if (k === "rinsigBg" || k === "macdBg" || k === "stochBg" || k === "squeezeBg") {
+      } else if (k === "rinsigBg" || k === "macdBg" || k === "stochBg" || k === "squeezeBg" || k === "adxBg" || k === "deltaBg") {
         patch[k] = theme.oscBg || theme.btcBg || basePreset.oscBg;
       } else if (k in basePreset) {
         patch[k] = basePreset[k];
@@ -6400,8 +6661,8 @@
       requestAnimationFrame(() => {
         layoutMobileChartPanes();
         resizeChart();
+        syncAllRightPriceScaleWidths(true);
         drawLiquidationsChart();
-        if (state.snapshot?.dominance) drawCvdChart(state.snapshot.dominance.cvd_history || []);
       });
     });
   }
@@ -6551,6 +6812,7 @@
   const ALERT_CHART_SHORT = {
     ai_bot: "✦ ИИ-Бот",
     rinsignal: "★ RinSignal",
+    adx: "ADX",
     futures: "ФЬЮЧ",
     spot: "СПОТ",
     rsi: "RSI",
@@ -6564,6 +6826,12 @@
     signal_long: "🟢 Только ЛОНГ",
     signal_short: "🔴 Только ШОРТ",
     signal_div: "★ Только дивергенция",
+  };
+
+  const ADX_COND_LABELS = {
+    adx_cross: "🟢/🔴 Пересечение +DI / -DI",
+    adx_bull: "🟢 +DI выше -DI (Рост)",
+    adx_bear: "🔴 -DI выше +DI (Падение)",
   };
 
   const AIBOT_COND_LABELS = {
@@ -6671,18 +6939,27 @@
       if (targetChartKey === "btc") {
         return a.chart === state.market; // "futures" or "spot"
       }
-      if (targetChartKey === "osc") {
-        if (a.chart !== "rsi" && a.chart !== "cci") return false;
+      if (targetChartKey === "rsi") {
+        if (a.chart !== "rsi") return false;
         if (a.tf && a.tf !== state.tf) return false;
-        if (state.oscMode === "rsi" && a.chart === "cci") return false;
-        if (state.oscMode === "cci" && a.chart === "rsi") return false;
+        return true;
+      }
+      if (targetChartKey === "cci") {
+        if (a.chart !== "cci") return false;
+        if (a.tf && a.tf !== state.tf) return false;
         return true;
       }
       return false;
     });
     if (!matching.length) return;
 
-    const isLight = isLightHex(targetChartKey === "btc" ? theme.btcBg : theme.oscBg);
+    const bgForTarget =
+      targetChartKey === "btc"
+        ? theme.btcBg
+        : targetChartKey === "cci"
+        ? (theme.cciBg || theme.oscBg)
+        : theme.oscBg;
+    const isLight = isLightHex(bgForTarget);
     for (const al of matching) {
       const series =
         targetChartKey === "btc"
@@ -7087,13 +7364,14 @@
     const ck = chartSel.value;
     const isAiBot = ck === "ai_bot";
     const isRinSig = ck === "rinsignal";
-    const isSignalMode = isAiBot || isRinSig;
+    const isAdx = ck === "adx";
+    const isSignalMode = isAiBot || isRinSig || isAdx;
     const needsTf = ck === "rsi" || ck === "cci" || isSignalMode;
     if (tfField) tfField.classList.toggle("hidden-field", !needsTf);
     if (targetField) targetField.classList.toggle("hidden-field", isSignalMode);
     if (aiMinField) aiMinField.classList.toggle("hidden-field", !isAiBot);
     if (targetInp) targetInp.required = !isSignalMode;
-    if (condRow) condRow.classList.toggle("single-col", isRinSig);
+    if (condRow) condRow.classList.toggle("single-col", isRinSig || isAdx);
     if (rsHint) {
       rsHint.classList.toggle("hidden", !isSignalMode);
       if (isAiBot) {
@@ -7102,12 +7380,15 @@
       } else if (isRinSig) {
         rsHint.innerHTML =
           "✓ Пуш придёт на телефон сразу по <strong>закрытию свечи</strong> (без перерисовки и ложных миганий). Можно добавить сразу на несколько ТФ (15m, 1h, 4h).";
+      } else if (isAdx) {
+        rsHint.innerHTML =
+          "✓ Пуш придёт сразу при <strong>пересечении зелёной (+DI) и красной (-DI) линий ADX(14)</strong> по закрытию свечи. Указывает значения ADX, +DI и -DI.";
       }
     }
-    if (condLbl) condLbl.textContent = isAiBot ? "Направление ИИ-входа" : isRinSig ? "Какие сигналы присылать" : "Условие";
+    if (condLbl) condLbl.textContent = isAiBot ? "Направление ИИ-входа" : isAdx ? "Тип пересечения +DI / -DI" : isRinSig ? "Какие сигналы присылать" : "Условие";
     if (repLbl) repLbl.textContent = isSignalMode ? "Повторять на каждом новом сигнале" : "Повторять (раз в 60 сек)";
 
-    const formMode = isAiBot ? "ai_bot" : isRinSig ? "rinsignal" : "numeric";
+    const formMode = isAiBot ? "ai_bot" : isRinSig ? "rinsignal" : isAdx ? "adx" : "numeric";
     if (condSel && lastAlertFormMode !== formMode) {
       lastAlertFormMode = formMode;
       if (isAiBot) {
@@ -7123,6 +7404,13 @@
           <option value="signal_long">🟢 Только ЛОНГ</option>
           <option value="signal_short">🔴 Только ШОРТ</option>
           <option value="signal_div">★ Только двойная дивергенция (ДИВ)</option>
+        `;
+        if (repChk) repChk.checked = true;
+      } else if (isAdx) {
+        condSel.innerHTML = `
+          <option value="adx_cross">🟢/🔴 Любое пересечение (+DI и -DI)</option>
+          <option value="adx_bull">🟢 Зелёная (+DI) пересекает красную (-DI) вверх</option>
+          <option value="adx_bear">🔴 Красная (-DI) пересекает зелёную (+DI) вверх</option>
         `;
         if (repChk) repChk.checked = true;
       } else {
@@ -7157,6 +7445,14 @@
           { lbl: "1h ЛОНГ/ШОРТ", tf: "1h", cond: "signal_both" },
           { lbl: "4h ЛОНГ/ШОРТ", tf: "4h", cond: "signal_both" },
           { lbl: "1h ★ Только ДИВ", tf: "1h", cond: "signal_div" },
+        ];
+      } else if (isAdx) {
+        chips = [
+          { lbl: "15m +DI / -DI", tf: "15m", cond: "adx_cross" },
+          { lbl: "1h +DI / -DI", tf: "1h", cond: "adx_cross" },
+          { lbl: "4h +DI / -DI", tf: "4h", cond: "adx_cross" },
+          { lbl: "1h 🟢 +DI↑", tf: "1h", cond: "adx_bull" },
+          { lbl: "1h 🔴 -DI↑", tf: "1h", cond: "adx_bear" },
         ];
       } else if ((ck === "futures" || ck === "spot") && cur) {
         const dec = getPriceDecimals(cur, false);
@@ -7213,7 +7509,7 @@
 
     const filtered = userAlerts.filter((a) => {
       if (alertFilter === "btc") return a.chart === "futures" || a.chart === "spot";
-      if (alertFilter === "osc") return a.chart === "ai_bot" || a.chart === "rinsignal" || a.chart === "rsi" || a.chart === "cci";
+      if (alertFilter === "osc") return a.chart === "ai_bot" || a.chart === "rinsignal" || a.chart === "adx" || a.chart === "rsi" || a.chart === "cci";
       if (alertFilter === "other") return a.chart === "funding" || a.chart === "oi";
       return true;
     });
@@ -7227,6 +7523,7 @@
       .map((al) => {
         const isAiBot = al.chart === "ai_bot";
         const isRinSig = al.chart === "rinsignal";
+        const isAdx = al.chart === "adx";
         const alEx = (al.exchange || "mexc").toLowerCase();
         const alExLbl = alEx.toUpperCase();
         const alSym = (al.symbol || "BTC_USDT").toUpperCase();
@@ -7240,12 +7537,14 @@
             ? `✦ ${alExLbl} ${alBase} ИИ-БОТ`
             : isRinSig
             ? `★ ${alExLbl} ${alBase} RinSignal`
+            : isAdx
+            ? `${alExLbl} ${alBase} ADX`
             : `${alExLbl} ${alBase} ${ALERT_CHART_SHORT[al.chart] || al.chart}`;
-        const tag = chartBase + (isAiBot || isRinSig || al.chart === "rsi" || al.chart === "cci" ? ` ${al.tf}` : "");
+        const tag = chartBase + (isAiBot || isRinSig || isAdx || al.chart === "rsi" || al.chart === "cci" ? ` ${al.tf}` : "");
         const condSym = al.condition === "above" ? "≥" : al.condition === "below" ? "≤" : "↕";
         const cur = alEx === state.exchange && alSym === state.symbol ? getLiveMetricForAlertChart(al.chart) : null;
         let distHtml = "";
-        if (!isAiBot && !isRinSig && cur !== null && cur !== 0 && (al.chart === "futures" || al.chart === "spot" || al.chart === "oi")) {
+        if (!isAiBot && !isRinSig && !isAdx && cur !== null && cur !== 0 && (al.chart === "futures" || al.chart === "spot" || al.chart === "oi")) {
           const pct = ((al.target - cur) / cur) * 100;
           distHtml = `<span class="alert-dist-pill">${pct >= 0 ? "+" : ""}${pct.toFixed(2)}%</span>`;
         }
@@ -7255,6 +7554,8 @@
           ? `${AIBOT_COND_LABELS[al.condition] || "ЛОНГ / ШОРТ"} • ${tierLbl} ≥${minThr.toFixed(1)}`
           : isRinSig
           ? (RINSIG_COND_LABELS[al.condition] || RINSIG_COND_LABELS.signal_both)
+          : isAdx
+          ? (ADX_COND_LABELS[al.condition] || ADX_COND_LABELS.adx_cross)
           : `${condSym} ${fmtAlertVal(al.chart, al.target)}`;
         const statusCls = al.active ? "active" : "done";
         const statusTxt = al.active
@@ -7275,6 +7576,8 @@
           ? "Высокий профит / низкий риск • по закрытию свечи"
           : isRinSig
           ? "По закрытию свечи (без перерисовки)"
+          : isAdx
+          ? "Пересечение +DI / -DI по закрытию свечи"
           : "Без заметки";
         const lp = al.last_ai_plan;
         const aiPlanHtml = lp
@@ -7454,10 +7757,11 @@
     const chartKey = $("alert-chart").value;
     const isAiBot = chartKey === "ai_bot";
     const isRinSig = chartKey === "rinsignal";
+    const isAdx = chartKey === "adx";
     const tfVal = $("alert-tf")?.value || state.tf;
     const cond = $("alert-condition").value;
-    const targetNum = isAiBot ? Number($("alert-ai-min")?.value || 7.5) : isRinSig ? 0 : Number($("alert-target").value);
-    if (!isAiBot && !isRinSig && !Number.isFinite(targetNum)) {
+    const targetNum = isAiBot ? Number($("alert-ai-min")?.value || 7.5) : (isRinSig || isAdx) ? 0 : Number($("alert-target").value);
+    if (!isAiBot && !isRinSig && !isAdx && !Number.isFinite(targetNum)) {
       showPwaToast("Укажите корректное числовое значение отметки.");
       return;
     }
@@ -7489,6 +7793,8 @@
       ? `✦ ИИ-Бот включён для ${state.exchange.toUpperCase()} ${state.base} (${tfVal}, ≥${targetNum.toFixed(1)})! Пришлём точку входа, SL и TP при A+ сетапе.`
       : isRinSig
       ? `🔔 Пуш ★ ${state.exchange.toUpperCase()} ${state.base} RinSignal Pro (${tfVal}) добавлен! Ждём подтверждённый сигнал по закрытию свечи.`
+      : isAdx
+      ? `🔔 Пуш ADX (${tfVal}) для ${state.exchange.toUpperCase()} ${state.base} добавлен! Уведомим при пересечении +DI / -DI.`
       : `🔔 Уведомление добавлено: ${state.exchange.toUpperCase()} ${state.base} ${ALERT_CHART_SHORT[chartKey]} ${fmtAlertVal(chartKey, targetNum)}`;
     showPwaToast(toastMsg);
   });
@@ -7561,7 +7867,7 @@
     rinai: false,
     rinsignal: false,
     rsi: true,
-    cci: true,
+    cci: false,
     macd: false,
     stoch: false,
     squeeze: false,
@@ -8236,33 +8542,9 @@
       clearOverlaySeries(false);
     });
 
-    // RSI / CCI combined pane visibility (can be completely hidden!)
-    const showRsi = Boolean(activeInds.rsi);
-    const showCci = Boolean(activeInds.cci);
-    const showOscPane = showRsi || showCci;
-    $("osc-card")?.classList.toggle("ind-pane-hidden", !showOscPane);
-    if (showOscPane) {
-      state.oscMode = showRsi && showCci ? "both" : showRsi ? "rsi" : "cci";
-      rsiSeries.applyOptions({ visible: showRsi });
-      cciSeries.applyOptions({ visible: showCci });
-      oscChart.applyOptions({
-        leftPriceScale: { visible: showRsi },
-        rightPriceScale: { visible: showCci },
-      });
-      $("rsi-val")?.classList.toggle("hidden", !showRsi);
-      $("cci-val")?.classList.toggle("hidden", !showCci);
-      const oscTitle = $("osc-pane-title");
-      if (oscTitle) {
-        oscTitle.textContent = showRsi && showCci
-          ? "RSI (14) + Div & CCI (20)"
-          : showRsi
-          ? "RSI (14) + Дивергенции"
-          : "CCI (20)";
-      }
-      $("osc-mode-group")?.querySelectorAll("button").forEach((b) => {
-        b.classList.toggle("active", b.dataset.omode === state.oscMode);
-      });
-    }
+    // Independent RSI (14) and CCI (20) panes (completely separate!)
+    $("rsi-card")?.classList.toggle("ind-pane-hidden", !activeInds.rsi);
+    $("cci-card")?.classList.toggle("ind-pane-hidden", !activeInds.cci);
 
     // Separate dynamic panes
     $("rinsig-card")?.classList.toggle("ind-pane-hidden", !activeInds.rinsignal);
@@ -8287,9 +8569,12 @@
       }
     }
 
+    if (typeof applyPaneOrder === "function") applyPaneOrder();
+
     requestAnimationFrame(() => {
       layoutMobileChartPanes();
       resizeChart();
+      syncAllRightPriceScaleWidths();
       const curRange = chart.timeScale().getVisibleLogicalRange();
       if (curRange) syncAllSubRanges(curRange, chart);
     });
@@ -8377,7 +8662,7 @@
         const rs = calcRinSignalPro(candles);
         state.rinSigData = rs;
         if (rs.series.length) {
-          applySeriesDataSmart(rinsigSeries, rs.series, incremental);
+          applySeriesDataSmart(rinsigSeries, padSeriesToCandles(candles, rs.series), incremental);
           const lastPt = rs.series[rs.series.length - 1];
           const lastSig = rs.signals.length ? rs.signals[rs.signals.length - 1] : null;
           const barsAgo = lastSig ? (candles.length - 1 - lastSig.barIdx) : 999;
@@ -8709,7 +8994,7 @@
     rsi: {
       dotKey: "rsiColor",
       fields: [
-        { type: "color", key: "oscBg", label: "Фон панели RSI / CCI" },
+        { type: "color", key: "oscBg", label: "Фон панели RSI" },
         { type: "color", key: "rsiColor", label: "Линия RSI (14)" },
         { type: "width", key: "rsiW", label: "Толщина линии", opts: [1, 2, 3, 4] },
         { type: "color", key: "rsiLine70", label: "Уровень 70" },
@@ -8723,7 +9008,7 @@
     cci: {
       dotKey: "cciColor",
       fields: [
-        { type: "color", key: "oscBg", label: "Фон панели RSI / CCI" },
+        { type: "color", key: "cciBg", label: "Фон панели CCI" },
         { type: "color", key: "cciColor", label: "Линия CCI (20)" },
         { type: "width", key: "cciW", label: "Толщина линии", opts: [1, 1.6, 2, 3, 4] },
         { type: "color", key: "cciLine100", label: "Уровень +100" },
@@ -9123,7 +9408,8 @@
   function layoutMobileChartPanes() {
     const isMobileChart = window.innerWidth <= 768 && document.body.dataset.mtab === "chart";
     const panes = [
-      { card: $("osc-card"), wrap: oscWrap, defH: 150 },
+      { card: $("rsi-card"), wrap: rsiWrap, defH: 145 },
+      { card: $("cci-card"), wrap: cciWrap, defH: 135 },
       { card: $("rinsig-card"), wrap: rinsigWrap, defH: 150 },
       { card: $("macd-card"), wrap: macdWrap, defH: 135 },
       { card: $("stoch-card"), wrap: stochWrap, defH: 135 },
@@ -9246,13 +9532,93 @@
     scheduleOverlayDraw();
   });
 
+  // ------------------------------------------------------------------
+  // v65: Flicker-Free Subchart Pane Reordering (CSS flex order + persistence)
+  // ------------------------------------------------------------------
+  const PANE_ORDER_KEY = "rtv_pane_order_v1";
+  const DEFAULT_PANE_ORDER = ["rsi", "cci", "rinsignal", "macd", "stoch", "squeeze", "adx", "delta"];
+
+  function loadPaneOrder() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(PANE_ORDER_KEY) || "null");
+      if (Array.isArray(saved) && saved.length) {
+        const clean = saved.filter((id) => DEFAULT_PANE_ORDER.includes(id));
+        for (const id of DEFAULT_PANE_ORDER) {
+          if (!clean.includes(id)) clean.push(id);
+        }
+        return clean;
+      }
+    } catch (_) {}
+    return [...DEFAULT_PANE_ORDER];
+  }
+
+  let paneOrder = loadPaneOrder();
+
+  function savePaneOrder() {
+    try {
+      localStorage.setItem(PANE_ORDER_KEY, JSON.stringify(paneOrder));
+    } catch (_) {}
+  }
+
+  function applyPaneOrder() {
+    const stack = $("subcharts-stack");
+    if (!stack) return;
+    const visibleIds = [];
+    paneOrder.forEach((id, idx) => {
+      const card = stack.querySelector(`.subchart-card[data-pane-id="${id}"]`);
+      if (!card) return;
+      card.style.order = String(idx);
+      if (!card.classList.contains("ind-pane-hidden")) {
+        visibleIds.push(id);
+      }
+    });
+    const firstVis = visibleIds[0] || null;
+    const lastVis = visibleIds[visibleIds.length - 1] || null;
+    paneOrder.forEach((id) => {
+      const card = stack.querySelector(`.subchart-card[data-pane-id="${id}"]`);
+      if (!card) return;
+      const upBtn = card.querySelector('button[data-move-pane="up"]');
+      const dnBtn = card.querySelector('button[data-move-pane="down"]');
+      if (upBtn) upBtn.disabled = id === firstVis;
+      if (dnBtn) dnBtn.disabled = id === lastVis;
+    });
+  }
+
+  $("subcharts-stack")?.addEventListener("click", (e) => {
+    const moveBtn = e.target.closest("button[data-move-pane]");
+    if (!moveBtn || moveBtn.disabled) return;
+    e.stopPropagation();
+    const card = moveBtn.closest(".subchart-card[data-pane-id]");
+    if (!card) return;
+    const paneId = card.dataset.paneId;
+    const dir = moveBtn.dataset.movePane === "up" ? -1 : 1;
+    const stack = $("subcharts-stack");
+    const visOrder = paneOrder.filter((id) => {
+      const c = stack?.querySelector(`.subchart-card[data-pane-id="${id}"]`);
+      return c && !c.classList.contains("ind-pane-hidden");
+    });
+    const visIdx = visOrder.indexOf(paneId);
+    const targetVisIdx = visIdx + dir;
+    if (visIdx < 0 || targetVisIdx < 0 || targetVisIdx >= visOrder.length) return;
+    const neighborId = visOrder[targetVisIdx];
+    const iA = paneOrder.indexOf(paneId);
+    const iB = paneOrder.indexOf(neighborId);
+    if (iA < 0 || iB < 0) return;
+    [paneOrder[iA], paneOrder[iB]] = [paneOrder[iB], paneOrder[iA]];
+    savePaneOrder();
+    applyPaneOrder();
+    requestAnimationFrame(() => {
+      resizeChart();
+      scheduleOverlayDraw();
+    });
+  });
+
+  applyPaneOrder();
+
   document.querySelectorAll("[data-close-pane]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const pane = btn.dataset.closePane;
-      if (pane === "osc") {
-        activeInds.rsi = false;
-        activeInds.cci = false;
-      } else if (pane in activeInds) {
+      if (pane in activeInds) {
         activeInds[pane] = false;
       }
       saveIndicatorsState();
@@ -9436,6 +9802,7 @@
       const optMap = {
         ai_bot: `✦ ${base} ИИ-Бот (A+ точки входа)`,
         rinsignal: `★ ${base} RinSignal Pro (Точки входа)`,
+        adx: `${base} ADX (14) — Пересечение +DI / -DI`,
         futures: `${base} Фьючерсы`,
         spot: `${base} Спот`,
         rsi: `${base} RSI (14)`,
