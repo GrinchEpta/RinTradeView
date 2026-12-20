@@ -573,7 +573,7 @@
     rinsigFillAlpha: 36,
     rinsigLong: "#22c55e",
     rinsigShort: "#ef4444",
-    rinsigSens: 64,
+    rinsigStrict: 70,
     rsiW: 2,
     rsiLine70: "#ef4444",
     rsiLine70Style: 2,
@@ -682,7 +682,7 @@
     "atrStopUpColor", "atrStopDownColor", "deltaUpColor", "deltaDownColor",
     "whaledomLong", "whaledomShort",
     "smartSlMode", "smartSlBuf", "smartSlRr",
-    "rinaiMinConf", "rinaiShowPlan", "rinsigSens",
+    "rinaiMinConf", "rinaiShowPlan", "rinsigStrict",
   ]);
 
   function loadTheme() {
@@ -1287,43 +1287,80 @@
     }
   }
 
-  // Sync time range safely to secondary charts (OI & Funding) whose history timestamps may differ in length
+  // Track which chart the user is actively dragging/zooming so programmatically-synced charts
+  // NEVER echo a clamped range back and cause max-zoom jumps when scrolling left!
+  let activePanChart = null;
+  let activePanTs = 0;
+  let syncUnlockAt = 0;
+
+  function registerPanSource(wrapEl, chartObj) {
+    if (!wrapEl || !chartObj) return;
+    const mark = () => {
+      activePanChart = chartObj;
+      activePanTs = performance.now();
+    };
+    wrapEl.addEventListener("pointerdown", mark, { passive: true, capture: true });
+    wrapEl.addEventListener("wheel", mark, { passive: true, capture: true });
+    wrapEl.addEventListener("touchstart", mark, { passive: true, capture: true });
+  }
+
+  registerPanSource(chartWrap, chart);
+  for (const sc of syncedSubCharts) registerPanSource(sc.wrap, sc.chart);
+  registerPanSource(oiWrap, oiChart);
+  registerPanSource(fundingWrap, fundingChart);
+
+  function isUserDrivingChart(chartObj) {
+    return activePanChart === chartObj && (performance.now() - activePanTs) <= 1800;
+  }
+
+  // Sync time range safely to secondary charts (OI & Funding) whose history timestamps may differ in length.
+  // CRITICAL: Never clamp to a 1-second/1-bar range when user scrolls left past OI/Funding history!
   function syncTimeRangeToExtraChart(extraChart, ptsArr, timeRange) {
-    if (!extraChart || !timeRange || !Array.isArray(ptsArr) || ptsArr.length < 2) return;
+    if (!extraChart || !timeRange || !Array.isArray(ptsArr) || ptsArr.length < 4) return;
     const firstT = ptsArr[0].time;
     const lastT = ptsArr[ptsArr.length - 1].time;
     if (!firstT || !lastT || lastT <= firstT) return;
-    const from = Math.max(firstT, Math.min(lastT - 1, Number(timeRange.from)));
-    const to = Math.max(from + 1, Math.min(lastT, Number(timeRange.to)));
-    if (to <= from) return;
+    const stepSec = Math.max(60, Math.round((lastT - firstT) / Math.max(1, ptsArr.length - 1)));
+    const reqFrom = Number(timeRange.from);
+    const reqTo = Number(timeRange.to);
+    if (!Number.isFinite(reqFrom) || !Number.isFinite(reqTo) || reqTo <= reqFrom) return;
+    // Skip syncing if the visible window has fewer than 3 overlapping bars with this extra chart
+    const overlapFrom = Math.max(firstT, reqFrom);
+    const overlapTo = Math.min(lastT, reqTo);
+    if ((overlapTo - overlapFrom) < stepSec * 3) return;
     try {
-      extraChart.timeScale().setVisibleRange({ from, to });
+      extraChart.timeScale().setVisibleRange({ from: overlapFrom, to: overlapTo });
     } catch (_) {}
   }
 
   function syncAllSubRanges(range, exceptChart = null) {
     if (!range || syncingRange) return;
     if (!Number.isFinite(range.from) || !Number.isFinite(range.to) || range.to <= range.from) return;
+    // Guard against collapsed/max-zoomed ranges echoed from secondary charts
+    if (exceptChart && exceptChart !== chart && (range.to - range.from) < 6) return;
     syncingRange = true;
+    syncUnlockAt = performance.now() + 90;
     try {
       if (exceptChart !== chart) chart.timeScale().setVisibleLogicalRange(range);
-      for (const sc of syncedSubCharts) {
-        if (sc.chart === exceptChart) continue;
-        const card = $(sc.cardId);
-        if (card && !card.classList.contains("ind-pane-hidden")) {
-          try { sc.chart.timeScale().setVisibleLogicalRange(range); } catch (_) {}
+      if (state.candles.length >= 10) {
+        for (const sc of syncedSubCharts) {
+          if (sc.chart === exceptChart) continue;
+          const card = $(sc.cardId);
+          if (card && !card.classList.contains("ind-pane-hidden")) {
+            try { sc.chart.timeScale().setVisibleLogicalRange(range); } catch (_) {}
+          }
         }
       }
-      // Sync OI chart (1:1 logical if padded to candles, else by time range) & Funding chart (by time range)
+      // Sync OI & Funding strictly one-way by overlapping time range (never clamping to 1 bar!)
       const visTime = chart.timeScale().getVisibleRange();
-      if (exceptChart !== oiChart && oiPoints.length >= 2) {
-        if (state.candles.length && oiPoints.length === state.candles.length && oiPoints[0].time === state.candles[0].time) {
+      if (exceptChart !== oiChart && oiPoints.length >= 4) {
+        if (state.candles.length >= 10 && oiPoints.length === state.candles.length && oiPoints[0].time === state.candles[0].time) {
           try { oiChart.timeScale().setVisibleLogicalRange(range); } catch (_) {}
         } else if (visTime) {
           syncTimeRangeToExtraChart(oiChart, oiPoints, visTime);
         }
       }
-      if (exceptChart !== fundingChart && fundingPoints.length >= 2 && visTime) {
+      if (exceptChart !== fundingChart && fundingPoints.length >= 4 && visTime) {
         syncTimeRangeToExtraChart(fundingChart, fundingPoints, visTime);
       }
     } catch (_) {}
@@ -1339,17 +1376,19 @@
     syncAllSubRanges(range, chart);
   });
 
-  // Allow scrolling/zooming OI or Funding chart to stay synchronized across maps & main chart
+  // Only allow OI or Funding chart to drive sync when the user is actively interacting with THAT chart!
   oiChart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
-    if (!range || syncingRange) return;
-    if (state.candles.length && oiPoints.length === state.candles.length && oiPoints[0].time === state.candles[0].time) {
+    if (!range || syncingRange || performance.now() < syncUnlockAt) return;
+    if (!isUserDrivingChart(oiChart)) return;
+    if (state.candles.length >= 10 && oiPoints.length === state.candles.length && oiPoints[0].time === state.candles[0].time) {
       syncAllSubRanges(range, oiChart);
     } else {
       const tr = oiChart.timeScale().getVisibleRange();
       if (tr) {
         syncingRange = true;
+        syncUnlockAt = performance.now() + 90;
         try {
-          if (fundingPoints.length >= 2) syncTimeRangeToExtraChart(fundingChart, fundingPoints, tr);
+          if (fundingPoints.length >= 4) syncTimeRangeToExtraChart(fundingChart, fundingPoints, tr);
         } catch (_) {}
         syncingRange = false;
       }
@@ -1357,12 +1396,14 @@
   });
 
   fundingChart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
-    if (!range || syncingRange) return;
+    if (!range || syncingRange || performance.now() < syncUnlockAt) return;
+    if (!isUserDrivingChart(fundingChart)) return;
     const tr = fundingChart.timeScale().getVisibleRange();
     if (!tr) return;
     syncingRange = true;
+    syncUnlockAt = performance.now() + 90;
     try {
-      if (oiPoints.length >= 2) syncTimeRangeToExtraChart(oiChart, oiPoints, tr);
+      if (oiPoints.length >= 4) syncTimeRangeToExtraChart(oiChart, oiPoints, tr);
     } catch (_) {}
     syncingRange = false;
   });
@@ -1603,10 +1644,12 @@
         recomputeAllIndicators(true);
       });
 
-      // Keep viewport anchored on the exact same candles (zero jump!)
+      // Keep viewport anchored on the exact same candles & exact zoom width (zero zoom jump!)
       if (prevRange) {
         const shift = uniqueOlder.length;
-        syncAllSubRanges({ from: prevRange.from + shift, to: prevRange.to + shift }, null);
+        const span = Math.max(12, prevRange.to - prevRange.from);
+        const anchored = { from: prevRange.from + shift, to: prevRange.from + shift + span };
+        syncAllSubRanges(anchored, null);
       }
       scheduleOverlayDraw();
     } catch (_) {
@@ -1619,7 +1662,8 @@
   for (const sc of syncedSubCharts) {
     sc.chart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
       scheduleOverlayDraw();
-      if (!range || syncingRange) return;
+      if (!range || syncingRange || performance.now() < syncUnlockAt) return;
+      if (!isUserDrivingChart(sc.chart)) return;
       syncAllSubRanges(range, sc.chart);
     });
   }
@@ -8360,11 +8404,10 @@
       if (isH) pHighs.push({ i, v: osc[i], m: macdH[i], price: highs[i] });
     }
 
-    // 8. Weighted Multi-Factor Confluence Scoring Engine v68 (exact analyzer.py parity!)
-    // Catches obvious Long & Short swings (trend pullbacks, range tops/bottoms, regular & hidden divergences)
-    // without dropping setups to rigid 8-way single-bar AND-gate conjunction!
+    // 8. Strict High-Reliability Multi-Factor Confluence Engine v69 (exact analyzer.py parity!)
+    // Filters out mid-range noise & counter-trend traps, firing ONLY on high-conviction entries!
     const ema20 = emaArr(closes, 20);
-    const minScore = Math.max(54, Math.min(78, Number(theme.rinsigSens ?? 64)));
+    const minScore = Math.max(60, Math.min(84, Number(theme.rinsigStrict ?? 70)));
     const signals = [];
     let lastLongBar = -999;
     let lastShortBar = -999;
@@ -8384,30 +8427,31 @@
         if (highs[k] > hi20) hi20 = highs[k];
         if (lows[k] < lo20) lo20 = lows[k];
       }
-      if (atrPct < 0.0004 || (hi20 - lo20) < atr[i] * 2.6) continue;
+      if (atrPct < 0.0004 || (hi20 - lo20) < atr[i] * 2.8) continue;
 
-      const bullTrend = ema20[i] > ema50[i] && ema50[i] >= ema50[i - 5] * 0.999;
-      const bearTrend = ema20[i] < ema50[i] && ema50[i] <= ema50[i - 5] * 1.001;
-      const strongBull = adxArr[i] >= 30 && dipArr[i] > dimArr[i] + 6;
-      const strongBear = adxArr[i] >= 30 && dimArr[i] > dipArr[i] + 6;
+      const bullTrend = ema20[i] > ema50[i] && ema50[i] > ema50[i - 5] && cClose >= ema50[i] * 0.992;
+      const bearTrend = ema20[i] < ema50[i] && ema50[i] < ema50[i - 5] && cClose <= ema50[i] * 1.008;
+      const strongBull = adxArr[i] >= 25 && dipArr[i] > dimArr[i] + 5;
+      const strongBear = adxArr[i] >= 25 && dimArr[i] > dipArr[i] + 5;
 
       let wLo = Infinity, wHi = -Infinity;
-      for (let k = Math.max(0, i - 40); k <= i; k++) {
+      for (let k = Math.max(0, i - 45); k <= i; k++) {
         if (lows[k] < wLo) wLo = lows[k];
         if (highs[k] > wHi) wHi = highs[k];
       }
       const posRng = wHi > wLo ? (cClose - wLo) / (wHi - wLo) : 0.5;
 
-      // ---- LONG CANDIDATE ----
-      let minOsc4 = 100;
-      for (let k = i - 4; k <= i; k++) if (osc[k] < minOsc4) minOsc4 = osc[k];
-      const bullBar = (cClose > cOpen) || (cClose > cLow + 0.62 * rng && lowerWick >= 0.36);
-      const bullTurn = osc[i] > osc[i - 1] && (osc[i] - minOsc4 >= 1.2) && minOsc4 <= 46 && osc[i] <= 54;
-      const bullPxOk = (cClose > ema5[i]) || (cClose > highs[i - 1]) || (bullBar && lowerWick >= 0.42);
+      // ---- STRICT RELIABLE LONG ----
+      let minOsc5 = 100;
+      for (let k = i - 5; k <= i; k++) if (osc[k] < minOsc5) minOsc5 = osc[k];
+      const zoneOkL = (minOsc5 <= 32) || (bullTrend && minOsc5 <= 40);
+      const bullBar = (cClose > cOpen) || (cClose > cLow + 0.64 * rng && lowerWick >= 0.40);
+      const bullTurn = osc[i] > osc[i - 1] && (osc[i] - minOsc5 >= 1.4) && osc[i] <= 48 && zoneOkL;
+      const emaOkL = cClose > (ema8[i] * (bullTrend ? 0.997 : 0.999)) || cClose > highs[i - 1];
 
-      if (bullTurn && bullBar && bullPxOk && (i - lastLongBar) >= 10 && (i - lastAnyBar) >= 4) {
+      if (bullTurn && bullBar && emaOkL && (i - lastLongBar) >= 15 && (i - lastAnyBar) >= 6) {
         let curLow = Infinity, curOscL = 100, curMacdL = Infinity;
-        for (let k = i - 3; k <= i; k++) {
+        for (let k = i - 4; k <= i; k++) {
           if (lows[k] < curLow) curLow = lows[k];
           if (osc[k] < curOscL) curOscL = osc[k];
           if (macdH[k] < curMacdL) curMacdL = macdH[k];
@@ -8418,16 +8462,14 @@
         for (let p = pLows.length - 1; p >= 0; p--) {
           const pv = pLows[p];
           const gap = i - pv.i;
-          if (gap < 7) continue;
+          if (gap < 9) continue;
           if (gap > 75) break;
-          // Regular bullish divergence
-          if (curLow <= pv.price * 1.004 && curOscL > pv.v + 2.0 && curMacdL >= pv.m * 1.08 && pv.v <= 42) {
+          if (curLow <= pv.price * 1.003 && curOscL > pv.v + 2.2 && curMacdL >= pv.m * 1.08 && pv.v <= 38) {
             divPrev = pv;
             divKind = "reg";
             break;
           }
-          // Hidden bullish divergence (trend continuation pullback!)
-          if (bullTrend && curLow > pv.price * 1.002 && curOscL < pv.v - 2.0 && pv.v <= 52) {
+          if (bullTrend && curLow > pv.price * 1.003 && curOscL < pv.v - 2.2 && pv.v <= 48) {
             divPrev = pv;
             divKind = "hid";
             break;
@@ -8435,34 +8477,31 @@
         }
 
         let score = 0;
-        if (minOsc4 <= 24) score += 24;
-        else if (minOsc4 <= 33) score += 18;
-        else if (minOsc4 <= 41) score += 12;
-        else score += 6;
+        if (minOsc5 <= 22) score += 24;
+        else if (minOsc5 <= 30) score += 18;
+        else score += 11;
 
-        if (divKind === "reg") score += 22;
-        else if (divKind === "hid") score += 16;
+        if (divKind === "reg") score += 24;
+        else if (divKind === "hid") score += 18;
 
         if (macdH[i] > macdH[i - 1]) {
           score += 10;
           if (macdH[i - 1] > macdH[i - 2] || macdH[i] > 0) score += 4;
         }
-        if ((stochK[i] > stochD[i] && stochK[i] <= 65) || (stochK[i] > stochK[i - 1] && stochK[i - 1] <= 24)) {
-          score += 14;
+        if ((stochK[i] > stochD[i] && stochK[i] <= 64) || (stochK[i] > stochK[i - 1] && stochK[i - 1] <= 24)) {
+          score += 12;
         } else if (stochK[i] > stochK[i - 1]) {
-          score += 7;
+          score += 6;
         }
-        if (volRatio[i] >= 1.15 || volRatio[i - 1] >= 1.35) score += 8;
-        else if (volRatio[i] >= 0.78) score += 4;
-        if (barDelta[i] > 0 || (barDelta[i] + barDelta[i - 1]) > 0 || lowerWick >= 0.40) score += 8;
+        if (volRatio[i] >= 1.18 || volRatio[i - 1] >= 1.38) score += 10;
+        else if (volRatio[i] >= 0.80) score += 5;
+        if (barDelta[i] > 0) score += 8;
 
-        if (bullTrend && (adxArr[i] < 18 || dipArr[i] >= dimArr[i] - 3)) score += 16;
-        else if (adxArr[i] < 22) score += 8;
-        else if (strongBear) score -= 12;
+        if (bullTrend && (adxArr[i] < 18 || dipArr[i] >= dimArr[i] - 2)) score += 16;
+        else if (adxArr[i] < 21) score += 8;
+        else if (strongBear) score -= 18;
 
-        if (posRng <= 0.35 || cClose > ema8[i]) {
-          score += (posRng <= 0.35 && cClose > ema8[i]) ? 10 : 6;
-        }
+        if (posRng <= 0.30) score += 10;
 
         if (score >= minScore) {
           lastLongBar = i;
@@ -8485,16 +8524,17 @@
         }
       }
 
-      // ---- SHORT CANDIDATE ----
-      let maxOsc4 = 0;
-      for (let k = i - 4; k <= i; k++) if (osc[k] > maxOsc4) maxOsc4 = osc[k];
-      const bearBar = (cClose < cOpen) || (cClose < cHigh - 0.62 * rng && upperWick >= 0.36);
-      const bearTurn = osc[i] < osc[i - 1] && (maxOsc4 - osc[i] >= 1.2) && maxOsc4 >= 54 && osc[i] >= 46;
-      const bearPxOk = (cClose < ema5[i]) || (cClose < lows[i - 1]) || (bearBar && upperWick >= 0.42);
+      // ---- STRICT RELIABLE SHORT ----
+      let maxOsc5 = 0;
+      for (let k = i - 5; k <= i; k++) if (osc[k] > maxOsc5) maxOsc5 = osc[k];
+      const zoneOkS = (maxOsc5 >= 68) || (bearTrend && maxOsc5 >= 60);
+      const bearBar = (cClose < cOpen) || (cClose < cHigh - 0.64 * rng && upperWick >= 0.40);
+      const bearTurn = osc[i] < osc[i - 1] && (maxOsc5 - osc[i] >= 1.4) && osc[i] >= 52 && zoneOkS;
+      const emaOkS = cClose < (ema8[i] * (bearTrend ? 1.003 : 1.001)) || cClose < lows[i - 1];
 
-      if (bearTurn && bearBar && bearPxOk && (i - lastShortBar) >= 10 && (i - lastAnyBar) >= 4) {
+      if (bearTurn && bearBar && emaOkS && (i - lastShortBar) >= 15 && (i - lastAnyBar) >= 6) {
         let curHigh = -Infinity, curOscH = 0, curMacdH = -Infinity;
-        for (let k = i - 3; k <= i; k++) {
+        for (let k = i - 4; k <= i; k++) {
           if (highs[k] > curHigh) curHigh = highs[k];
           if (osc[k] > curOscH) curOscH = osc[k];
           if (macdH[k] > curMacdH) curMacdH = macdH[k];
@@ -8505,16 +8545,14 @@
         for (let p = pHighs.length - 1; p >= 0; p--) {
           const pv = pHighs[p];
           const gap = i - pv.i;
-          if (gap < 7) continue;
+          if (gap < 9) continue;
           if (gap > 75) break;
-          // Regular bearish divergence
-          if (curHigh >= pv.price * 0.996 && curOscH < pv.v - 2.0 && curMacdH <= pv.m * 1.08 && pv.v >= 58) {
+          if (curHigh >= pv.price * 0.997 && curOscH < pv.v - 2.2 && curMacdH <= pv.m * 1.08 && pv.v >= 62) {
             divPrev = pv;
             divKind = "reg";
             break;
           }
-          // Hidden bearish divergence (downtrend continuation rally!)
-          if (bearTrend && curHigh < pv.price * 0.998 && curOscH > pv.v + 2.0 && pv.v >= 48) {
+          if (bearTrend && curHigh < pv.price * 0.997 && curOscH > pv.v + 2.2 && pv.v >= 52) {
             divPrev = pv;
             divKind = "hid";
             break;
@@ -8522,34 +8560,31 @@
         }
 
         let score = 0;
-        if (maxOsc4 >= 76) score += 24;
-        else if (maxOsc4 >= 67) score += 18;
-        else if (maxOsc4 >= 59) score += 12;
-        else score += 6;
+        if (maxOsc5 >= 78) score += 24;
+        else if (maxOsc5 >= 70) score += 18;
+        else score += 11;
 
-        if (divKind === "reg") score += 22;
-        else if (divKind === "hid") score += 16;
+        if (divKind === "reg") score += 24;
+        else if (divKind === "hid") score += 18;
 
         if (macdH[i] < macdH[i - 1]) {
           score += 10;
           if (macdH[i - 1] < macdH[i - 2] || macdH[i] < 0) score += 4;
         }
-        if ((stochK[i] < stochD[i] && stochK[i] >= 35) || (stochK[i] < stochK[i - 1] && stochK[i - 1] >= 76)) {
-          score += 14;
+        if ((stochK[i] < stochD[i] && stochK[i] >= 36) || (stochK[i] < stochK[i - 1] && stochK[i - 1] >= 76)) {
+          score += 12;
         } else if (stochK[i] < stochK[i - 1]) {
-          score += 7;
+          score += 6;
         }
-        if (volRatio[i] >= 1.15 || volRatio[i - 1] >= 1.35) score += 8;
-        else if (volRatio[i] >= 0.78) score += 4;
-        if (barDelta[i] < 0 || (barDelta[i] + barDelta[i - 1]) < 0 || upperWick >= 0.40) score += 8;
+        if (volRatio[i] >= 1.18 || volRatio[i - 1] >= 1.38) score += 10;
+        else if (volRatio[i] >= 0.80) score += 5;
+        if (barDelta[i] < 0) score += 8;
 
-        if (bearTrend && (adxArr[i] < 18 || dimArr[i] >= dipArr[i] - 3)) score += 16;
-        else if (adxArr[i] < 22) score += 8;
-        else if (strongBull) score -= 12;
+        if (bearTrend && (adxArr[i] < 18 || dimArr[i] >= dipArr[i] - 2)) score += 16;
+        else if (adxArr[i] < 21) score += 8;
+        else if (strongBull) score -= 18;
 
-        if (posRng >= 0.65 || cClose < ema8[i]) {
-          score += (posRng >= 0.65 && cClose < ema8[i]) ? 10 : 6;
-        }
+        if (posRng >= 0.70) score += 10;
 
         if (score >= minScore) {
           lastShortBar = i;
@@ -8618,14 +8653,14 @@
 
     for (let p = 0; p < softLows.length; p++) {
       const cur = softLows[p];
-      if (cur.i < 48 || cur.v > 36) continue;
+      if (cur.i < 48 || cur.v > 28) continue;
       let divPrev = null;
       for (let q = p - 1; q >= 0; q--) {
         const pv = softLows[q];
         const gap = cur.i - pv.i;
-        if (gap < 8) continue;
+        if (gap < 14) continue;
         if (gap > 80) break;
-        if (pv.v > 38) continue;
+        if (pv.v > 32) continue;
         const priceDiv = cur.price <= pv.price * 1.003;
         const oscHigher = cur.v >= pv.v + 1.5;
         const macdOk = pv.macd >= 0 ? cur.macd >= pv.macd * 0.85 : cur.macd >= pv.macd * 1.15;
@@ -8652,14 +8687,14 @@
 
     for (let p = 0; p < softHighs.length; p++) {
       const cur = softHighs[p];
-      if (cur.i < 48 || cur.v < 64) continue;
+      if (cur.i < 48 || cur.v < 72) continue;
       let divPrev = null;
       for (let q = p - 1; q >= 0; q--) {
         const pv = softHighs[q];
         const gap = cur.i - pv.i;
-        if (gap < 8) continue;
+        if (gap < 14) continue;
         if (gap > 80) break;
-        if (pv.v < 62) continue;
+        if (pv.v < 68) continue;
         const priceDiv = cur.price >= pv.price * 0.997;
         const oscLower = cur.v <= pv.v - 1.5;
         const macdOk = pv.macd <= 0 ? cur.macd <= pv.macd * 0.85 : cur.macd <= pv.macd * 1.15;
@@ -9295,7 +9330,7 @@
     rinsignal: {
       dotKey: null,
       fields: [
-        { type: "choice", key: "rinsigSens", label: "Чувствительность входов", opts: [{ v: 58, txt: "Больше" }, { v: 64, txt: "Баланс" }, { v: 72, txt: "Строго" }] },
+        { type: "choice", key: "rinsigStrict", label: "Чувствительность входов", opts: [{ v: 64, txt: "Больше" }, { v: 70, txt: "Баланс" }, { v: 76, txt: "Строго" }] },
         { type: "color", key: "rinsigBg", label: "Фон панели" },
         { type: "color", key: "rinsigLine", label: "Линия осциллятора" },
         { type: "width", key: "rinsigW", label: "Толщина линии", opts: [1, 2, 3, 4] },
