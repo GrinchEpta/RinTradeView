@@ -2277,7 +2277,7 @@ class MarketAnalyzer:
                 avg_v = sum(vols[i - 20 : i]) / 20.0
                 vol_ratio[i] = (vols[i] / avg_v) if avg_v > 1e-12 else 1.0
 
-        # 6. Faster composite 0..100 oscillator (56% RSI + 24% MACD + 20% StochRSI, 0.72/0.28 reactivity)
+        # 6. Responsive composite 0..100 oscillator (55% RSI + 25% MACD + 20% StochRSI, 0.70/0.30 reactivity)
         osc = [50.0] * n
         for i in range(34, n):
             max_abs = 1e-6
@@ -2287,10 +2287,10 @@ class MarketAnalyzer:
                 if a > max_abs:
                     max_abs = a
             macd_norm = 50.0 + max(-50.0, min(50.0, (macd_h[i] / max_abs) * 48.0))
-            raw = max(2.0, min(98.0, 0.56 * rsi_s[i] + 0.24 * macd_norm + 0.20 * stoch_k[i]))
-            osc[i] = raw if i == 34 else (raw * 0.72 + osc[i - 1] * 0.28)
+            raw = max(2.0, min(98.0, 0.55 * rsi_s[i] + 0.25 * macd_norm + 0.20 * stoch_k[i]))
+            osc[i] = raw if i == 34 else (raw * 0.70 + osc[i - 1] * 0.30)
 
-        # 7. Faster 1-bar right pivot confirmation for divergences
+        # 7. Fast 1-bar right pivot confirmation for Regular AND Hidden divergences
         p_lows: list[tuple[int, float, float, float]] = []
         p_highs: list[tuple[int, float, float, float]] = []
         for i in range(38, n - 1):
@@ -2309,59 +2309,107 @@ class MarketAnalyzer:
             if is_h:
                 p_highs.append((i, oi, macd_h[i], highs[i]))
 
-        # 8. High-Precision Multi-Filter Entry Signals (RSI + MACD + StochRSI + Volume/Delta + ADX/DI + EMA20/50)
+        # ATR(14) for timeframe-agnostic micro-chop guard
+        atr = [0.0] * n
+        for i in range(1, n):
+            atr[i] = tr_l[i] if i <= 14 else (atr[i - 1] * 13.0 + tr_l[i]) / 14.0
+
+        # 8. Weighted Multi-Factor Confluence Scoring Engine v68 (exact JS parity)
+        # Catches obvious Long & Short swings (trend pullbacks, range tops/bottoms, regular & hidden divs)
+        # without missing entries due to rigid 8-way single-bar AND-gate conjunction!
         ema20 = _ema(closes, 20)
         last_long_bar = -999
         last_short_bar = -999
+        last_any_bar = -999
         latest_sig: dict[str, Any] | None = None
 
         for i in range(55, n):
             c = closed[i]
-            c_open = opens[i]
-            c_close = closes[i]
-            bull_regime = ema20[i] > ema50[i] and ema50[i] > ema50[i - 5] and c_close >= ema50[i] * 0.992
-            bear_regime = ema20[i] < ema50[i] and ema50[i] < ema50[i - 5] and c_close <= ema50[i] * 1.008
+            c_open, c_high, c_low, c_close = opens[i], highs[i], lows[i], closes[i]
+            rng = max(c_high - c_low, 1e-12)
+            lower_wick = (min(c_open, c_close) - c_low) / rng
+            upper_wick = (c_high - max(c_open, c_close)) / rng
 
-            osc_hook_up = osc[i] > osc[i - 1] and (osc[i - 1] <= osc[i - 2] or osc[i - 2] <= osc[i - 3])
-            osc_hook_dn = osc[i] < osc[i - 1] and (osc[i - 1] >= osc[i - 2] or osc[i - 2] >= osc[i - 3])
-            macd_up = macd_h[i] > macd_h[i - 1]
-            macd_dn = macd_h[i] < macd_h[i - 1]
-            stoch_bull = (stoch_k[i] > stoch_d[i] and stoch_k[i] <= 55.0) or (stoch_k[i] > stoch_k[i - 1] and stoch_k[i - 1] <= 24.0)
-            stoch_bear = (stoch_k[i] < stoch_d[i] and stoch_k[i] >= 45.0) or (stoch_k[i] < stoch_k[i - 1] and stoch_k[i - 1] >= 76.0)
+            # Timeframe-agnostic volatility & dead micro-chop guard
+            atr_pct = atr[i] / max(c_close, 1e-9)
+            hi20 = max(highs[max(0, i - 20) : i + 1])
+            lo20 = min(lows[max(0, i - 20) : i + 1])
+            if atr_pct < 0.0004 or (hi20 - lo20) < atr[i] * 2.6:
+                continue
 
-            vol_ok = vol_ratio[i] >= 0.82 or vol_ratio[i - 1] >= 1.15
-            climax_vol = vol_ratio[i] >= 1.30 or vol_ratio[i - 1] >= 1.40
-            delta_bull = bar_delta[i] > 0
-            delta_bear = bar_delta[i] < 0
-            strong_bear_trend = adx_arr[i] >= 25.0 and dim_arr[i] > dip_arr[i] + 4.0
-            strong_bull_trend = adx_arr[i] >= 25.0 and dip_arr[i] > dim_arr[i] + 4.0
+            bull_trend = ema20[i] > ema50[i] and ema50[i] >= ema50[i - 5] * 0.999
+            bear_trend = ema20[i] < ema50[i] and ema50[i] <= ema50[i - 5] * 1.001
+            strong_bull = adx_arr[i] >= 30.0 and dip_arr[i] > dim_arr[i] + 6.0
+            strong_bear = adx_arr[i] >= 30.0 and dim_arr[i] > dip_arr[i] + 6.0
 
-            if osc_hook_up and macd_up and stoch_bull and delta_bull and vol_ok and c_close > c_open and (i - last_long_bar) >= 14 and osc[i] <= 44.0:
-                min_rec = min(osc[k] for k in range(i - 4, i + 1))
-                cur_low = min(lows[k] for k in range(i - 3, i + 1))
-                cur_osc_l = min(osc[k] for k in range(i - 3, i + 1))
-                cur_macd_l = min(macd_h[k] for k in range(i - 3, i + 1))
+            w_lo = min(lows[max(0, i - 40) : i + 1])
+            w_hi = max(highs[max(0, i - 40) : i + 1])
+            pos_rng = ((c_close - w_lo) / (w_hi - w_lo)) if (w_hi > w_lo) else 0.5
 
-                has_div = False
+            # ---- LONG CANDIDATE ----
+            min_osc4 = min(osc[i - 4 : i + 1])
+            bull_bar = (c_close > c_open) or (c_close > c_low + 0.62 * rng and lower_wick >= 0.36)
+            bull_turn = osc[i] > osc[i - 1] and (osc[i] - min_osc4 >= 1.2) and min_osc4 <= 46.0 and osc[i] <= 54.0
+            bull_px_ok = (c_close > ema5[i]) or (c_close > highs[i - 1]) or (bull_bar and lower_wick >= 0.42)
+
+            if bull_turn and bull_bar and bull_px_ok and (i - last_long_bar) >= 10 and (i - last_any_bar) >= 4:
+                cur_low = min(lows[i - 3 : i + 1])
+                cur_osc_l = min(osc[i - 3 : i + 1])
+                cur_macd_l = min(macd_h[i - 3 : i + 1])
+
+                div_kind: str | None = None
                 for pi, pv, pm, p_price in reversed(p_lows):
                     gap = i - pi
-                    if gap < 9:
+                    if gap < 7:
                         continue
                     if gap > 75:
                         break
-                    if cur_low <= p_price * 1.003 and cur_osc_l > pv + 2.5 and cur_macd_l > pm and pv <= 36.0:
-                        has_div = True
+                    if cur_low <= p_price * 1.004 and cur_osc_l > pv + 2.0 and cur_macd_l >= pm * 1.08 and pv <= 42.0:
+                        div_kind = "reg"
+                        break
+                    if bull_trend and cur_low > p_price * 1.002 and cur_osc_l < pv - 2.0 and pv <= 52.0:
+                        div_kind = "hid"
                         break
 
-                adx_bull_ok = (adx_arr[i] < 18.0) or (dip_arr[i] >= dim_arr[i] - 2.0)
-                adx_rev_ok = (not strong_bear_trend) or (has_div and climax_vol)
-                trend_long = bull_regime and adx_bull_ok and c_close > ema8[i] and (min_rec <= 35.0 or has_div)
-                rev_long = (not bull_regime) and adx_rev_ok and (
-                    (has_div and min_rec <= 29.0 and c_close > ema8[i])
-                    or (min_rec <= 19.0 and climax_vol and c_close > ema5[i])
-                )
-                if trend_long or rev_long:
+                score = 0
+                if min_osc4 <= 24.0:
+                    score += 24
+                elif min_osc4 <= 33.0:
+                    score += 18
+                elif min_osc4 <= 41.0:
+                    score += 12
+                else:
+                    score += 6
+                if div_kind == "reg":
+                    score += 22
+                elif div_kind == "hid":
+                    score += 16
+                if macd_h[i] > macd_h[i - 1]:
+                    score += 10
+                    if macd_h[i - 1] > macd_h[i - 2] or macd_h[i] > 0:
+                        score += 4
+                if (stoch_k[i] > stoch_d[i] and stoch_k[i] <= 65.0) or (stoch_k[i] > stoch_k[i - 1] and stoch_k[i - 1] <= 24.0):
+                    score += 14
+                elif stoch_k[i] > stoch_k[i - 1]:
+                    score += 7
+                if vol_ratio[i] >= 1.15 or vol_ratio[i - 1] >= 1.35:
+                    score += 8
+                elif vol_ratio[i] >= 0.78:
+                    score += 4
+                if bar_delta[i] > 0 or (bar_delta[i] + bar_delta[i - 1]) > 0 or lower_wick >= 0.40:
+                    score += 8
+                if bull_trend and (adx_arr[i] < 18.0 or dip_arr[i] >= dim_arr[i] - 3.0):
+                    score += 16
+                elif adx_arr[i] < 22.0:
+                    score += 8
+                elif strong_bear:
+                    score -= 12
+                if pos_rng <= 0.35 or c_close > ema8[i]:
+                    score += 10 if (pos_rng <= 0.35 and c_close > ema8[i]) else 6
+
+                if score >= 64:
                     last_long_bar = i
+                    last_any_bar = i
                     latest_sig = {
                         "side": "long",
                         "bar_idx": i,
@@ -2369,35 +2417,74 @@ class MarketAnalyzer:
                         "time": int(c["time"]),
                         "price": c_close,
                         "osc_val": round(osc[i], 1),
-                        "is_div": has_div,
+                        "is_div": div_kind is not None,
+                        "score": score,
                     }
 
-            if osc_hook_dn and macd_dn and stoch_bear and delta_bear and vol_ok and c_close < c_open and (i - last_short_bar) >= 14 and osc[i] >= 56.0:
-                max_rec = max(osc[k] for k in range(i - 4, i + 1))
-                cur_high = max(highs[k] for k in range(i - 3, i + 1))
-                cur_osc_h = max(osc[k] for k in range(i - 3, i + 1))
-                cur_macd_h = max(macd_h[k] for k in range(i - 3, i + 1))
+            # ---- SHORT CANDIDATE ----
+            max_osc4 = max(osc[i - 4 : i + 1])
+            bear_bar = (c_close < c_open) or (c_close < c_high - 0.62 * rng and upper_wick >= 0.36)
+            bear_turn = osc[i] < osc[i - 1] and (max_osc4 - osc[i] >= 1.2) and max_osc4 >= 54.0 and osc[i] >= 46.0
+            bear_px_ok = (c_close < ema5[i]) or (c_close < lows[i - 1]) or (bear_bar and upper_wick >= 0.42)
 
-                has_div = False
+            if bear_turn and bear_bar and bear_px_ok and (i - last_short_bar) >= 10 and (i - last_any_bar) >= 4:
+                cur_high = max(highs[i - 3 : i + 1])
+                cur_osc_h = max(osc[i - 3 : i + 1])
+                cur_macd_h = max(macd_h[i - 3 : i + 1])
+
+                div_kind = None
                 for pi, pv, pm, p_price in reversed(p_highs):
                     gap = i - pi
-                    if gap < 9:
+                    if gap < 7:
                         continue
                     if gap > 75:
                         break
-                    if cur_high >= p_price * 0.997 and cur_osc_h < pv - 2.5 and cur_macd_h < pm and pv >= 64.0:
-                        has_div = True
+                    if cur_high >= p_price * 0.996 and cur_osc_h < pv - 2.0 and cur_macd_h <= pm * 1.08 and pv >= 58.0:
+                        div_kind = "reg"
+                        break
+                    if bear_trend and cur_high < p_price * 0.998 and cur_osc_h > pv + 2.0 and pv >= 48.0:
+                        div_kind = "hid"
                         break
 
-                adx_bear_ok = (adx_arr[i] < 18.0) or (dim_arr[i] >= dip_arr[i] - 2.0)
-                adx_rev_ok = (not strong_bull_trend) or (has_div and climax_vol)
-                trend_short = bear_regime and adx_bear_ok and c_close < ema8[i] and (max_rec >= 65.0 or has_div)
-                rev_short = (not bear_regime) and adx_rev_ok and (
-                    (has_div and max_rec >= 71.0 and c_close < ema8[i])
-                    or (max_rec >= 81.0 and climax_vol and c_close < ema5[i])
-                )
-                if trend_short or rev_short:
+                score = 0
+                if max_osc4 >= 76.0:
+                    score += 24
+                elif max_osc4 >= 67.0:
+                    score += 18
+                elif max_osc4 >= 59.0:
+                    score += 12
+                else:
+                    score += 6
+                if div_kind == "reg":
+                    score += 22
+                elif div_kind == "hid":
+                    score += 16
+                if macd_h[i] < macd_h[i - 1]:
+                    score += 10
+                    if macd_h[i - 1] < macd_h[i - 2] or macd_h[i] < 0:
+                        score += 4
+                if (stoch_k[i] < stoch_d[i] and stoch_k[i] >= 35.0) or (stoch_k[i] < stoch_k[i - 1] and stoch_k[i - 1] >= 76.0):
+                    score += 14
+                elif stoch_k[i] < stoch_k[i - 1]:
+                    score += 7
+                if vol_ratio[i] >= 1.15 or vol_ratio[i - 1] >= 1.35:
+                    score += 8
+                elif vol_ratio[i] >= 0.78:
+                    score += 4
+                if bar_delta[i] < 0 or (bar_delta[i] + bar_delta[i - 1]) < 0 or upper_wick >= 0.40:
+                    score += 8
+                if bear_trend and (adx_arr[i] < 18.0 or dim_arr[i] >= dip_arr[i] - 3.0):
+                    score += 16
+                elif adx_arr[i] < 22.0:
+                    score += 8
+                elif strong_bull:
+                    score -= 12
+                if pos_rng >= 0.65 or c_close < ema8[i]:
+                    score += 10 if (pos_rng >= 0.65 and c_close < ema8[i]) else 6
+
+                if score >= 64:
                     last_short_bar = i
+                    last_any_bar = i
                     latest_sig = {
                         "side": "short",
                         "bar_idx": i,
@@ -2405,7 +2492,8 @@ class MarketAnalyzer:
                         "time": int(c["time"]),
                         "price": c_close,
                         "osc_val": round(osc[i], 1),
-                        "is_div": has_div,
+                        "is_div": div_kind is not None,
+                        "score": score,
                     }
 
         return {
