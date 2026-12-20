@@ -2277,18 +2277,32 @@ class MarketAnalyzer:
                 avg_v = sum(vols[i - 20 : i]) / 20.0
                 vol_ratio[i] = (vols[i] / avg_v) if avg_v > 1e-12 else 1.0
 
-        # 6. Clean silky composite 0..100 oscillator (62% RSI + 23% MACD + 15% StochRSI, 0.66/0.34)
-        osc = [50.0] * n
-        for i in range(34, n):
-            max_abs = 1e-6
-            start_w = max(26, i - 49)
-            for j in range(start_w, i + 1):
-                a = abs(macd_h[j])
-                if a > max_abs:
-                    max_abs = a
-            macd_norm = 50.0 + max(-50.0, min(50.0, (macd_h[i] / max_abs) * 48.0))
-            raw = max(2.0, min(98.0, 0.62 * rsi_s[i] + 0.23 * macd_norm + 0.15 * stoch_k[i]))
-            osc[i] = raw if i == 34 else (raw * 0.66 + osc[i - 1] * 0.34)
+        # 6. Silky Money-Flow + Stochastic Wave v72: EMA(0.50*MFI(14) + 0.50*EMA(Stoch(14),5), 5)
+        # Ultra-smooth 0..100 wave that reaches >70 on major tops & <30 on major bottoms with true divergence geometry
+        tp = [(highs[i] + lows[i] + closes[i]) / 3.0 for i in range(n)]
+        rmf = [tp[i] * vols[i] for i in range(n)]
+        mfi = [50.0] * n
+        for i in range(14, n):
+            pos_mf = 0.0
+            neg_mf = 0.0
+            for k in range(i - 13, i + 1):
+                if tp[k] > tp[k - 1]:
+                    pos_mf += rmf[k]
+                elif tp[k] < tp[k - 1]:
+                    neg_mf += rmf[k]
+            if neg_mf <= 1e-12:
+                mfi[i] = 100.0 if pos_mf > 0.0 else 50.0
+            else:
+                mfi[i] = 100.0 - 100.0 / (1.0 + pos_mf / neg_mf)
+
+        raw_p_stoch = [50.0] * n
+        for i in range(13, n):
+            lo14 = min(lows[i - 13 : i + 1])
+            hi14 = max(highs[i - 13 : i + 1])
+            raw_p_stoch[i] = 50.0 if (hi14 - lo14) < 1e-12 else ((closes[i] - lo14) / (hi14 - lo14) * 100.0)
+        p_stoch_s = _ema(raw_p_stoch, 5)
+        blend_wave = [max(1.5, min(98.5, 0.50 * mfi[i] + 0.50 * p_stoch_s[i])) for i in range(n)]
+        osc = _ema(blend_wave, 5)
 
         # 7. Confirmed structural pivot lows & highs for TRUE extreme-zone divergences
         p_lows: list[tuple[int, float, float, float]] = []
@@ -2314,10 +2328,13 @@ class MarketAnalyzer:
         for i in range(1, n):
             atr[i] = tr_l[i] if i <= 14 else (atr[i - 1] * 13.0 + tr_l[i]) / 14.0
 
-        # 8. Pure Extreme-Zone Divergence + Deep Climax Reversal Engine v70 (exact JS parity)
-        # Fires ONLY on true structural reversals (zero mid-range noise between 30 and 70!).
+        # 8. Silky MFI+Stoch Extreme-Zone Divergence + Deep Climax + ADX Guard Engine v72 (exact JS parity)
         div_lo, div_hi = 30.0, 70.0
         climax_lo, climax_hi = 20.0, 80.0
+        entry_lo, entry_hi = 34.0, 66.0
+        osc_jump = 0.5
+        div_diff = 1.6
+        rsi_lo, rsi_hi = 43.0, 57.0
         min_gap = 22
 
         last_long_bar = -999
@@ -2344,15 +2361,16 @@ class MarketAnalyzer:
             w_hi50 = max(highs[max(0, i - 50) : i + 1])
             pos50 = ((c_close - w_lo50) / (w_hi50 - w_lo50)) if (w_hi50 > w_lo50) else 0.5
 
-            # ---- HIGH-CONVICTION LONG (Zone-Locked Extreme Divergence OR Deep V-Bottom Climax + ADX Guard) ----
+            # ---- HIGH-CONVICTION LONG (Silky Extreme Divergence OR Deep Climax + RSI/ADX Guard) ----
             min_osc6 = min(osc[i - 6 : i + 1])
-            osc_up = osc[i] > osc[i - 1] and (osc[i] - min_osc6 >= 1.5)
+            osc_up = osc[i] > osc[i - 1] and (osc[i] - min_osc6 >= osc_jump)
             macd_up = macd_h[i] > macd_h[i - 1]
             stoch_up = stoch_k[i] > stoch_d[i] or (stoch_k[i] > stoch_k[i - 1] and stoch_k[i - 1] <= 25.0)
             bull_confirm = (c_close > c_open) and (c_close > ema8[i] or c_close > highs[i - 1]) and bar_delta[i] > 0
 
             if (
-                osc[i] <= 34.0
+                osc[i] <= entry_lo
+                and rsi_full[i] <= rsi_lo
                 and osc_up
                 and macd_up
                 and stoch_up
@@ -2373,7 +2391,7 @@ class MarketAnalyzer:
                         break
                     if (
                         cur_low <= p_price * 1.003
-                        and cur_osc_l >= pv + 2.8
+                        and cur_osc_l >= pv + div_diff
                         and cur_macd_l > pm
                         and (pv <= div_lo or cur_osc_l <= div_lo)
                     ):
@@ -2395,10 +2413,10 @@ class MarketAnalyzer:
                     and min_osc6 <= (div_lo + 4.0)
                     and (c_close > ema8[i] or c_close > highs[i - 1] or lower_wick >= 0.35)
                 )
-                adx_against = adx_arr[i] > 30.0 and dim_arr[i] > dip_arr[i] + 6.0
+                adx_against = adx_arr[i] > 28.0 and dim_arr[i] > dip_arr[i] + 5.0
                 adx_ok = (not adx_against) or (
                     (min_osc6 <= climax_lo - 1.0 and max_vol5 >= 1.25)
-                    or (has_div and div_pv <= div_lo - 4.0 and cur_osc_l <= div_lo and cur_osc_l >= div_pv + 4.0)
+                    or (has_div and div_pv <= div_lo - 3.0 and cur_osc_l <= div_lo and cur_osc_l >= div_pv + 3.0)
                 )
 
                 if (is_div_entry or is_climax) and adx_ok:
@@ -2414,15 +2432,16 @@ class MarketAnalyzer:
                         "is_div": has_div,
                     }
 
-            # ---- HIGH-CONVICTION SHORT (Zone-Locked Extreme Divergence OR Deep V-Top Climax + ADX Guard) ----
+            # ---- HIGH-CONVICTION SHORT (Silky Extreme Divergence OR Deep Climax + RSI/ADX Guard) ----
             max_osc6 = max(osc[i - 6 : i + 1])
-            osc_dn = osc[i] < osc[i - 1] and (max_osc6 - osc[i] >= 1.5)
+            osc_dn = osc[i] < osc[i - 1] and (max_osc6 - osc[i] >= osc_jump)
             macd_dn = macd_h[i] < macd_h[i - 1]
             stoch_dn = stoch_k[i] < stoch_d[i] or (stoch_k[i] < stoch_k[i - 1] and stoch_k[i - 1] >= 75.0)
             bear_confirm = (c_close < c_open) and (c_close < ema8[i] or c_close < lows[i - 1]) and bar_delta[i] < 0
 
             if (
-                osc[i] >= 66.0
+                osc[i] >= entry_hi
+                and rsi_full[i] >= rsi_hi
                 and osc_dn
                 and macd_dn
                 and stoch_dn
@@ -2443,7 +2462,7 @@ class MarketAnalyzer:
                         break
                     if (
                         cur_high >= p_price * 0.997
-                        and cur_osc_h <= pv - 2.8
+                        and cur_osc_h <= pv - div_diff
                         and cur_macd_h < pm
                         and (pv >= div_hi or cur_osc_h >= div_hi)
                     ):
@@ -2465,10 +2484,10 @@ class MarketAnalyzer:
                     and max_osc6 >= (div_hi - 4.0)
                     and (c_close < ema8[i] or c_close < lows[i - 1] or upper_wick >= 0.35)
                 )
-                adx_against = adx_arr[i] > 30.0 and dip_arr[i] > dim_arr[i] + 6.0
+                adx_against = adx_arr[i] > 28.0 and dip_arr[i] > dim_arr[i] + 5.0
                 adx_ok = (not adx_against) or (
                     (max_osc6 >= climax_hi + 1.0 and max_vol5 >= 1.25)
-                    or (has_div and div_pv >= div_hi + 4.0 and cur_osc_h >= div_hi and cur_osc_h <= div_pv - 4.0)
+                    or (has_div and div_pv >= div_hi + 3.0 and cur_osc_h >= div_hi and cur_osc_h <= div_pv - 3.0)
                 )
 
                 if (is_div_entry or is_climax) and adx_ok:
