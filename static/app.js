@@ -573,7 +573,7 @@
     rinsigFillAlpha: 36,
     rinsigLong: "#22c55e",
     rinsigShort: "#ef4444",
-    rinsigStrict: 70,
+    rinsigMode: 1,
     rsiW: 2,
     rsiLine70: "#ef4444",
     rsiLine70Style: 2,
@@ -682,7 +682,7 @@
     "atrStopUpColor", "atrStopDownColor", "deltaUpColor", "deltaDownColor",
     "whaledomLong", "whaledomShort",
     "smartSlMode", "smartSlBuf", "smartSlRr",
-    "rinaiMinConf", "rinaiShowPlan", "rinsigStrict",
+    "rinaiMinConf", "rinaiShowPlan", "rinsigMode",
   ]);
 
   function loadTheme() {
@@ -2455,11 +2455,10 @@
       }
     }
 
-    // 5. RinSignal Pro Minimalist Entry & Divergence Dot Markers on Chart (v66 ultra-clean design)
+    // 5. RinSignal Pro Ultra-Minimalist Single-Dot Markers on Chart (v70 — zero rings, zero halos!)
     if (activeInds.rinsignal && state.rinSigShowBtcArrows && state.rinSigData?.signals?.length) {
       const btcMetaS = getTargetMeta("btc");
       const compactSig = plotW < 520;
-      const isLightBg = isLightHex(theme.btcBg || theme.appBg || "#0c111b");
       overlayCtx.save();
       for (const sig of state.rinSigData.signals) {
         const sx = dataTimeToX(btcMetaS, sig.time);
@@ -2469,30 +2468,16 @@
         if (sy === null || sy < -14 || sy > plotH + 14) continue;
 
         const col = isLong ? (theme.rinsigLong || "#22c55e") : (theme.rinsigShort || "#ef4444");
-        const isStrongDiv = Boolean(sig.isDiv);
-        // Ultra-minimalist crisp dot: 2.5px normal, 2.8px + thin hairline ring (4.6px) for divergence
-        const coreR = isStrongDiv ? (compactSig ? 2.4 : 2.8) : (compactSig ? 2.1 : 2.5);
-        const ringR = compactSig ? 4.2 : 4.8;
-        const offset = compactSig ? 7 : 9;
+        const r = compactSig ? 2.2 : 2.6;
+        const offset = compactSig ? 6 : 8;
         const cy = isLong
-          ? Math.min(plotH - ringR - 3, sy + offset)
-          : Math.max(ringR + 3, sy - offset);
-
-        if (isStrongDiv) {
-          overlayCtx.beginPath();
-          overlayCtx.arc(sx, cy, ringR, 0, Math.PI * 2);
-          overlayCtx.strokeStyle = hexToRgba(col, 0.72);
-          overlayCtx.lineWidth = 1;
-          overlayCtx.stroke();
-        }
+          ? Math.min(plotH - r - 2, sy + offset)
+          : Math.max(r + 2, sy - offset);
 
         overlayCtx.beginPath();
-        overlayCtx.arc(sx, cy, coreR, 0, Math.PI * 2);
+        overlayCtx.arc(sx, cy, r, 0, Math.PI * 2);
         overlayCtx.fillStyle = col;
         overlayCtx.fill();
-        overlayCtx.lineWidth = 0.85;
-        overlayCtx.strokeStyle = isLightBg ? "rgba(255,255,255,0.95)" : "rgba(12,17,27,0.9)";
-        overlayCtx.stroke();
       }
       overlayCtx.restore();
     }
@@ -3313,41 +3298,7 @@
     const rsLongCol = theme.rinsigLong || "#22c55e";
     const rsShortCol = theme.rinsigShort || "#ef4444";
 
-    // 3a. Draw soft / partial divergence dots (smaller, subtler circles underneath strong signals)
-    const softList = data.softSignals || [];
-    for (const s of softList) {
-      const sx = timeToX(s.sIdx);
-      if (sx === null || sx < -15 || sx > plotW + 15) continue;
-      const sy = rinsigSeries.priceToCoordinate(s.oscVal);
-      if (sy === null || !Number.isFinite(sy)) continue;
-      const isLong = s.side === "long";
-      const col = isLong ? rsLongCol : rsShortCol;
-
-      // Subtle thin dotted line for soft/partial divergences
-      if (s.isDiv && s.divPrevIdx !== null) {
-        const px = timeToX(s.divPrevIdx);
-        const py = rinsigSeries.priceToCoordinate(s.divPrevVal);
-        if (px !== null && py !== null) {
-          rinsigOverlayCtx.save();
-          rinsigOverlayCtx.strokeStyle = hexToRgba(col, 0.42);
-          rinsigOverlayCtx.lineWidth = 1.05;
-          rinsigOverlayCtx.setLineDash([2, 3]);
-          rinsigOverlayCtx.beginPath();
-          rinsigOverlayCtx.moveTo(px, py);
-          rinsigOverlayCtx.lineTo(sx, sy);
-          rinsigOverlayCtx.stroke();
-          rinsigOverlayCtx.restore();
-        }
-      }
-
-      // Minimalist soft divergence dot
-      rinsigOverlayCtx.beginPath();
-      rinsigOverlayCtx.arc(sx, sy, 2.0, 0, Math.PI * 2);
-      rinsigOverlayCtx.fillStyle = hexToRgba(col, 0.78);
-      rinsigOverlayCtx.fill();
-    }
-
-    // 3b. Draw filtered high-probability LONG & SHORT signals (minimalist crisp dot + clean hairline div line)
+    // 3. Ultra-minimalist solid dots on confirmed signals (v70: NO dashed divergence lines, NO outer rings!)
     for (const sig of data.signals) {
       const sx = timeToX(sig.sIdx);
       if (sx === null || sx < -15 || sx > plotW + 15) continue;
@@ -3356,40 +3307,10 @@
       const isLong = sig.side === "long";
       const col = isLong ? rsLongCol : rsShortCol;
 
-      // Connecting divergence hairline if confirmed divergence
-      if (sig.isDiv && sig.divPrevIdx !== null) {
-        const px = timeToX(sig.divPrevIdx);
-        const py = rinsigSeries.priceToCoordinate(sig.divPrevVal);
-        if (px !== null && py !== null) {
-          rinsigOverlayCtx.save();
-          rinsigOverlayCtx.strokeStyle = hexToRgba(col, 0.75);
-          rinsigOverlayCtx.lineWidth = 1.25;
-          rinsigOverlayCtx.setLineDash([3, 2]);
-          rinsigOverlayCtx.beginPath();
-          rinsigOverlayCtx.moveTo(px, py);
-          rinsigOverlayCtx.lineTo(sx, sy);
-          rinsigOverlayCtx.stroke();
-          rinsigOverlayCtx.restore();
-        }
-      }
-
-      // Thin minimalist ring only on divergence signals
-      if (sig.isDiv) {
-        rinsigOverlayCtx.beginPath();
-        rinsigOverlayCtx.arc(sx, sy, 5.2, 0, Math.PI * 2);
-        rinsigOverlayCtx.strokeStyle = hexToRgba(col, 0.72);
-        rinsigOverlayCtx.lineWidth = 1;
-        rinsigOverlayCtx.stroke();
-      }
-
-      // Crisp minimalist core dot
       rinsigOverlayCtx.beginPath();
-      rinsigOverlayCtx.arc(sx, sy, sig.isDiv ? 3.1 : 2.8, 0, Math.PI * 2);
+      rinsigOverlayCtx.arc(sx, sy, 3.0, 0, Math.PI * 2);
       rinsigOverlayCtx.fillStyle = col;
       rinsigOverlayCtx.fill();
-      rinsigOverlayCtx.lineWidth = 1;
-      rinsigOverlayCtx.strokeStyle = "#ffffff";
-      rinsigOverlayCtx.stroke();
     }
 
     rinsigOverlayCtx.restore();
@@ -8285,7 +8206,7 @@
     }
     const rsiS = new Array(n).fill(50);
     for (let i = 14; i < n; i++) {
-      rsiS[i] = i === 14 ? rsiFull[i] : rsiFull[i] * 0.65 + rsiS[i - 1] * 0.35;
+      rsiS[i] = i === 14 ? rsiFull[i] : rsiFull[i] * 0.62 + rsiS[i - 1] * 0.38;
     }
 
     // 2. Fast Stochastic RSI (14, 3, 3) for rapid momentum turn detection
@@ -8367,7 +8288,7 @@
       }
     }
 
-    // 6. Responsive composite 0..100 oscillator (55% RSI + 25% MACD + 20% StochRSI, 0.70/0.30 reactivity)
+    // 6. Clean silky composite 0..100 oscillator (62% RSI + 23% MACD + 15% StochRSI, 0.66/0.34)
     const osc = new Array(n).fill(50);
     for (let i = 34; i < n; i++) {
       let maxAbs = 1e-12;
@@ -8377,8 +8298,8 @@
         if (a > maxAbs) maxAbs = a;
       }
       const macdNorm = 50 + Math.max(-50, Math.min(50, (macdH[i] / maxAbs) * 48));
-      const raw = Math.max(2, Math.min(98, 0.55 * rsiS[i] + 0.25 * macdNorm + 0.20 * stochK[i]));
-      osc[i] = i === 34 ? raw : raw * 0.70 + osc[i - 1] * 0.30;
+      const raw = Math.max(2, Math.min(98, 0.62 * rsiS[i] + 0.23 * macdNorm + 0.15 * stochK[i]));
+      osc[i] = i === 34 ? raw : raw * 0.66 + osc[i - 1] * 0.34;
     }
 
     const startOffset = 34;
@@ -8390,120 +8311,108 @@
       series.push({ time: candles[i].time, value: Number(osc[i].toFixed(2)) });
     }
 
-    // 7. Fast 1-bar right pivot confirmation for Regular AND Hidden divergences
+    // 7. Confirmed structural pivot lows & highs strictly on CLOSED candles (zero repainting!)
+    const closedN = n - 1;
     const pLows = [];
     const pHighs = [];
-    for (let i = startOffset + 4; i < n - 1; i++) {
+    for (let i = startOffset + 4; i < closedN - 2; i++) {
       let isL = true, isH = true;
-      for (let j = i - 3; j <= i + 1; j++) {
+      for (let j = i - 4; j <= i + 2; j++) {
         if (j === i) continue;
         if (osc[j] <= osc[i]) isL = false;
         if (osc[j] >= osc[i]) isH = false;
       }
-      if (isL) pLows.push({ i, v: osc[i], m: macdH[i], price: lows[i] });
-      if (isH) pHighs.push({ i, v: osc[i], m: macdH[i], price: highs[i] });
+      if (isL) {
+        const pPx = Math.min(lows[Math.max(0, i - 1)], lows[i], lows[Math.min(closedN - 1, i + 1)]);
+        pLows.push({ i, v: osc[i], m: macdH[i], price: pPx });
+      }
+      if (isH) {
+        const pPx = Math.max(highs[Math.max(0, i - 1)], highs[i], highs[Math.min(closedN - 1, i + 1)]);
+        pHighs.push({ i, v: osc[i], m: macdH[i], price: pPx });
+      }
     }
 
-    // 8. Strict High-Reliability Multi-Factor Confluence Engine v69 (exact analyzer.py parity!)
-    // Filters out mid-range noise & counter-trend traps, firing ONLY on high-conviction entries!
-    const ema20 = emaArr(closes, 20);
-    const minScore = Math.max(60, Math.min(84, Number(theme.rinsigStrict ?? 70)));
+    // 8. Pure Extreme-Zone Divergence + Deep Climax Reversal Engine v70 (exact analyzer.py parity!)
+    // Zero mid-range noise between 30 and 70; catches major V-bottoms, V-tops & confirmed divergences!
+    const modeVal = Number(theme.rinsigMode ?? 1);
+    const divLo = modeVal === 2 ? 27 : modeVal === 0 ? 34 : 30;
+    const divHi = modeVal === 2 ? 73 : modeVal === 0 ? 66 : 70;
+    const climaxLo = modeVal === 2 ? 18 : modeVal === 0 ? 24 : 20;
+    const climaxHi = modeVal === 2 ? 82 : modeVal === 0 ? 76 : 80;
+    const minGap = modeVal === 2 ? 26 : modeVal === 0 ? 16 : 22;
+
     const signals = [];
     let lastLongBar = -999;
     let lastShortBar = -999;
     let lastAnyBar = -999;
 
-    for (let i = 55; i < n; i++) {
+    for (let i = 55; i < closedN; i++) {
       const c = candles[i];
       const cOpen = opens[i], cHigh = highs[i], cLow = lows[i], cClose = closes[i];
       const rng = Math.max(cHigh - cLow, 1e-12);
       const lowerWick = (Math.min(cOpen, cClose) - cLow) / rng;
       const upperWick = (cHigh - Math.max(cOpen, cClose)) / rng;
 
-      // Timeframe-agnostic volatility & dead micro-chop guard (works across 1m..1w)
+      // Micro-chop guard
       const atrPct = atr[i] / Math.max(cClose, 1e-9);
       let hi20 = -Infinity, lo20 = Infinity;
       for (let k = Math.max(0, i - 20); k <= i; k++) {
         if (highs[k] > hi20) hi20 = highs[k];
         if (lows[k] < lo20) lo20 = lows[k];
       }
-      if (atrPct < 0.0004 || (hi20 - lo20) < atr[i] * 2.8) continue;
+      if (atrPct < 0.0005 || (hi20 - lo20) < atr[i] * 3.0) continue;
 
-      const bullTrend = ema20[i] > ema50[i] && ema50[i] > ema50[i - 5] && cClose >= ema50[i] * 0.992;
-      const bearTrend = ema20[i] < ema50[i] && ema50[i] < ema50[i - 5] && cClose <= ema50[i] * 1.008;
-      const strongBull = adxArr[i] >= 25 && dipArr[i] > dimArr[i] + 5;
-      const strongBear = adxArr[i] >= 25 && dimArr[i] > dipArr[i] + 5;
-
-      let wLo = Infinity, wHi = -Infinity;
-      for (let k = Math.max(0, i - 45); k <= i; k++) {
-        if (lows[k] < wLo) wLo = lows[k];
-        if (highs[k] > wHi) wHi = highs[k];
+      let wLo50 = Infinity, wHi50 = -Infinity;
+      for (let k = Math.max(0, i - 50); k <= i; k++) {
+        if (lows[k] < wLo50) wLo50 = lows[k];
+        if (highs[k] > wHi50) wHi50 = highs[k];
       }
-      const posRng = wHi > wLo ? (cClose - wLo) / (wHi - wLo) : 0.5;
+      const pos50 = wHi50 > wLo50 ? (cClose - wLo50) / (wHi50 - wLo50) : 0.5;
 
-      // ---- STRICT RELIABLE LONG ----
-      let minOsc5 = 100;
-      for (let k = i - 5; k <= i; k++) if (osc[k] < minOsc5) minOsc5 = osc[k];
-      const zoneOkL = (minOsc5 <= 32) || (bullTrend && minOsc5 <= 40);
-      const bullBar = (cClose > cOpen) || (cClose > cLow + 0.64 * rng && lowerWick >= 0.40);
-      const bullTurn = osc[i] > osc[i - 1] && (osc[i] - minOsc5 >= 1.4) && osc[i] <= 48 && zoneOkL;
-      const emaOkL = cClose > (ema8[i] * (bullTrend ? 0.997 : 0.999)) || cClose > highs[i - 1];
+      // ---- HIGH-CONVICTION LONG (Extreme Divergence OR Deep V-Bottom Climax) ----
+      let minOsc6 = 100;
+      for (let k = i - 6; k <= i; k++) if (osc[k] < minOsc6) minOsc6 = osc[k];
+      const oscUp = osc[i] > osc[i - 1] && (osc[i] - minOsc6 >= 1.5);
+      const macdUp = macdH[i] > macdH[i - 1];
+      const stochUp = stochK[i] > stochD[i] || (stochK[i] > stochK[i - 1] && stochK[i - 1] <= 25);
+      const bullConfirm = (cClose > cOpen) && (cClose > ema8[i] || cClose > highs[i - 1]) && barDelta[i] > 0;
 
-      if (bullTurn && bullBar && emaOkL && (i - lastLongBar) >= 15 && (i - lastAnyBar) >= 6) {
+      if (oscUp && macdUp && stochUp && bullConfirm && (i - lastLongBar) >= minGap && (i - lastAnyBar) >= 8) {
         let curLow = Infinity, curOscL = 100, curMacdL = Infinity;
-        for (let k = i - 4; k <= i; k++) {
+        for (let k = i - 5; k <= i; k++) {
           if (lows[k] < curLow) curLow = lows[k];
           if (osc[k] < curOscL) curOscL = osc[k];
           if (macdH[k] < curMacdL) curMacdL = macdH[k];
         }
 
         let divPrev = null;
-        let divKind = null;
         for (let p = pLows.length - 1; p >= 0; p--) {
           const pv = pLows[p];
           const gap = i - pv.i;
-          if (gap < 9) continue;
-          if (gap > 75) break;
-          if (curLow <= pv.price * 1.003 && curOscL > pv.v + 2.2 && curMacdL >= pv.m * 1.08 && pv.v <= 38) {
+          if (gap < 10) continue;
+          if (gap > 85) break;
+          if (
+            curLow <= pv.price * 1.003 &&
+            curOscL >= pv.v + 2.8 &&
+            curMacdL > pv.m &&
+            (pv.v <= divLo || curOscL <= divLo)
+          ) {
             divPrev = pv;
-            divKind = "reg";
             break;
           }
-          if (bullTrend && curLow > pv.price * 1.003 && curOscL < pv.v - 2.2 && pv.v <= 48) {
-            divPrev = pv;
-            divKind = "hid";
-            break;
-          }
         }
 
-        let score = 0;
-        if (minOsc5 <= 22) score += 24;
-        else if (minOsc5 <= 30) score += 18;
-        else score += 11;
+        let maxVol5 = 0;
+        for (let k = i - 4; k <= i; k++) if (volRatio[k] > maxVol5) maxVol5 = volRatio[k];
+        const isClimax =
+          minOsc6 <= climaxLo &&
+          pos50 <= 0.30 &&
+          (cClose > ema8[i] || (minOsc6 <= climaxLo - 3 && cClose > highs[i - 1])) &&
+          (cClose > highs[i - 1] || lowerWick >= 0.38) &&
+          maxVol5 >= 1.12;
+        const isDivEntry = Boolean(divPrev) && pos50 <= 0.42 && minOsc6 <= (divLo + 4) && cClose > ema8[i];
 
-        if (divKind === "reg") score += 24;
-        else if (divKind === "hid") score += 18;
-
-        if (macdH[i] > macdH[i - 1]) {
-          score += 10;
-          if (macdH[i - 1] > macdH[i - 2] || macdH[i] > 0) score += 4;
-        }
-        if ((stochK[i] > stochD[i] && stochK[i] <= 64) || (stochK[i] > stochK[i - 1] && stochK[i - 1] <= 24)) {
-          score += 12;
-        } else if (stochK[i] > stochK[i - 1]) {
-          score += 6;
-        }
-        if (volRatio[i] >= 1.18 || volRatio[i - 1] >= 1.38) score += 10;
-        else if (volRatio[i] >= 0.80) score += 5;
-        if (barDelta[i] > 0) score += 8;
-
-        if (bullTrend && (adxArr[i] < 18 || dipArr[i] >= dimArr[i] - 2)) score += 16;
-        else if (adxArr[i] < 21) score += 8;
-        else if (strongBear) score -= 18;
-
-        if (posRng <= 0.30) score += 10;
-
-        if (score >= minScore) {
+        if (isDivEntry || isClimax) {
           lastLongBar = i;
           lastAnyBar = i;
           signals.push({
@@ -8515,78 +8424,57 @@
             price: cClose,
             low: cLow,
             high: cHigh,
-            score,
             isDiv: Boolean(divPrev),
-            divKind,
             divPrevIdx: divPrev ? divPrev.i : null,
             divPrevVal: divPrev ? divPrev.v : null,
           });
         }
       }
 
-      // ---- STRICT RELIABLE SHORT ----
-      let maxOsc5 = 0;
-      for (let k = i - 5; k <= i; k++) if (osc[k] > maxOsc5) maxOsc5 = osc[k];
-      const zoneOkS = (maxOsc5 >= 68) || (bearTrend && maxOsc5 >= 60);
-      const bearBar = (cClose < cOpen) || (cClose < cHigh - 0.64 * rng && upperWick >= 0.40);
-      const bearTurn = osc[i] < osc[i - 1] && (maxOsc5 - osc[i] >= 1.4) && osc[i] >= 52 && zoneOkS;
-      const emaOkS = cClose < (ema8[i] * (bearTrend ? 1.003 : 1.001)) || cClose < lows[i - 1];
+      // ---- HIGH-CONVICTION SHORT (Extreme Divergence OR Deep V-Top Climax) ----
+      let maxOsc6 = 0;
+      for (let k = i - 6; k <= i; k++) if (osc[k] > maxOsc6) maxOsc6 = osc[k];
+      const oscDn = osc[i] < osc[i - 1] && (maxOsc6 - osc[i] >= 1.5);
+      const macdDn = macdH[i] < macdH[i - 1];
+      const stochDn = stochK[i] < stochD[i] || (stochK[i] < stochK[i - 1] && stochK[i - 1] >= 75);
+      const bearConfirm = (cClose < cOpen) && (cClose < ema8[i] || cClose < lows[i - 1]) && barDelta[i] < 0;
 
-      if (bearTurn && bearBar && emaOkS && (i - lastShortBar) >= 15 && (i - lastAnyBar) >= 6) {
+      if (oscDn && macdDn && stochDn && bearConfirm && (i - lastShortBar) >= minGap && (i - lastAnyBar) >= 8) {
         let curHigh = -Infinity, curOscH = 0, curMacdH = -Infinity;
-        for (let k = i - 4; k <= i; k++) {
+        for (let k = i - 5; k <= i; k++) {
           if (highs[k] > curHigh) curHigh = highs[k];
           if (osc[k] > curOscH) curOscH = osc[k];
           if (macdH[k] > curMacdH) curMacdH = macdH[k];
         }
 
         let divPrev = null;
-        let divKind = null;
         for (let p = pHighs.length - 1; p >= 0; p--) {
           const pv = pHighs[p];
           const gap = i - pv.i;
-          if (gap < 9) continue;
-          if (gap > 75) break;
-          if (curHigh >= pv.price * 0.997 && curOscH < pv.v - 2.2 && curMacdH <= pv.m * 1.08 && pv.v >= 62) {
+          if (gap < 10) continue;
+          if (gap > 85) break;
+          if (
+            curHigh >= pv.price * 0.997 &&
+            curOscH <= pv.v - 2.8 &&
+            curMacdH < pv.m &&
+            (pv.v >= divHi || curOscH >= divHi)
+          ) {
             divPrev = pv;
-            divKind = "reg";
             break;
           }
-          if (bearTrend && curHigh < pv.price * 0.997 && curOscH > pv.v + 2.2 && pv.v >= 52) {
-            divPrev = pv;
-            divKind = "hid";
-            break;
-          }
         }
 
-        let score = 0;
-        if (maxOsc5 >= 78) score += 24;
-        else if (maxOsc5 >= 70) score += 18;
-        else score += 11;
+        let maxVol5 = 0;
+        for (let k = i - 4; k <= i; k++) if (volRatio[k] > maxVol5) maxVol5 = volRatio[k];
+        const isClimax =
+          maxOsc6 >= climaxHi &&
+          pos50 >= 0.70 &&
+          (cClose < ema8[i] || (maxOsc6 >= climaxHi + 3 && cClose < lows[i - 1])) &&
+          (cClose < lows[i - 1] || upperWick >= 0.38) &&
+          maxVol5 >= 1.12;
+        const isDivEntry = Boolean(divPrev) && pos50 >= 0.58 && maxOsc6 >= (divHi - 4) && cClose < ema8[i];
 
-        if (divKind === "reg") score += 24;
-        else if (divKind === "hid") score += 18;
-
-        if (macdH[i] < macdH[i - 1]) {
-          score += 10;
-          if (macdH[i - 1] < macdH[i - 2] || macdH[i] < 0) score += 4;
-        }
-        if ((stochK[i] < stochD[i] && stochK[i] >= 36) || (stochK[i] < stochK[i - 1] && stochK[i - 1] >= 76)) {
-          score += 12;
-        } else if (stochK[i] < stochK[i - 1]) {
-          score += 6;
-        }
-        if (volRatio[i] >= 1.18 || volRatio[i - 1] >= 1.38) score += 10;
-        else if (volRatio[i] >= 0.80) score += 5;
-        if (barDelta[i] < 0) score += 8;
-
-        if (bearTrend && (adxArr[i] < 18 || dimArr[i] >= dipArr[i] - 2)) score += 16;
-        else if (adxArr[i] < 21) score += 8;
-        else if (strongBull) score -= 18;
-
-        if (posRng >= 0.70) score += 10;
-
-        if (score >= minScore) {
+        if (isDivEntry || isClimax) {
           lastShortBar = i;
           lastAnyBar = i;
           signals.push({
@@ -8598,9 +8486,7 @@
             price: cClose,
             low: cLow,
             high: cHigh,
-            score,
             isDiv: Boolean(divPrev),
-            divKind,
             divPrevIdx: divPrev ? divPrev.i : null,
             divPrevVal: divPrev ? divPrev.v : null,
           });
@@ -8608,118 +8494,10 @@
       }
     }
 
-    // 8b. Precision Soft / Partial Divergences (faster 1-bar confirmation, zero noise)
+    // Zero noisy unconfirmed softSignals — only clean confirmed reversal entries!
     const softSignals = [];
-    const softLows = [];
-    const softHighs = [];
-    for (let i = startOffset + 4; i < n - 1; i++) {
-      let isL = true, isH = true;
-      for (let j = i - 3; j <= i + 1; j++) {
-        if (j === i) continue;
-        if (osc[j] <= osc[i]) isL = false;
-        if (osc[j] >= osc[i]) isH = false;
-      }
-      if (isL) {
-        let pLow = lows[i], mLow = macdH[i];
-        for (let k = Math.max(0, i - 2); k <= Math.min(n - 1, i + 1); k++) {
-          if (lows[k] < pLow) pLow = lows[k];
-          if (macdH[k] < mLow) mLow = macdH[k];
-        }
-        softLows.push({ i, v: osc[i], price: pLow, macd: mLow });
-      }
-      if (isH) {
-        let pHigh = highs[i], mHigh = macdH[i];
-        for (let k = Math.max(0, i - 2); k <= Math.min(n - 1, i + 1); k++) {
-          if (highs[k] > pHigh) pHigh = highs[k];
-          if (macdH[k] > mHigh) mHigh = macdH[k];
-        }
-        softHighs.push({ i, v: osc[i], price: pHigh, macd: mHigh });
-      }
-    }
 
-    const hasNearbyStrong = (side, idx) =>
-      signals.some((sg) => sg.side === side && Math.abs(sg.barIdx - idx) <= 7);
-
-    const pushSoft = (cand) => {
-      if (hasNearbyStrong(cand.side, cand.barIdx)) return;
-      for (let k = softSignals.length - 1; k >= 0; k--) {
-        const prev = softSignals[k];
-        if (prev.side !== cand.side) continue;
-        if (cand.barIdx - prev.barIdx < 12) return;
-        break;
-      }
-      softSignals.push(cand);
-    };
-
-    for (let p = 0; p < softLows.length; p++) {
-      const cur = softLows[p];
-      if (cur.i < 48 || cur.v > 28) continue;
-      let divPrev = null;
-      for (let q = p - 1; q >= 0; q--) {
-        const pv = softLows[q];
-        const gap = cur.i - pv.i;
-        if (gap < 14) continue;
-        if (gap > 80) break;
-        if (pv.v > 32) continue;
-        const priceDiv = cur.price <= pv.price * 1.003;
-        const oscHigher = cur.v >= pv.v + 1.5;
-        const macdOk = pv.macd >= 0 ? cur.macd >= pv.macd * 0.85 : cur.macd >= pv.macd * 1.15;
-        if (priceDiv && oscHigher && macdOk) {
-          divPrev = pv;
-          break;
-        }
-      }
-      if (divPrev) {
-        const c = candles[cur.i];
-        pushSoft({
-          side: "long",
-          barIdx: cur.i,
-          sIdx: cur.i,
-          time: c.time,
-          oscVal: cur.v,
-          price: c.close,
-          isDiv: true,
-          divPrevIdx: divPrev.i,
-          divPrevVal: divPrev.v,
-        });
-      }
-    }
-
-    for (let p = 0; p < softHighs.length; p++) {
-      const cur = softHighs[p];
-      if (cur.i < 48 || cur.v < 72) continue;
-      let divPrev = null;
-      for (let q = p - 1; q >= 0; q--) {
-        const pv = softHighs[q];
-        const gap = cur.i - pv.i;
-        if (gap < 14) continue;
-        if (gap > 80) break;
-        if (pv.v < 68) continue;
-        const priceDiv = cur.price >= pv.price * 0.997;
-        const oscLower = cur.v <= pv.v - 1.5;
-        const macdOk = pv.macd <= 0 ? cur.macd <= pv.macd * 0.85 : cur.macd <= pv.macd * 1.15;
-        if (priceDiv && oscLower && macdOk) {
-          divPrev = pv;
-          break;
-        }
-      }
-      if (divPrev) {
-        const c = candles[cur.i];
-        pushSoft({
-          side: "short",
-          barIdx: cur.i,
-          sIdx: cur.i,
-          time: c.time,
-          oscVal: cur.v,
-          price: c.close,
-          isDiv: true,
-          divPrevIdx: divPrev.i,
-          divPrevVal: divPrev.v,
-        });
-      }
-    }
-
-    // 9. Honest live statistical hit-rate evaluation on historical candles (+1.4 ATR TP vs -1.6 ATR SL over next 30 bars)
+    // 9. Honest live statistical hit-rate evaluation on historical candles (+1.4 ATR TP vs -1.6 ATR SL over next 35 bars)
     let wins = 0;
     let evalTotal = 0;
     for (const sig of signals) {
@@ -8728,7 +8506,7 @@
       const tpDist = a * 1.4;
       const slDist = a * 1.6;
       let resolved = false;
-      const endBar = Math.min(n - 1, sig.barIdx + 30);
+      const endBar = Math.min(n - 1, sig.barIdx + 35);
       for (let j = sig.barIdx + 1; j <= endBar; j++) {
         if (sig.side === "long") {
           if (highs[j] >= sig.price + tpDist) { wins++; evalTotal++; resolved = true; break; }
@@ -9330,7 +9108,7 @@
     rinsignal: {
       dotKey: null,
       fields: [
-        { type: "choice", key: "rinsigStrict", label: "Чувствительность входов", opts: [{ v: 64, txt: "Больше" }, { v: 70, txt: "Баланс" }, { v: 76, txt: "Строго" }] },
+        { type: "choice", key: "rinsigMode", label: "Режим отбора дивергенций", opts: [{ v: 0, txt: "Больше" }, { v: 1, txt: "Надёжный" }, { v: 2, txt: "Снайпер" }] },
         { type: "color", key: "rinsigBg", label: "Фон панели" },
         { type: "color", key: "rinsigLine", label: "Линия осциллятора" },
         { type: "width", key: "rinsigW", label: "Толщина линии", opts: [1, 2, 3, 4] },
