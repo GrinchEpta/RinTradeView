@@ -6603,11 +6603,90 @@ html.theme-light .sync-vline {
 
 @media (max-width: 768px) {
   .tv-mobile-bar .tvb-ico-btn {
-    width: 36px;
+    width: 38px;
   }
   .tv-mobile-bar .tvb-pill {
-    padding: 6px 6px;
+    padding: 6px 8px;
     font-size: 12.5px;
+  }
+}
+
+/* v66: Deep DOM Institutional Dominance & Whales Live Strip */
+.whaledom-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel);
+  font-size: 10.5px;
+  flex-wrap: wrap;
+}
+.wd-tug-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 170px;
+  min-width: 150px;
+  max-width: 280px;
+}
+.wd-lbl {
+  font-family: ui-monospace, Consolas, monospace;
+  font-weight: 700;
+  font-size: 10px;
+  white-space: nowrap;
+}
+.wd-lbl.bull { color: var(--bull); }
+.wd-lbl.bear { color: var(--bear); }
+.wd-tug-track {
+  flex: 1;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--bear);
+  overflow: hidden;
+  position: relative;
+}
+.wd-tug-long {
+  height: 100%;
+  background: var(--bull);
+  transition: width 0.25s ease;
+}
+.wd-bands-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.wd-chip {
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+  color: var(--text);
+  white-space: nowrap;
+}
+.wd-chip.bull { border-color: rgba(16, 185, 129, 0.45); color: var(--bull); }
+.wd-chip.bear { border-color: rgba(239, 68, 68, 0.45); color: var(--bear); }
+
+@media (max-width: 768px) {
+  .whaledom-strip {
+    padding: 3px 6px;
+    gap: 4px;
+  }
+  .wd-tug-wrap {
+    max-width: 100%;
+    min-width: 120px;
+  }
+  .wd-bands-row {
+    gap: 3px;
+  }
+  .wd-chip {
+    font-size: 9px;
+    padding: 1px 4px;
   }
 }
 

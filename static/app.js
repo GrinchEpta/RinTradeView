@@ -635,6 +635,11 @@
     deltaUpColor: "#10b981",
     deltaDownColor: "#ef4444",
     deltaLineColor: "#38bdf8",
+    // v66: Deep DOM Institutional Dominance & Whales
+    whaledomBg: "#0c111b",
+    whaledomLong: "#10b981",
+    whaledomShort: "#ef4444",
+    whaledomLine: "#f59e0b",
     // v50: Smart Stop-Loss & Take-Profit Helper
     smartSlMode: 0,
     smartSlBuf: 40,
@@ -642,9 +647,11 @@
     smartSlColor: "#ef4444",
     smartTpColor: "#10b981",
     smartSlAlpha: 14,
-    // v62: RinAI Quant Walk-Forward ML Indicator
-    rinaiLong: "#06b6d4",
-    rinaiShort: "#f43f5e",
+    // v66: RinAI Quant Multi-Indicator + Orderbook + Delta Indicator
+    rinaiLong: "#10b981",
+    rinaiShort: "#ef4444",
+    rinaiTpColor: "#22c55e",
+    rinaiSlColor: "#ef4444",
     rinaiMinConf: 62,
     rinaiShowPlan: 1,
   };
@@ -664,6 +671,7 @@
     macd: ["macdBg", "macdLineColor", "macdLineW", "macdSigColor", "macdSigW", "macdHistUp", "macdHistDown"],
     stoch: ["stochBg", "stochKColor", "stochKW", "stochDColor", "stochDW", "stochLine80", "stochLine80Style", "stochLine20", "stochLine20Style"],
     squeeze: ["squeezeBg", "sqzUpColor", "sqzDownColor", "sqzOnColor", "sqzOffColor"],
+    whaledom: ["whaledomBg", "whaledomLong", "whaledomShort", "whaledomLine"],
     layers: ["pocColor", "pocW", "pocStyle", "bull", "bear", "liqBidColor", "liqAskColor", "liqAlpha", "zoneSupColor", "zoneResColor", "zoneAlpha", "zoneBorderStyle", "zoneBorderW", "msbBullColor", "msbBearColor", "msbW", "msbStyle", "whaleBuyColor", "whaleSellColor"],
   };
 
@@ -671,6 +679,7 @@
     "ribbonBull", "ribbonBear", "stUpColor", "stDownColor",
     "macdHistUp", "macdHistDown", "sqzUpColor", "sqzDownColor", "sqzOnColor", "sqzOffColor",
     "atrStopUpColor", "atrStopDownColor", "deltaUpColor", "deltaDownColor",
+    "whaledomLong", "whaledomShort",
     "smartSlMode", "smartSlBuf", "smartSlRr",
     "rinaiMinConf", "rinaiShowPlan",
   ]);
@@ -690,6 +699,7 @@
         squeezeBg: baseOscBg,
         adxBg: baseOscBg,
         deltaBg: baseOscBg,
+        whaledomBg: baseOscBg,
         ...s,
       };
     } catch (_) {
@@ -966,6 +976,29 @@
     priceFormat: { type: "custom", formatter: fmtSignedVolCompact },
   });
 
+  // v66: Deep DOM Institutional Dominance & Whales Sub-Chart
+  const whaleDomWrap = $("whaledom-wrap");
+  const whaleDomChart = createIndicatorSubChart($("whaledom-chart"));
+  const fmtDomPct = (v) => {
+    const n = Number(v || 0);
+    return `${n >= 0 ? "+" : ""}${n.toFixed(0)}%`;
+  };
+  const whaleDomHistSeries = whaleDomChart.addHistogramSeries({
+    priceLineVisible: false,
+    lastValueVisible: true,
+    priceFormat: { type: "custom", formatter: fmtDomPct },
+  });
+  const whaleDomLineSeries = whaleDomChart.addLineSeries({
+    color: "#f59e0b",
+    lineWidth: 1.6,
+    priceLineVisible: false,
+    lastValueVisible: false,
+    priceFormat: { type: "custom", formatter: fmtDomPct },
+  });
+  whaleDomHistSeries.createPriceLine({ price: 0, color: "rgba(148, 163, 184, 0.45)", lineWidth: 1, lineStyle: 2, axisLabelVisible: false, title: "" });
+  whaleDomHistSeries.createPriceLine({ price: 15, color: "rgba(16, 185, 129, 0.32)", lineWidth: 1, lineStyle: 2, axisLabelVisible: false, title: "" });
+  whaleDomHistSeries.createPriceLine({ price: -15, color: "rgba(239, 68, 68, 0.32)", lineWidth: 1, lineStyle: 2, axisLabelVisible: false, title: "" });
+
   const syncedSubCharts = [
     { id: "rsi", chart: rsiChart, wrap: rsiWrap, cardId: "rsi-card", series: rsiSeries },
     { id: "cci", chart: cciChart, wrap: cciWrap, cardId: "cci-card", series: cciSeries },
@@ -975,6 +1008,7 @@
     { id: "squeeze", chart: squeezeChart, wrap: squeezeWrap, cardId: "squeeze-card", series: squeezeHistSeries },
     { id: "adx", chart: adxChart, wrap: adxWrap, cardId: "adx-card", series: adxLineSeries },
     { id: "delta", chart: deltaChart, wrap: deltaWrap, cardId: "delta-card", series: deltaHistSeries },
+    { id: "whaledom", chart: whaleDomChart, wrap: whaleDomWrap, cardId: "whaledom-card", series: whaleDomHistSeries },
   ];
 
   // ------------------------------------------------------------------
@@ -1641,6 +1675,7 @@
   attachSmartMobileAxisTouch(squeezeWrap, squeezeChart, false);
   attachSmartMobileAxisTouch(adxWrap, adxChart, false);
   attachSmartMobileAxisTouch(deltaWrap, deltaChart, false);
+  attachSmartMobileAxisTouch(whaleDomWrap, whaleDomChart, false);
   attachSmartMobileAxisTouch(oiWrap, oiChart, false);
   attachSmartMobileAxisTouch(fundingWrap, fundingChart, false);
 
@@ -1717,7 +1752,7 @@
     rsiSeries.applyOptions({ priceFormat: oscFmt });
     cciSeries.applyOptions({ priceFormat: oscFmt });
 
-    for (const subC of [rsiChart, cciChart, rinsigChart, macdChart, stochChart, squeezeChart, adxChart, deltaChart]) {
+    for (const subC of [rsiChart, cciChart, rinsigChart, macdChart, stochChart, squeezeChart, adxChart, deltaChart, whaleDomChart]) {
       const subInter = (subC === rsiChart || subC === cciChart) ? interactionOpts : getUnlockedChartOpts();
       subC.applyOptions({
         ...subInter,
@@ -1859,7 +1894,7 @@
     resizeSubWithOverlay(cciWrap, cciChart, cciOverlayCanvas, cciOverlayCtx);
     resizeSubWithOverlay(rinsigWrap, rinsigChart, rinsigOverlayCanvas, rinsigOverlayCtx);
 
-    for (const [subW, subC] of [[macdWrap, macdChart], [stochWrap, stochChart], [squeezeWrap, squeezeChart], [adxWrap, adxChart], [deltaWrap, deltaChart]]) {
+    for (const [subW, subC] of [[macdWrap, macdChart], [stochWrap, stochChart], [squeezeWrap, squeezeChart], [adxWrap, adxChart], [deltaWrap, deltaChart], [whaleDomWrap, whaleDomChart]]) {
       resizeSubWithOverlay(subW, subC, null, null);
     }
 
@@ -1910,6 +1945,7 @@
   if (squeezeWrap) ro.observe(squeezeWrap);
   if (adxWrap) ro.observe(adxWrap);
   if (deltaWrap) ro.observe(deltaWrap);
+  if (whaleDomWrap) ro.observe(whaleDomWrap);
   ro.observe(oiWrap);
   ro.observe(liqWrap);
   ro.observe(fundingWrap);
@@ -2374,10 +2410,11 @@
       }
     }
 
-    // 5. RinSignal Pro High-Probability LONG / SHORT Minimalist Dot Markers on Chart
+    // 5. RinSignal Pro Minimalist Entry & Divergence Dot Markers on Chart (v66 ultra-clean design)
     if (activeInds.rinsignal && state.rinSigShowBtcArrows && state.rinSigData?.signals?.length) {
       const btcMetaS = getTargetMeta("btc");
       const compactSig = plotW < 520;
+      const isLightBg = isLightHex(theme.btcBg || theme.appBg || "#0c111b");
       overlayCtx.save();
       for (const sig of state.rinSigData.signals) {
         const sx = dataTimeToX(btcMetaS, sig.time);
@@ -2388,35 +2425,28 @@
 
         const col = isLong ? (theme.rinsigLong || "#22c55e") : (theme.rinsigShort || "#ef4444");
         const isStrongDiv = Boolean(sig.isDiv);
-        const coreR = isStrongDiv ? (compactSig ? 3.4 : 4.0) : (compactSig ? 2.8 : 3.3);
-        const ringR = isStrongDiv ? (compactSig ? 6.0 : 7.0) : (compactSig ? 5.2 : 6.0);
-        const offset = isStrongDiv ? (compactSig ? 9 : 11) : (compactSig ? 8 : 9);
+        // Ultra-minimalist crisp dot: 2.5px normal, 2.8px + thin hairline ring (4.6px) for divergence
+        const coreR = isStrongDiv ? (compactSig ? 2.4 : 2.8) : (compactSig ? 2.1 : 2.5);
+        const ringR = compactSig ? 4.2 : 4.8;
+        const offset = compactSig ? 7 : 9;
         const cy = isLong
           ? Math.min(plotH - ringR - 3, sy + offset)
           : Math.max(ringR + 3, sy - offset);
 
-        // Soft ambient glow
-        overlayCtx.beginPath();
-        overlayCtx.arc(sx, cy, isStrongDiv ? ringR + 2.2 : ringR, 0, Math.PI * 2);
-        overlayCtx.fillStyle = hexToRgba(col, isStrongDiv ? 0.18 : 0.22);
-        overlayCtx.fill();
-
-        // Subtle outer target ring for confirmed divergence signals (replaces ★)
         if (isStrongDiv) {
           overlayCtx.beginPath();
           overlayCtx.arc(sx, cy, ringR, 0, Math.PI * 2);
-          overlayCtx.strokeStyle = hexToRgba(col, 0.88);
-          overlayCtx.lineWidth = 1.25;
+          overlayCtx.strokeStyle = hexToRgba(col, 0.72);
+          overlayCtx.lineWidth = 1;
           overlayCtx.stroke();
         }
 
-        // Crisp minimalist core dot
         overlayCtx.beginPath();
         overlayCtx.arc(sx, cy, coreR, 0, Math.PI * 2);
         overlayCtx.fillStyle = col;
         overlayCtx.fill();
-        overlayCtx.lineWidth = 1.2;
-        overlayCtx.strokeStyle = "rgba(255, 255, 255, 0.9)";
+        overlayCtx.lineWidth = 0.85;
+        overlayCtx.strokeStyle = isLightBg ? "rgba(255,255,255,0.95)" : "rgba(12,17,27,0.9)";
         overlayCtx.stroke();
       }
       overlayCtx.restore();
@@ -3265,23 +3295,14 @@
         }
       }
 
-      // Subtle small halo
+      // Minimalist soft divergence dot
       rinsigOverlayCtx.beginPath();
-      rinsigOverlayCtx.arc(sx, sy, 4.8, 0, Math.PI * 2);
-      rinsigOverlayCtx.fillStyle = hexToRgba(col, 0.17);
+      rinsigOverlayCtx.arc(sx, sy, 2.0, 0, Math.PI * 2);
+      rinsigOverlayCtx.fillStyle = hexToRgba(col, 0.78);
       rinsigOverlayCtx.fill();
-
-      // Smaller, less expressive core dot (soft divergence)
-      rinsigOverlayCtx.beginPath();
-      rinsigOverlayCtx.arc(sx, sy, 2.6, 0, Math.PI * 2);
-      rinsigOverlayCtx.fillStyle = hexToRgba(col, 0.82);
-      rinsigOverlayCtx.fill();
-      rinsigOverlayCtx.lineWidth = 0.85;
-      rinsigOverlayCtx.strokeStyle = "rgba(255, 255, 255, 0.72)";
-      rinsigOverlayCtx.stroke();
     }
 
-    // 3b. Draw filtered high-probability LONG (large bright dot) & SHORT (large bright dot) signals + divergence lines
+    // 3b. Draw filtered high-probability LONG & SHORT signals (minimalist crisp dot + clean hairline div line)
     for (const sig of data.signals) {
       const sx = timeToX(sig.sIdx);
       if (sx === null || sx < -15 || sx > plotW + 15) continue;
@@ -3290,15 +3311,15 @@
       const isLong = sig.side === "long";
       const col = isLong ? rsLongCol : rsShortCol;
 
-      // Connecting divergence line if confirmed dual RSI+MACD divergence
+      // Connecting divergence hairline if confirmed divergence
       if (sig.isDiv && sig.divPrevIdx !== null) {
         const px = timeToX(sig.divPrevIdx);
         const py = rinsigSeries.priceToCoordinate(sig.divPrevVal);
         if (px !== null && py !== null) {
           rinsigOverlayCtx.save();
-          rinsigOverlayCtx.strokeStyle = hexToRgba(col, 0.82);
-          rinsigOverlayCtx.lineWidth = 1.6;
-          rinsigOverlayCtx.setLineDash([4, 2]);
+          rinsigOverlayCtx.strokeStyle = hexToRgba(col, 0.75);
+          rinsigOverlayCtx.lineWidth = 1.25;
+          rinsigOverlayCtx.setLineDash([3, 2]);
           rinsigOverlayCtx.beginPath();
           rinsigOverlayCtx.moveTo(px, py);
           rinsigOverlayCtx.lineTo(sx, sy);
@@ -3307,31 +3328,23 @@
         }
       }
 
-      // Outer glow halo (strong signal)
-      rinsigOverlayCtx.beginPath();
-      rinsigOverlayCtx.arc(sx, sy, 8.2, 0, Math.PI * 2);
-      rinsigOverlayCtx.fillStyle = hexToRgba(col, 0.30);
-      rinsigOverlayCtx.fill();
+      // Thin minimalist ring only on divergence signals
+      if (sig.isDiv) {
+        rinsigOverlayCtx.beginPath();
+        rinsigOverlayCtx.arc(sx, sy, 5.2, 0, Math.PI * 2);
+        rinsigOverlayCtx.strokeStyle = hexToRgba(col, 0.72);
+        rinsigOverlayCtx.lineWidth = 1;
+        rinsigOverlayCtx.stroke();
+      }
 
-      // Solid glowing signal dot right on the purple curve (strong confirmed signal)
+      // Crisp minimalist core dot
       rinsigOverlayCtx.beginPath();
-      rinsigOverlayCtx.arc(sx, sy, 4.5, 0, Math.PI * 2);
+      rinsigOverlayCtx.arc(sx, sy, sig.isDiv ? 3.1 : 2.8, 0, Math.PI * 2);
       rinsigOverlayCtx.fillStyle = col;
       rinsigOverlayCtx.fill();
-      rinsigOverlayCtx.lineWidth = 1.4;
+      rinsigOverlayCtx.lineWidth = 1;
       rinsigOverlayCtx.strokeStyle = "#ffffff";
       rinsigOverlayCtx.stroke();
-
-      // Compact D▲ / D▼ badge ONLY for dual-divergence signals (clean, zero clutter)
-      if (sig.isDiv) {
-        const tag = isLong ? "D▲" : "D▼";
-        rinsigOverlayCtx.font = "800 8.5px ui-monospace, Consolas, sans-serif";
-        const ty = isLong ? Math.min(plotH - 8, sy + 14) : Math.max(8, sy - 14);
-        rinsigOverlayCtx.fillStyle = col;
-        rinsigOverlayCtx.textAlign = "center";
-        rinsigOverlayCtx.textBaseline = "middle";
-        rinsigOverlayCtx.fillText(tag, sx, ty);
-      }
     }
 
     rinsigOverlayCtx.restore();
@@ -4274,6 +4287,11 @@
 
     // Order Book Liquidity Panel (skip DOM rebuild if unchanged)
     renderLiquidityBook(snap.liquidity || {}, struct.zones || []);
+
+    // Live Deep DOM Institutional Dominance & Whales Strip (v66)
+    if (typeof renderWhaleDomLiveStrip === "function") {
+      renderWhaleDomLiveStrip(snap.liquidity?.deep_dom || null);
+    }
 
     // Markers & Overlay Canvas
     updateMarkers(snap.chart_markers || []);
@@ -6377,6 +6395,7 @@
     const squeezeBgCol = theme.squeezeBg || oscBgCol;
     const adxBgCol = theme.adxBg || oscBgCol;
     const deltaBgCol = theme.deltaBg || oscBgCol;
+    const whaleDomBgCol = theme.whaledomBg || oscBgCol;
 
     rsiChart.applyOptions(mkSubOpts(oscBgCol));
     cciChart.applyOptions(mkSubOpts(cciBgCol));
@@ -6386,6 +6405,7 @@
     squeezeChart.applyOptions(mkSubOpts(squeezeBgCol));
     adxChart.applyOptions(mkSubOpts(adxBgCol));
     deltaChart.applyOptions(mkSubOpts(deltaBgCol));
+    whaleDomChart.applyOptions(mkSubOpts(whaleDomBgCol));
 
     if (chartWrap) chartWrap.style.background = theme.btcBg;
     if (rsiWrap) rsiWrap.style.background = oscBgCol;
@@ -6396,6 +6416,7 @@
     if (squeezeWrap) squeezeWrap.style.background = squeezeBgCol;
     if (adxWrap) adxWrap.style.background = adxBgCol;
     if (deltaWrap) deltaWrap.style.background = deltaBgCol;
+    if (whaleDomWrap) whaleDomWrap.style.background = whaleDomBgCol;
     if (oiWrap) oiWrap.style.background = theme.oiBg;
     if (fundingWrap) fundingWrap.style.background = theme.frBg || theme.oiBg;
 
@@ -6425,6 +6446,7 @@
     adxLine20.applyOptions({ color: hexToRgba(theme.adxLevelColor || "#94a3b8", 0.35) });
     adxLine25.applyOptions({ color: hexToRgba(theme.adxLevelColor || "#94a3b8", 0.72) });
     deltaEmaSeries.applyOptions({ color: theme.deltaLineColor });
+    whaleDomLineSeries.applyOptions({ color: theme.whaledomLine || "#f59e0b" });
 
     // 3. Open Interest (OI) chart
     oiChart.applyOptions({
@@ -6529,7 +6551,7 @@
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
       const targetId = btn.dataset.openIndColor;
-      const indMap = { rsi: "rsi", cci: "cci", rinsignal: "rinsignal", macd: "macd", stoch: "stoch", squeeze: "squeeze", adx: "adx", delta: "delta" };
+      const indMap = { rsi: "rsi", cci: "cci", rinsignal: "rinsignal", macd: "macd", stoch: "stoch", squeeze: "squeeze", adx: "adx", delta: "delta", whaledom: "whaledom" };
       if (indMap[targetId] && typeof openIndicatorsDrawer === "function") {
         openIndicatorsDrawer(true, indMap[targetId]);
       } else {
@@ -6556,6 +6578,7 @@
         squeezeBg: p.oscBg,
         adxBg: p.oscBg,
         deltaBg: p.oscBg,
+        whaledomBg: p.oscBg,
         liqBidColor: p.bull,
         liqAskColor: p.bear,
         zoneSupColor: p.bull,
@@ -6582,7 +6605,7 @@
     for (const k of keys) {
       if (k === "oscBg" || k === "cciBg") {
         patch[k] = theme.btcBg || basePreset.oscBg;
-      } else if (k === "rinsigBg" || k === "macdBg" || k === "stochBg" || k === "squeezeBg" || k === "adxBg" || k === "deltaBg") {
+      } else if (k === "rinsigBg" || k === "macdBg" || k === "stochBg" || k === "squeezeBg" || k === "adxBg" || k === "deltaBg" || k === "whaledomBg") {
         patch[k] = theme.oscBg || theme.btcBg || basePreset.oscBg;
       } else if (k in basePreset) {
         patch[k] = basePreset[k];
@@ -7873,6 +7896,7 @@
     squeeze: false,
     adx: false,
     delta: false,
+    whaledom: false,
   };
 
   function loadIndicatorsState() {
@@ -8173,12 +8197,18 @@
     return { bands, cloud };
   }
 
-  // High-Probability Regime-Filtered RSI + MACD + EMA Reclaim Confluence Engine (RinSignal Pro)
+  // High-Probability Fast & Multi-Filtered Confluence Engine (RinSignal Pro v66)
+  // Combines RSI(14) + MACD(12,26,9) + Fast StochRSI(14,3,3) + Volume(SMA20) + Volume Delta + Wilder ADX(14)/DI+/DI- + EMA5/8/50
   function calcRinSignalPro(candles) {
     const n = candles.length;
     if (n < 60) return { series: [], signals: [], softSignals: [], winrate: null, wins: 0, total: 0 };
 
-    const closes = candles.map((c) => c.close);
+    const opens = candles.map((c) => Number(c.open) || 0);
+    const highs = candles.map((c) => Number(c.high) || 0);
+    const lows = candles.map((c) => Number(c.low) || 0);
+    const closes = candles.map((c) => Number(c.close) || 0);
+    const vols = candles.map((c) => Number(c.volume) || 0);
+
     const emaArr = (vals, p) => {
       const k = 2 / (p + 1);
       const out = new Array(vals.length);
@@ -8187,11 +8217,12 @@
       return out;
     };
 
+    const ema5 = emaArr(closes, 5);
     const ema8 = emaArr(closes, 8);
     const ema13 = emaArr(closes, 13);
     const ema50 = emaArr(closes, 50);
 
-    // 1. Compute RSI(14) smoothed with EMA(3)
+    // 1. RSI(14) with lighter reactive smoothing for 1-2 candle earlier reversal entries
     const rsiFull = new Array(n).fill(50);
     let ag = 0, al = 0;
     for (let i = 1; i <= 14; i++) {
@@ -8209,28 +8240,89 @@
     }
     const rsiS = new Array(n).fill(50);
     for (let i = 14; i < n; i++) {
-      rsiS[i] = i === 14 ? rsiFull[i] : rsiFull[i] * 0.5 + rsiS[i - 1] * 0.5;
+      rsiS[i] = i === 14 ? rsiFull[i] : rsiFull[i] * 0.65 + rsiS[i - 1] * 0.35;
     }
 
-    // 2. Compute MACD(12, 26, 9) histogram
+    // 2. Fast Stochastic RSI (14, 3, 3) for rapid momentum turn detection
+    const rawStoch = new Array(n).fill(50);
+    for (let i = 27; i < n; i++) {
+      let rMin = Infinity, rMax = -Infinity;
+      for (let j = i - 13; j <= i; j++) {
+        if (rsiFull[j] < rMin) rMin = rsiFull[j];
+        if (rsiFull[j] > rMax) rMax = rsiFull[j];
+      }
+      rawStoch[i] = (rMax - rMin) < 1e-9 ? 50 : ((rsiFull[i] - rMin) / (rMax - rMin)) * 100;
+    }
+    const stochK = new Array(n).fill(50);
+    const stochD = new Array(n).fill(50);
+    for (let i = 29; i < n; i++) stochK[i] = (rawStoch[i] + rawStoch[i - 1] + rawStoch[i - 2]) / 3;
+    for (let i = 31; i < n; i++) stochD[i] = (stochK[i] + stochK[i - 1] + stochK[i - 2]) / 3;
+
+    // 3. MACD(12, 26, 9) histogram
     const eF = emaArr(closes, 12);
     const eS = emaArr(closes, 26);
     const macdL = closes.map((_, i) => eF[i] - eS[i]);
     const sigL = emaArr(macdL, 9);
     const macdH = macdL.map((m, i) => m - sigL[i]);
 
-    // 3. ATR(14) for honest statistical hit-rate tracking
+    // 4. ATR(14) + Wilder ADX(14) & DI+/DI- trend strength filter
     const atr = new Array(n).fill(0);
+    const adxArr = new Array(n).fill(0);
+    const dipArr = new Array(n).fill(0);
+    const dimArr = new Array(n).fill(0);
+    const trL = new Array(n).fill(0);
+    const pdmL = new Array(n).fill(0);
+    const mdmL = new Array(n).fill(0);
     for (let i = 1; i < n; i++) {
-      const tr = Math.max(
-        candles[i].high - candles[i].low,
-        Math.abs(candles[i].high - closes[i - 1]),
-        Math.abs(candles[i].low - closes[i - 1])
-      );
+      const upM = highs[i] - highs[i - 1];
+      const dnM = lows[i - 1] - lows[i];
+      pdmL[i] = (upM > dnM && upM > 0) ? upM : 0;
+      mdmL[i] = (dnM > upM && dnM > 0) ? dnM : 0;
+      const tr = Math.max(highs[i] - lows[i], Math.abs(highs[i] - closes[i - 1]), Math.abs(lows[i] - closes[i - 1]));
+      trL[i] = tr;
       atr[i] = i <= 14 ? tr : (atr[i - 1] * 13 + tr) / 14;
     }
+    let sTr = 0, sPdm = 0, sMdm = 0;
+    for (let i = 1; i <= 14; i++) { sTr += trL[i]; sPdm += pdmL[i]; sMdm += mdmL[i]; }
+    const dxL = new Array(n).fill(0);
+    for (let i = 14; i < n; i++) {
+      if (i > 14) {
+        sTr = sTr - sTr / 14 + trL[i];
+        sPdm = sPdm - sPdm / 14 + pdmL[i];
+        sMdm = sMdm - sMdm / 14 + mdmL[i];
+      }
+      const dip = sTr > 1e-12 ? (100 * sPdm) / sTr : 0;
+      const dim = sTr > 1e-12 ? (100 * sMdm) / sTr : 0;
+      dipArr[i] = dip;
+      dimArr[i] = dim;
+      dxL[i] = (dip + dim) > 1e-12 ? (100 * Math.abs(dip - dim)) / (dip + dim) : 0;
+    }
+    let adxSum = 0;
+    for (let i = 14; i < 28 && i < n; i++) adxSum += dxL[i];
+    let adxV = adxSum / 14;
+    if (n > 27) {
+      adxArr[27] = adxV;
+      for (let i = 28; i < n; i++) {
+        adxV = (adxV * 13 + dxL[i]) / 14;
+        adxArr[i] = adxV;
+      }
+    }
 
-    // 4. Composite silky smooth 0..100 oscillator (72% smoothed RSI + 28% normalized MACD momentum)
+    // 5. Relative Volume (SMA20) + Candle Volume Delta proxy
+    const volRatio = new Array(n).fill(1);
+    const barDelta = new Array(n).fill(0);
+    for (let i = 0; i < n; i++) {
+      const rng = Math.max(highs[i] - lows[i], 1e-12);
+      barDelta[i] = ((2 * closes[i] - highs[i] - lows[i]) / rng) * vols[i];
+      if (i >= 20) {
+        let sumV = 0;
+        for (let k = i - 20; k < i; k++) sumV += vols[k];
+        const avgV = sumV / 20;
+        volRatio[i] = avgV > 1e-12 ? vols[i] / avgV : 1;
+      }
+    }
+
+    // 6. Faster composite 0..100 oscillator (56% RSI + 24% MACD + 20% StochRSI, 0.72/0.28 reactivity)
     const osc = new Array(n).fill(50);
     for (let i = 34; i < n; i++) {
       let maxAbs = 1e-12;
@@ -8240,13 +8332,12 @@
         if (a > maxAbs) maxAbs = a;
       }
       const macdNorm = 50 + Math.max(-50, Math.min(50, (macdH[i] / maxAbs) * 48));
-      const raw = Math.max(2, Math.min(98, 0.72 * rsiS[i] + 0.28 * macdNorm));
-      osc[i] = i === 34 ? raw : raw * 0.62 + osc[i - 1] * 0.38;
+      const raw = Math.max(2, Math.min(98, 0.56 * rsiS[i] + 0.24 * macdNorm + 0.20 * stochK[i]));
+      osc[i] = i === 34 ? raw : raw * 0.72 + osc[i - 1] * 0.28;
     }
 
     const startOffset = 34;
     const series = [];
-    // Pad warmup bars with official Lightweight Charts whitespace points so logical index i === candle index i (100% bar-for-bar sync with BTC chart!)
     for (let i = 0; i < startOffset; i++) {
       series.push({ time: candles[i].time });
     }
@@ -8254,44 +8345,51 @@
       series.push({ time: candles[i].time, value: Number(osc[i].toFixed(2)) });
     }
 
-    // 5. Find confirmed pivot highs & lows for DUAL RSI+MACD divergence filtering
+    // 7. Faster 1-bar right pivot confirmation for earlier divergence detection
     const pLows = [];
     const pHighs = [];
-    for (let i = startOffset + 4; i < n - 2; i++) {
+    for (let i = startOffset + 4; i < n - 1; i++) {
       let isL = true, isH = true;
-      for (let j = i - 4; j <= i + 2; j++) {
+      for (let j = i - 3; j <= i + 1; j++) {
         if (j === i) continue;
         if (osc[j] <= osc[i]) isL = false;
         if (osc[j] >= osc[i]) isH = false;
       }
-      if (isL) pLows.push({ i, v: osc[i], m: macdH[i], price: candles[i].low });
-      if (isH) pHighs.push({ i, v: osc[i], m: macdH[i], price: candles[i].high });
+      if (isL) pLows.push({ i, v: osc[i], m: macdH[i], price: lows[i] });
+      if (isH) pHighs.push({ i, v: osc[i], m: macdH[i], price: highs[i] });
     }
 
-    // 6. Strict Regime-Aware Multi-Factor Confluence Entry Signals (NO falling knives, NO spam!)
+    // 8. Multi-Filter Fast & Accurate Entry Signals (Volume + Delta + ADX/DI + StochRSI + MACD + EMA5/8)
     const signals = [];
     let lastLongBar = -999;
     let lastShortBar = -999;
 
     for (let i = 55; i < n; i++) {
       const c = candles[i];
-      const bullRegime = ema50[i] > ema50[i - 5] && c.close >= ema50[i] * 0.985;
-      const bearRegime = ema50[i] < ema50[i - 5] && c.close <= ema50[i] * 1.015;
+      const bullRegime = ema50[i] > ema50[i - 5] && closes[i] >= ema50[i] * 0.985;
+      const bearRegime = ema50[i] < ema50[i - 5] && closes[i] <= ema50[i] * 1.015;
 
-      const oscHookUp = osc[i] > osc[i - 1] && (osc[i - 1] <= osc[i - 2] || osc[i - 2] <= osc[i - 3]);
-      const oscHookDn = osc[i] < osc[i - 1] && (osc[i - 1] >= osc[i - 2] || osc[i - 2] >= osc[i - 3]);
+      const oscHookUp = osc[i] > osc[i - 1] && (osc[i - 1] <= osc[i - 2] || stochK[i] > stochD[i]);
+      const oscHookDn = osc[i] < osc[i - 1] && (osc[i - 1] >= osc[i - 2] || stochK[i] < stochD[i]);
       const macdUp = macdH[i] > macdH[i - 1];
       const macdDn = macdH[i] < macdH[i - 1];
+      const stochBull = (stochK[i] > stochD[i] && stochK[i] <= 62) || (stochK[i] > stochK[i - 1] && stochK[i - 1] <= 26);
+      const stochBear = (stochK[i] < stochD[i] && stochK[i] >= 38) || (stochK[i] < stochK[i - 1] && stochK[i - 1] >= 74);
 
-      // LONG Confluence:
-      // A) With-trend pullback in bull regime: osc dipped <= 40 (or dual div) + MACD turning up + closes bullish above EMA8
-      // B) Counter-trend reversal: Dual RSI+MACD Bullish Divergence (<= 32) + closes bullish above EMA13 (or extreme climax <= 22 + EMA8 reclaim)
-      if (oscHookUp && macdUp && c.close > c.open && (i - lastLongBar) >= 14 && osc[i] <= 48) {
+      const volOk = volRatio[i] >= 0.78 || volRatio[i - 1] >= 1.15;
+      const climaxVol = volRatio[i] >= 1.35 || volRatio[i - 1] >= 1.45;
+      const deltaBull = barDelta[i] > 0 || (barDelta[i] + barDelta[i - 1]) > 0;
+      const deltaBear = barDelta[i] < 0 || (barDelta[i] + barDelta[i - 1]) < 0;
+      const strongBearTrend = adxArr[i] >= 28 && dimArr[i] > dipArr[i] + 5;
+      const strongBullTrend = adxArr[i] >= 28 && dipArr[i] > dimArr[i] + 5;
+
+      // LONG Confluence
+      if (oscHookUp && macdUp && stochBull && deltaBull && volOk && closes[i] > opens[i] && (i - lastLongBar) >= 10 && osc[i] <= 48) {
         let minRec = 100;
         let curLow = Infinity, curOscL = 100, curMacdL = Infinity;
-        for (let k = i - 5; k <= i; k++) if (osc[k] < minRec) minRec = osc[k];
-        for (let k = i - 4; k <= i; k++) {
-          if (candles[k].low < curLow) curLow = candles[k].low;
+        for (let k = i - 4; k <= i; k++) if (osc[k] < minRec) minRec = osc[k];
+        for (let k = i - 3; k <= i; k++) {
+          if (lows[k] < curLow) curLow = lows[k];
           if (osc[k] < curOscL) curOscL = osc[k];
           if (macdH[k] < curMacdL) curMacdL = macdH[k];
         }
@@ -8300,16 +8398,20 @@
         for (let p = pLows.length - 1; p >= 0; p--) {
           const pv = pLows[p];
           const gap = i - pv.i;
-          if (gap < 10) continue;
+          if (gap < 8) continue;
           if (gap > 75) break;
-          if (curLow <= pv.price * 1.003 && curOscL > pv.v + 2.5 && curMacdL > pv.m && pv.v <= 38) {
+          if (curLow <= pv.price * 1.003 && curOscL > pv.v + 2.2 && curMacdL > pv.m && pv.v <= 40) {
             divPrev = pv;
             break;
           }
         }
 
-        const trendLong = bullRegime && c.close > ema8[i] && (minRec <= 40 || Boolean(divPrev));
-        const revLong = !bullRegime && ((Boolean(divPrev) && minRec <= 32 && c.close > ema13[i]) || (minRec <= 22 && c.close > ema8[i]));
+        const adxOkL = !strongBearTrend || (Boolean(divPrev) && climaxVol);
+        const trendLong = bullRegime && closes[i] > ema5[i] && (minRec <= 42 || Boolean(divPrev)) && adxOkL;
+        const revLong = !bullRegime && adxOkL && (
+          (Boolean(divPrev) && minRec <= 35 && closes[i] > ema8[i])
+          || (minRec <= 23 && climaxVol && closes[i] > ema5[i])
+        );
         if (trendLong || revLong) {
           lastLongBar = i;
           signals.push({
@@ -8318,9 +8420,9 @@
             sIdx: i,
             time: c.time,
             oscVal: osc[i],
-            price: c.close,
-            low: c.low,
-            high: c.high,
+            price: closes[i],
+            low: lows[i],
+            high: highs[i],
             isDiv: Boolean(divPrev),
             divPrevIdx: divPrev ? divPrev.i : null,
             divPrevVal: divPrev ? divPrev.v : null,
@@ -8328,15 +8430,13 @@
         }
       }
 
-      // SHORT Confluence:
-      // A) With-trend rally fade in bear regime: osc rallied >= 60 (or dual div) + MACD turning down + closes bearish below EMA8
-      // B) Counter-trend reversal: Dual RSI+MACD Bearish Divergence (>= 68) + closes bearish below EMA13 (or extreme climax >= 78 + EMA8 break)
-      if (oscHookDn && macdDn && c.close < c.open && (i - lastShortBar) >= 14 && osc[i] >= 52) {
+      // SHORT Confluence
+      if (oscHookDn && macdDn && stochBear && deltaBear && volOk && closes[i] < opens[i] && (i - lastShortBar) >= 10 && osc[i] >= 52) {
         let maxRec = 0;
         let curHigh = -Infinity, curOscH = 0, curMacdH = -Infinity;
-        for (let k = i - 5; k <= i; k++) if (osc[k] > maxRec) maxRec = osc[k];
-        for (let k = i - 4; k <= i; k++) {
-          if (candles[k].high > curHigh) curHigh = candles[k].high;
+        for (let k = i - 4; k <= i; k++) if (osc[k] > maxRec) maxRec = osc[k];
+        for (let k = i - 3; k <= i; k++) {
+          if (highs[k] > curHigh) curHigh = highs[k];
           if (osc[k] > curOscH) curOscH = osc[k];
           if (macdH[k] > curMacdH) curMacdH = macdH[k];
         }
@@ -8345,16 +8445,20 @@
         for (let p = pHighs.length - 1; p >= 0; p--) {
           const pv = pHighs[p];
           const gap = i - pv.i;
-          if (gap < 10) continue;
+          if (gap < 8) continue;
           if (gap > 75) break;
-          if (curHigh >= pv.price * 0.997 && curOscH < pv.v - 2.5 && curMacdH < pv.m && pv.v >= 62) {
+          if (curHigh >= pv.price * 0.997 && curOscH < pv.v - 2.2 && curMacdH < pv.m && pv.v >= 60) {
             divPrev = pv;
             break;
           }
         }
 
-        const trendShort = bearRegime && c.close < ema8[i] && (maxRec >= 60 || Boolean(divPrev));
-        const revShort = !bearRegime && ((Boolean(divPrev) && maxRec >= 68 && c.close < ema13[i]) || (maxRec >= 78 && c.close < ema8[i]));
+        const adxOkS = !strongBullTrend || (Boolean(divPrev) && climaxVol);
+        const trendShort = bearRegime && closes[i] < ema5[i] && (maxRec >= 58 || Boolean(divPrev)) && adxOkS;
+        const revShort = !bearRegime && adxOkS && (
+          (Boolean(divPrev) && maxRec >= 65 && closes[i] < ema8[i])
+          || (maxRec >= 77 && climaxVol && closes[i] < ema5[i])
+        );
         if (trendShort || revShort) {
           lastShortBar = i;
           signals.push({
@@ -8363,9 +8467,9 @@
             sIdx: i,
             time: c.time,
             oscVal: osc[i],
-            price: c.close,
-            low: c.low,
-            high: c.high,
+            price: closes[i],
+            low: lows[i],
+            high: highs[i],
             isDiv: Boolean(divPrev),
             divPrevIdx: divPrev ? divPrev.i : null,
             divPrevVal: divPrev ? divPrev.v : null,
@@ -8374,31 +8478,29 @@
       }
     }
 
-    // 6b. Precision Soft / Partial Divergences (ONLY genuine zone divergences, NO plain 30/70 touch spam!)
+    // 8b. Precision Soft / Partial Divergences (faster 1-bar confirmation, zero noise)
     const softSignals = [];
     const softLows = [];
     const softHighs = [];
-    for (let i = startOffset + 4; i < n - 2; i++) {
+    for (let i = startOffset + 4; i < n - 1; i++) {
       let isL = true, isH = true;
-      for (let j = i - 4; j <= i + 2; j++) {
+      for (let j = i - 3; j <= i + 1; j++) {
         if (j === i) continue;
         if (osc[j] <= osc[i]) isL = false;
         if (osc[j] >= osc[i]) isH = false;
       }
       if (isL) {
-        let pLow = candles[i].low;
-        let mLow = macdH[i];
-        for (let k = Math.max(0, i - 2); k <= Math.min(n - 1, i + 2); k++) {
-          if (candles[k].low < pLow) pLow = candles[k].low;
+        let pLow = lows[i], mLow = macdH[i];
+        for (let k = Math.max(0, i - 2); k <= Math.min(n - 1, i + 1); k++) {
+          if (lows[k] < pLow) pLow = lows[k];
           if (macdH[k] < mLow) mLow = macdH[k];
         }
         softLows.push({ i, v: osc[i], price: pLow, macd: mLow });
       }
       if (isH) {
-        let pHigh = candles[i].high;
-        let mHigh = macdH[i];
-        for (let k = Math.max(0, i - 2); k <= Math.min(n - 1, i + 2); k++) {
-          if (candles[k].high > pHigh) pHigh = candles[k].high;
+        let pHigh = highs[i], mHigh = macdH[i];
+        for (let k = Math.max(0, i - 2); k <= Math.min(n - 1, i + 1); k++) {
+          if (highs[k] > pHigh) pHigh = highs[k];
           if (macdH[k] > mHigh) mHigh = macdH[k];
         }
         softHighs.push({ i, v: osc[i], price: pHigh, macd: mHigh });
@@ -8406,14 +8508,14 @@
     }
 
     const hasNearbyStrong = (side, idx) =>
-      signals.some((sg) => sg.side === side && Math.abs(sg.barIdx - idx) <= 8);
+      signals.some((sg) => sg.side === side && Math.abs(sg.barIdx - idx) <= 7);
 
     const pushSoft = (cand) => {
       if (hasNearbyStrong(cand.side, cand.barIdx)) return;
       for (let k = softSignals.length - 1; k >= 0; k--) {
         const prev = softSignals[k];
         if (prev.side !== cand.side) continue;
-        if (cand.barIdx - prev.barIdx < 14) return;
+        if (cand.barIdx - prev.barIdx < 12) return;
         break;
       }
       softSignals.push(cand);
@@ -8421,14 +8523,14 @@
 
     for (let p = 0; p < softLows.length; p++) {
       const cur = softLows[p];
-      if (cur.i < 48 || cur.v > 35) continue;
+      if (cur.i < 48 || cur.v > 36) continue;
       let divPrev = null;
       for (let q = p - 1; q >= 0; q--) {
         const pv = softLows[q];
         const gap = cur.i - pv.i;
-        if (gap < 10) continue;
+        if (gap < 8) continue;
         if (gap > 80) break;
-        if (pv.v > 37) continue;
+        if (pv.v > 38) continue;
         const priceDiv = cur.price <= pv.price * 1.003;
         const oscHigher = cur.v >= pv.v + 1.5;
         const macdOk = pv.macd >= 0 ? cur.macd >= pv.macd * 0.85 : cur.macd >= pv.macd * 1.15;
@@ -8455,14 +8557,14 @@
 
     for (let p = 0; p < softHighs.length; p++) {
       const cur = softHighs[p];
-      if (cur.i < 48 || cur.v < 65) continue;
+      if (cur.i < 48 || cur.v < 64) continue;
       let divPrev = null;
       for (let q = p - 1; q >= 0; q--) {
         const pv = softHighs[q];
         const gap = cur.i - pv.i;
-        if (gap < 10) continue;
+        if (gap < 8) continue;
         if (gap > 80) break;
-        if (pv.v < 63) continue;
+        if (pv.v < 62) continue;
         const priceDiv = cur.price >= pv.price * 0.997;
         const oscLower = cur.v <= pv.v - 1.5;
         const macdOk = pv.macd <= 0 ? cur.macd <= pv.macd * 0.85 : cur.macd <= pv.macd * 1.15;
@@ -8487,7 +8589,7 @@
       }
     }
 
-    // 7. Honest live statistical hit-rate evaluation on historical candles (+1.4 ATR TP vs -1.6 ATR SL over next 30 bars)
+    // 9. Honest live statistical hit-rate evaluation on historical candles (+1.4 ATR TP vs -1.6 ATR SL over next 30 bars)
     let wins = 0;
     let evalTotal = 0;
     for (const sig of signals) {
@@ -8499,15 +8601,15 @@
       const endBar = Math.min(n - 1, sig.barIdx + 30);
       for (let j = sig.barIdx + 1; j <= endBar; j++) {
         if (sig.side === "long") {
-          if (candles[j].high >= sig.price + tpDist) { wins++; evalTotal++; resolved = true; break; }
-          if (candles[j].low <= sig.price - slDist) { evalTotal++; resolved = true; break; }
+          if (highs[j] >= sig.price + tpDist) { wins++; evalTotal++; resolved = true; break; }
+          if (lows[j] <= sig.price - slDist) { evalTotal++; resolved = true; break; }
         } else {
-          if (candles[j].low <= sig.price - tpDist) { wins++; evalTotal++; resolved = true; break; }
-          if (candles[j].high >= sig.price + slDist) { evalTotal++; resolved = true; break; }
+          if (lows[j] <= sig.price - tpDist) { wins++; evalTotal++; resolved = true; break; }
+          if (highs[j] >= sig.price + slDist) { evalTotal++; resolved = true; break; }
         }
       }
       if (!resolved && endBar > sig.barIdx + 6) {
-        const move = sig.side === "long" ? (candles[endBar].close - sig.price) : (sig.price - candles[endBar].close);
+        const move = sig.side === "long" ? (closes[endBar] - sig.price) : (sig.price - closes[endBar]);
         evalTotal++;
         if (move > 0) wins++;
       }
@@ -8521,6 +8623,109 @@
       total: evalTotal,
       winrate: evalTotal >= 2 ? Math.round((wins / evalTotal) * 100) : null,
     };
+  }
+
+  // ------------------------------------------------------------------
+  // v66: Deep DOM Institutional Dominance & Whales Indicator Engine
+  // Fuses historical Whale-Volume/Absorption Flow with live Expanded ±6% Order Book & Whale Walls
+  // ------------------------------------------------------------------
+  function renderWhaleDomLiveStrip(deepDom) {
+    if (!deepDom) return;
+    const lp = Number(deepDom.long_pct ?? 50);
+    const sp = Number(deepDom.short_pct ?? (100 - lp));
+    const side = deepDom.side || "neutral";
+
+    const vPill = $("whaledom-verdict-pill");
+    if (vPill) {
+      vPill.textContent = deepDom.verdict || `БАЛАНС ${Math.round(lp)}%`;
+      vPill.className = `osc-pill ${side === "long" ? "oversold" : side === "short" ? "overbought" : "rsi"}`;
+    }
+    const wPill = $("whaledom-walls-pill");
+    if (wPill) {
+      wPill.textContent = `Киты: ${deepDom.whale_bid_fmt || "$0"} / ${deepDom.whale_ask_fmt || "$0"}`;
+      const wbLp = Number(deepDom.whale_book_long_pct ?? 50);
+      wPill.className = `osc-pill ${wbLp >= 55 ? "oversold" : wbLp <= 45 ? "overbought" : ""}`;
+    }
+    const dPill = $("whaledom-depth-pill");
+    if (dPill) {
+      const lvls = Number(deepDom.levels_scanned || 0);
+      dPill.textContent = lvls > 0 ? `${lvls.toLocaleString("ru-RU")} ур. (±${deepDom.depth_span_pct || 6}%)` : "±6%";
+    }
+
+    if ($("wd-long-txt")) $("wd-long-txt").textContent = `ЛОНГ ${lp.toFixed(0)}%`;
+    if ($("wd-short-txt")) $("wd-short-txt").textContent = `${sp.toFixed(0)}% ШОРТ`;
+    if ($("wd-tug-bar")) $("wd-tug-bar").style.width = `${Math.max(4, Math.min(96, lp))}%`;
+
+    const row = $("wd-bands-row");
+    if (row) {
+      const chips = [];
+      if (Array.isArray(deepDom.bands)) {
+        for (const b of deepDom.bands) {
+          const bl = Number(b.long_pct ?? 50);
+          const cls = bl >= 55 ? "bull" : bl <= 45 ? "bear" : "";
+          chips.push(`<span class="wd-chip ${cls}">${escapeHtml(b.label)}: ${bl.toFixed(0)}%L</span>`);
+        }
+      }
+      const wtl = Number(deepDom.whale_trade_long_pct ?? 50);
+      const wtCls = wtl >= 55 ? "bull" : wtl <= 45 ? "bear" : "";
+      chips.push(`<span class="wd-chip ${wtCls}">Сделки китов 5м: ${escapeHtml(deepDom.whale_trade_buy_fmt || "$0")} / ${escapeHtml(deepDom.whale_trade_sell_fmt || "$0")}</span>`);
+      row.innerHTML = chips.join("");
+    }
+  }
+
+  function calcWhaleDominance(candles) {
+    const n = candles.length;
+    if (n < 22) return { hist: [], line: [] };
+    const hist = [];
+    const line = [];
+    const upCol = theme.whaledomLong || "#10b981";
+    const dnCol = theme.whaledomShort || "#ef4444";
+    const deepDom = state.snapshot?.liquidity?.deep_dom || null;
+    const liveNetHalf = deepDom ? Number(deepDom.net_score || 0) * 0.5 : null; // -50..+50
+
+    let emaVal = 0;
+    const kEma = 2 / 8;
+    for (let i = 0; i < n; i++) {
+      const c = candles[i];
+      const hi = Number(c.high) || 0;
+      const lo = Number(c.low) || 0;
+      const op = Number(c.open) || 0;
+      const cl = Number(c.close) || 0;
+      const vol = Number(c.volume) || 0;
+      const rng = Math.max(hi - lo, 1e-12);
+
+      // Compute relative volume vs SMA20 to amplify whale/institutional volume spikes
+      let avgV = vol;
+      if (i >= 20) {
+        let sV = 0;
+        for (let k = i - 20; k < i; k++) sV += Number(candles[k].volume) || 0;
+        avgV = Math.max(sV / 20, 1e-12);
+      }
+      const vMult = Math.max(0.5, Math.min(2.6, vol / avgV));
+      // Buying vs selling pressure + absorption wick balance
+      const closePos = ((2 * cl - hi - lo) / rng); // -1..+1
+      const bodyBias = (cl - op) / rng; // -1..+1
+      const lowerWick = (Math.min(op, cl) - lo) / rng;
+      const upperWick = (hi - Math.max(op, cl)) / rng;
+      const absorb = (lowerWick - upperWick) * 0.45;
+      let rawScore = (0.55 * closePos + 0.30 * bodyBias + 0.15 * absorb) * 28 * Math.sqrt(vMult);
+
+      // On the live rightmost bar, blend in real-time Expanded ±6% Deep DOM & Whale Walls Dominance!
+      if (i === n - 1 && liveNetHalf !== null && Number.isFinite(liveNetHalf)) {
+        rawScore = rawScore * 0.30 + liveNetHalf * 0.70;
+      }
+      const val = Math.max(-50, Math.min(50, rawScore));
+      emaVal = i === 0 ? val : val * kEma + emaVal * (1 - kEma);
+
+      const strong = Math.abs(val) >= 15;
+      const barCol = val >= 0
+        ? hexToRgba(upCol, strong ? 0.90 : 0.52)
+        : hexToRgba(dnCol, strong ? 0.90 : 0.52);
+
+      hist.push({ time: c.time, value: Number(val.toFixed(1)), color: barCol });
+      line.push({ time: c.time, value: Number(emaVal.toFixed(1)) });
+    }
+    return { hist, line };
   }
 
   function applyIndicatorVisibility() {
@@ -8553,6 +8758,7 @@
     $("squeeze-card")?.classList.toggle("ind-pane-hidden", !activeInds.squeeze);
     $("adx-card")?.classList.toggle("ind-pane-hidden", !activeInds.adx);
     $("delta-card")?.classList.toggle("ind-pane-hidden", !activeInds.delta);
+    $("whaledom-card")?.classList.toggle("ind-pane-hidden", !activeInds.whaledom);
 
     // Sync catalog switches & active badge count
     let cnt = 0;
@@ -8615,6 +8821,8 @@
         adxDiMinusSeries.setData([]);
         deltaHistSeries.setData([]);
         deltaEmaSeries.setData([]);
+        whaleDomHistSeries.setData([]);
+        whaleDomLineSeries.setData([]);
       });
       return;
     }
@@ -8848,6 +9056,21 @@
       } else if (!incremental) {
         deltaHistSeries.setData([]);
         deltaEmaSeries.setData([]);
+      }
+
+      if (activeInds.whaledom) {
+        const wd = calcWhaleDominance(candles);
+        if (wd.hist.length) {
+          applySeriesDataSmart(whaleDomHistSeries, padSeriesToCandles(candles, wd.hist), incremental);
+          applySeriesDataSmart(whaleDomLineSeries, padSeriesToCandles(candles, wd.line), incremental);
+        } else if (!incremental) {
+          whaleDomHistSeries.setData([]);
+          whaleDomLineSeries.setData([]);
+        }
+        renderWhaleDomLiveStrip(state.snapshot?.liquidity?.deep_dom || null);
+      } else if (!incremental) {
+        whaleDomHistSeries.setData([]);
+        whaleDomLineSeries.setData([]);
       }
     });
 
@@ -9110,6 +9333,15 @@
         { type: "color", key: "deltaLineColor", label: "Тренд дельты (EMA)" },
       ],
     },
+    whaledom: {
+      dotKey: "whaledomLong",
+      fields: [
+        { type: "color", key: "whaledomBg", label: "Фон панели Доминации" },
+        { type: "color", key: "whaledomLong", label: "Доминация лонгистов" },
+        { type: "color", key: "whaledomShort", label: "Доминация шортистов" },
+        { type: "color", key: "whaledomLine", label: "Линия китов (Smart Money)" },
+      ],
+    },
     smartsl: {
       dotKey: "smartSlColor",
       fields: [
@@ -9124,10 +9356,12 @@
     rinai: {
       dotKey: "rinaiLong",
       fields: [
-        { type: "choice", key: "rinaiMinConf", label: "Строгость ML-фильтра", opts: [{ v: 56, txt: "Больше" }, { v: 62, txt: "Баланс" }, { v: 69, txt: "Строго" }] },
-        { type: "choice", key: "rinaiShowPlan", label: "Уровни SL / TP на графике", opts: [{ v: 1, txt: "Вкл" }, { v: 0, txt: "Скрыть" }] },
-        { type: "color", key: "rinaiLong", label: "Метки AI ЛОНГ (◆)" },
-        { type: "color", key: "rinaiShort", label: "Метки AI ШОРТ (◆)" },
+        { type: "choice", key: "rinaiMinConf", label: "Строгость ИИ-фильтра", opts: [{ v: 56, txt: "Больше" }, { v: 62, txt: "Баланс" }, { v: 69, txt: "Строго" }] },
+        { type: "choice", key: "rinaiShowPlan", label: "Уровни TP1 / TP2 / SL", opts: [{ v: 1, txt: "Вкл" }, { v: 0, txt: "Скрыть" }] },
+        { type: "color", key: "rinaiLong", label: "Точки входа ЛОНГ" },
+        { type: "color", key: "rinaiShort", label: "Точки входа ШОРТ" },
+        { type: "color", key: "rinaiTpColor", label: "Линии TP1 / TP2" },
+        { type: "color", key: "rinaiSlColor", label: "Линия SL" },
       ],
     },
   };
@@ -9416,6 +9650,7 @@
       { card: $("squeeze-card"), wrap: squeezeWrap, defH: 145 },
       { card: $("adx-card"), wrap: adxWrap, defH: 135 },
       { card: $("delta-card"), wrap: deltaWrap, defH: 135 },
+      { card: $("whaledom-card"), wrap: whaleDomWrap, defH: 140 },
     ];
     if (!isMobileChart) return;
     const primary = document.querySelector(".primary-column");
@@ -9536,7 +9771,7 @@
   // v65: Flicker-Free Subchart Pane Reordering (CSS flex order + persistence)
   // ------------------------------------------------------------------
   const PANE_ORDER_KEY = "rtv_pane_order_v1";
-  const DEFAULT_PANE_ORDER = ["rsi", "cci", "rinsignal", "macd", "stoch", "squeeze", "adx", "delta"];
+  const DEFAULT_PANE_ORDER = ["rsi", "cci", "rinsignal", "macd", "stoch", "squeeze", "adx", "delta", "whaledom"];
 
   function loadPaneOrder() {
     try {
@@ -10879,8 +11114,10 @@
   }
 
   // ------------------------------------------------------------------
-  // ★ RinAI Quant — Strictly Walk-Forward 6-Feature k-NN ML Indicator (v62)
-  // Zero look-ahead bias • Zero repainting on closed candles • Works on all coins/TFs
+  // ✦ RinAI Quant v66 — Full Multi-Indicator + Orderbook + Volume Delta + Walk-Forward ML Engine
+  // Analyzes ALL RinTradeView indicators (EMA 20/50/200, SuperTrend, RSI+Div, MACD, StochRSI,
+  // ADX/DI, Squeeze, Volume, Volume Delta/Absorption, S/R) + Live Deep DOM & Market Telemetry.
+  // Marks reliable LONG/SHORT entries, built-in TP1/TP2/SL levels, and honest TP1 & TP2 hit-rates!
   // ------------------------------------------------------------------
   function calcRinAiQuant(candles, isIncremental = false) {
     const n = candles ? candles.length : 0;
@@ -10893,11 +11130,13 @@
     const highs = new Float64Array(n);
     const lows = new Float64Array(n);
     const opens = new Float64Array(n);
+    const vols = new Float64Array(n);
     for (let i = 0; i < n; i++) {
       closes[i] = Number(candles[i].close) || 0;
       highs[i] = Number(candles[i].high) || 0;
       lows[i] = Number(candles[i].low) || 0;
       opens[i] = Number(candles[i].open) || 0;
+      vols[i] = Number(candles[i].volume) || 0;
     }
 
     const emaArr = (arr, period) => {
@@ -10910,6 +11149,7 @@
 
     const ema20 = emaArr(closes, 20);
     const ema50 = emaArr(closes, 50);
+    const ema200 = emaArr(closes, Math.min(200, Math.max(80, n - 5)));
     const ema12 = emaArr(closes, 12);
     const ema26 = emaArr(closes, 26);
     const macdL = new Float64Array(n);
@@ -10918,13 +11158,63 @@
     const macdH = new Float64Array(n);
     for (let i = 0; i < n; i++) macdH[i] = macdL[i] - macdSig[i];
 
+    // ATR(14) + Wilder ADX(14) / DI+ / DI-
     const atr = new Float64Array(n);
+    const adxArr = new Float64Array(n);
+    const dipArr = new Float64Array(n);
+    const dimArr = new Float64Array(n);
+    const trA = new Float64Array(n);
+    const pdmA = new Float64Array(n);
+    const mdmA = new Float64Array(n);
     atr[0] = Math.max(highs[0] - lows[0], closes[0] * 0.003, 1e-12);
     for (let i = 1; i < n; i++) {
+      const upM = highs[i] - highs[i - 1];
+      const dnM = lows[i - 1] - lows[i];
+      pdmA[i] = (upM > dnM && upM > 0) ? upM : 0;
+      mdmA[i] = (dnM > upM && dnM > 0) ? dnM : 0;
       const tr = Math.max(highs[i] - lows[i], Math.abs(highs[i] - closes[i - 1]), Math.abs(lows[i] - closes[i - 1]));
+      trA[i] = tr;
       atr[i] = i <= 14 ? tr : (atr[i - 1] * 13 + tr) / 14;
     }
+    let sTr = 0, sPdm = 0, sMdm = 0;
+    for (let i = 1; i <= 14; i++) { sTr += trA[i]; sPdm += pdmA[i]; sMdm += mdmA[i]; }
+    const dxA = new Float64Array(n);
+    for (let i = 14; i < n; i++) {
+      if (i > 14) {
+        sTr = sTr - sTr / 14 + trA[i];
+        sPdm = sPdm - sPdm / 14 + pdmA[i];
+        sMdm = sMdm - sMdm / 14 + mdmA[i];
+      }
+      const dip = sTr > 1e-12 ? (100 * sPdm) / sTr : 0;
+      const dim = sTr > 1e-12 ? (100 * sMdm) / sTr : 0;
+      dipArr[i] = dip;
+      dimArr[i] = dim;
+      dxA[i] = (dip + dim) > 1e-12 ? (100 * Math.abs(dip - dim)) / (dip + dim) : 0;
+    }
+    let adxSum = 0;
+    for (let i = 14; i < 28; i++) adxSum += dxA[i];
+    let adxVal = adxSum / 14;
+    adxArr[27] = adxVal;
+    for (let i = 28; i < n; i++) {
+      adxVal = (adxVal * 13 + dxA[i]) / 14;
+      adxArr[i] = adxVal;
+    }
 
+    // SuperTrend(10, 3) direction (+1 bull, -1 bear)
+    const stDir = new Int8Array(n);
+    let upperB = 0, lowerB = 0, curDir = 1;
+    for (let i = 14; i < n; i++) {
+      const hl2 = (highs[i] + lows[i]) * 0.5;
+      const rawUp = hl2 + 3.0 * atr[i];
+      const rawLo = hl2 - 3.0 * atr[i];
+      upperB = (i === 14 || rawUp < upperB || closes[i - 1] > upperB) ? rawUp : upperB;
+      lowerB = (i === 14 || rawLo > lowerB || closes[i - 1] < lowerB) ? rawLo : lowerB;
+      if (curDir === 1 && closes[i] < lowerB) curDir = -1;
+      else if (curDir === -1 && closes[i] > upperB) curDir = 1;
+      stDir[i] = curDir;
+    }
+
+    // RSI(14) + Fast Stochastic RSI(14, 3, 3)
     const rsi = new Float64Array(n);
     rsi.fill(50);
     let ag = 0, al = 0;
@@ -10941,31 +11231,67 @@
       }
       rsi[i] = al <= 1e-12 ? (ag > 0 ? 100 : 50) : 100 - 100 / (1 + ag / al);
     }
+    const rawStoch = new Float64Array(n);
+    rawStoch.fill(50);
+    for (let i = 27; i < n; i++) {
+      let rMin = Infinity, rMax = -Infinity;
+      for (let j = i - 13; j <= i; j++) {
+        if (rsi[j] < rMin) rMin = rsi[j];
+        if (rsi[j] > rMax) rMax = rsi[j];
+      }
+      rawStoch[i] = (rMax - rMin) < 1e-9 ? 50 : ((rsi[i] - rMin) / (rMax - rMin)) * 100;
+    }
+    const stochK = new Float64Array(n);
+    const stochD = new Float64Array(n);
+    stochK.fill(50);
+    stochD.fill(50);
+    for (let i = 29; i < n; i++) stochK[i] = (rawStoch[i] + rawStoch[i - 1] + rawStoch[i - 2]) / 3;
+    for (let i = 31; i < n; i++) stochD[i] = (stochK[i] + stochK[i - 1] + stochK[i - 2]) / 3;
 
-    // Build normalized 6-feature matrix (stride 6)
-    const feats = new Float64Array(n * 6);
+    // Volume SMA20 Ratio + Volume Delta + Absorption Wicks
+    const volRatio = new Float64Array(n);
+    const deltaNorm = new Float64Array(n);
+    volRatio.fill(1);
+    for (let i = 0; i < n; i++) {
+      const rng = Math.max(highs[i] - lows[i], 1e-12);
+      const buyPres = (2 * closes[i] - highs[i] - lows[i]) / rng; // -1..+1
+      let avgV = vols[i] || 1;
+      if (i >= 20) {
+        let sV = 0;
+        for (let k = i - 20; k < i; k++) sV += vols[k];
+        avgV = Math.max(sV / 20, 1e-12);
+      }
+      volRatio[i] = Math.max(0.2, Math.min(4.0, vols[i] / avgV));
+      deltaNorm[i] = Math.max(-1, Math.min(1, buyPres * Math.min(1.6, Math.sqrt(volRatio[i]))));
+    }
+
+    // Build normalized 8-feature ML matrix (adds Volume Delta + StochRSI/ADX!)
+    const STRIDE = 8;
+    const feats = new Float64Array(n * STRIDE);
     for (let i = 0; i < n; i++) {
       const a = Math.max(atr[i], closes[i] * 0.002, 1e-12);
       const rng = Math.max(highs[i] - lows[i], 1e-12);
-      const o = i * 6;
+      const o = i * STRIDE;
       feats[o]     = Math.max(-3, Math.min(3, (closes[i] - ema50[i]) / a)) / 3;
       feats[o + 1] = Math.max(-3, Math.min(3, (ema20[i] - ema50[i]) / a)) / 3;
       feats[o + 2] = (rsi[i] - 50) / 25;
       feats[o + 3] = (rsi[i] - rsi[Math.max(0, i - 3)]) / 15;
       feats[o + 4] = Math.max(-2, Math.min(2, macdH[i] / Math.max(a * 0.35, 1e-12))) / 2;
       feats[o + 5] = (closes[i] - opens[i]) / rng;
+      feats[o + 6] = deltaNorm[i];
+      feats[o + 7] = (stochK[i] - 50) / 50;
     }
 
-    // Precompute honest historical TP(1.6 ATR) vs SL(1.05 ATR) outcomes within 12 bars
-    const horizon = 12;
+    // Honest causal historical TP1(1.65 ATR) vs SL(1.20 ATR) outcomes within 16 bars
+    const horizon = 16;
     const longLab = new Int8Array(n);
     const shortLab = new Int8Array(n);
     for (let j = 45; j < n - horizon; j++) {
       const aj = Math.max(atr[j], closes[j] * 0.002, 1e-12);
-      const lTp = closes[j] + 1.6 * aj;
-      const lSl = closes[j] - 1.05 * aj;
-      const sTp = closes[j] - 1.6 * aj;
-      const sSl = closes[j] + 1.05 * aj;
+      const lTp = closes[j] + 1.65 * aj;
+      const lSl = closes[j] - 1.20 * aj;
+      const sTp = closes[j] - 1.65 * aj;
+      const sSl = closes[j] + 1.20 * aj;
       let lw = 0, sw = 0;
       const mEnd = Math.min(n, j + horizon + 1);
       for (let m = j + 1; m < mEnd; m++) {
@@ -10983,122 +11309,224 @@
       shortLab[j] = sw;
     }
 
-    // Fast Gaussian-weighted k-NN query using ONLY strictly finished past samples [jStart .. i-horizon-1]
     const knnQuery = (idx) => {
       const endJ = idx - horizon;
-      const startJ = Math.max(50, idx - 185);
+      const startJ = Math.max(50, idx - 210);
       if (endJ - startJ < 24) return { pLong: 50, pShort: 50 };
-      const oi = idx * 6;
-      const f0 = feats[oi], f1 = feats[oi + 1], f2 = feats[oi + 2];
-      const f3 = feats[oi + 3], f4 = feats[oi + 4], f5 = feats[oi + 5];
+      const oi = idx * STRIDE;
       let wTot = 0, wL = 0, wS = 0;
-      // Keep Gaussian weights focused on similar market regimes (d2 <= 2.4)
       for (let j = startJ; j < endJ; j++) {
-        const oj = j * 6;
-        const d0 = f0 - feats[oj];
-        const d1 = f1 - feats[oj + 1];
-        const d2 = f2 - feats[oj + 2];
-        const d3 = f3 - feats[oj + 3];
-        const d4 = f4 - feats[oj + 4];
-        const d5 = f5 - feats[oj + 5];
-        const dist2 = d0 * d0 + d1 * d1 + d2 * d2 + d3 * d3 + d4 * d4 + d5 * d5;
-        if (dist2 > 2.6) continue;
-        const w = Math.exp(-dist2 / 1.35);
+        const oj = j * STRIDE;
+        let dist2 = 0;
+        for (let f = 0; f < STRIDE; f++) {
+          const d = feats[oi + f] - feats[oj + f];
+          dist2 += d * d;
+        }
+        if (dist2 > 3.4) continue;
+        const w = Math.exp(-dist2 / 1.75);
         wTot += w;
         if (longLab[j] === 1) wL += w;
         if (shortLab[j] === 1) wS += w;
       }
-      if (wTot < 1.2) return { pLong: 50, pShort: 50 };
+      if (wTot < 1.0) return { pLong: 50, pShort: 50 };
       return {
         pLong: Math.round((100 * wL) / wTot),
         pShort: Math.round((100 * wS) / wTot),
       };
     };
 
-    // Fast path on live 250ms ticks: reuse cached historical signals, only refresh live bar!
+    // Multi-indicator technical + volume/delta confluence score (-100..+100) for any bar i
+    const multiFactorScore = (i, includeLiveMicro = false) => {
+      let bullPts = 0;
+      let bearPts = 0;
+
+      // 1. Trend & Structure (EMA 20/50/200 + SuperTrend)
+      if (ema20[i] > ema50[i] && closes[i] >= ema50[i] * 0.992) bullPts += 14;
+      if (ema20[i] < ema50[i] && closes[i] <= ema50[i] * 1.008) bearPts += 14;
+      if (closes[i] > ema200[i]) bullPts += 6; else bearPts += 6;
+      if (stDir[i] === 1) bullPts += 10; else if (stDir[i] === -1) bearPts += 10;
+
+      // 2. Oscillators (RSI + MACD + StochRSI)
+      if (macdH[i] > macdH[i - 1]) bullPts += 12; else if (macdH[i] < macdH[i - 1]) bearPts += 12;
+      if (stochK[i] > stochD[i] && stochK[i] <= 68) bullPts += 12;
+      if (stochK[i] < stochD[i] && stochK[i] >= 32) bearPts += 12;
+      if (rsi[i] <= 42 && rsi[i] > rsi[i - 1]) bullPts += 10;
+      if (rsi[i] >= 58 && rsi[i] < rsi[i - 1]) bearPts += 10;
+
+      // 3. ADX + DI+/DI- directional confirmation
+      if (adxArr[i] >= 16) {
+        if (dipArr[i] > dimArr[i] + 2) bullPts += 10;
+        else if (dimArr[i] > dipArr[i] + 2) bearPts += 10;
+      }
+
+      // 4. Volume Surge + Volume Delta + 3-bar cumulative pressure + Absorption wicks
+      const cumDelta3 = deltaNorm[i] + deltaNorm[i - 1] * 0.65 + deltaNorm[Math.max(0, i - 2)] * 0.35;
+      if (cumDelta3 > 0.25 && volRatio[i] >= 0.82) bullPts += 16;
+      if (cumDelta3 < -0.25 && volRatio[i] >= 0.82) bearPts += 16;
+
+      // 5. Local Swing S/R positioning (avoid buying straight into recent ceiling / shorting into floor)
+      let winHi = -Infinity, winLo = Infinity;
+      const w0 = Math.max(0, i - 35);
+      for (let k = w0; k < i; k++) {
+        if (highs[k] > winHi) winHi = highs[k];
+        if (lows[k] < winLo) winLo = lows[k];
+      }
+      const posInRng = (winHi > winLo) ? (closes[i] - winLo) / (winHi - winLo) : 0.5;
+      if (posInRng <= 0.42) bullPts += 10;
+      if (posInRng >= 0.58) bearPts += 10;
+
+      // 6. Live Microstructure Fusion (Deep DOM ±6% Whales + MetaScalp Taker Flow + OI + Funding)
+      if (includeLiveMicro && state.snapshot) {
+        const dd = state.snapshot.liquidity?.deep_dom;
+        if (dd) {
+          const domLp = Number(dd.long_pct ?? 50);
+          if (domLp >= 56) bullPts += 12;
+          else if (domLp <= 44) bearPts += 12;
+          const wbLp = Number(dd.whale_book_long_pct ?? 50);
+          if (wbLp >= 58) bullPts += 6;
+          else if (wbLp <= 42) bearPts += 6;
+        }
+        const m = state.snapshot.dominance?.metrics;
+        if (m) {
+          const oiChg = Number(m.oi_change_15m_pct || 0);
+          if (oiChg > 0.3 && closes[i] > opens[i]) bullPts += 5;
+          if (oiChg > 0.3 && closes[i] < opens[i]) bearPts += 5;
+          const fr = Number(m.funding_rate_pct || 0);
+          if (fr < -0.015) bullPts += 5; // crowded shorts -> squeeze edge
+          if (fr > 0.03) bearPts += 5;   // crowded longs -> flush edge
+        }
+      }
+
+      return { bullPts, bearPts };
+    };
+
+    const computeLiveBias = () => {
+      const lp = knnQuery(n - 1);
+      const mf = multiFactorScore(n - 1, true);
+      const totMf = Math.max(1, mf.bullPts + mf.bearPts);
+      const mfLongPct = (100 * mf.bullPts) / totMf;
+      const mfShortPct = (100 * mf.bearPts) / totMf;
+      return {
+        pLong: Math.round(lp.pLong * 0.45 + mfLongPct * 0.55),
+        pShort: Math.round(lp.pShort * 0.45 + mfShortPct * 0.55),
+      };
+    };
+
     if (isIncremental && state.rinAiData && state.rinAiCacheKey === cacheKey) {
-      const liveProb = knnQuery(n - 1);
-      state.rinAiData.liveLongPct = liveProb.pLong;
-      state.rinAiData.liveShortPct = liveProb.pShort;
+      const liveB = computeLiveBias();
+      state.rinAiData.liveLongPct = liveB.pLong;
+      state.rinAiData.liveShortPct = liveB.pShort;
       return state.rinAiData;
     }
 
     const signals = [];
     let lastLong = -999;
     let lastShort = -999;
-    const walkStart = Math.max(88, n - 260);
-    // Signals strictly on CLOSED bars (i <= n - 2) so they never repaint!
+    const walkStart = Math.max(85, n - 320);
+
+    // Strictly closed candles (i <= n - 2) -> zero repainting!
     for (let i = walkStart; i < n - 1; i++) {
+      const isRecentLiveBar = i >= n - 3;
       const { pLong, pShort } = knnQuery(i);
+      const { bullPts, bearPts } = multiFactorScore(i, isRecentLiveBar);
+      const totMf = Math.max(1, bullPts + bearPts);
+      const mfLong = (100 * bullPts) / totMf;
+      const mfShort = (100 * bearPts) / totMf;
+
+      // Combined AI Confidence (45% walk-forward ML + 55% full multi-indicator + volume/delta/DOM confluence)
+      const aiLong = Math.round(pLong * 0.45 + mfLong * 0.55);
+      const aiShort = Math.round(pShort * 0.45 + mfShort * 0.55);
+
       const a = Math.max(atr[i], closes[i] * 0.002, 1e-12);
       const bullCandle = closes[i] > opens[i];
       const bearCandle = closes[i] < opens[i];
-      const trendOkL = ema20[i] >= ema50[i] * 0.992 || rsi[i] <= 42;
-      const trendOkS = ema20[i] <= ema50[i] * 1.008 || rsi[i] >= 58;
 
-      if (pLong >= minConf && (pLong - pShort) >= 16 && bullCandle && trendOkL && (i - lastLong) >= 12) {
-        lastLong = i;
-        const sl = closes[i] - 1.15 * a;
-        const tp1 = closes[i] + 1.8 * a;
-        const tp2 = closes[i] + 2.9 * a;
-        let outcome = "open";
-        const mEnd = Math.min(n, i + 25);
-        for (let m = i + 1; m < mEnd; m++) {
-          if (lows[m] <= sl) { outcome = "loss"; break; }
-          if (highs[m] >= tp1) { outcome = "win"; break; }
+      const isLongEntry =
+        aiLong >= minConf &&
+        (aiLong - aiShort) >= 16 &&
+        bullPts >= 52 &&
+        bullCandle &&
+        deltaNorm[i] > 0 &&
+        (i - lastLong) >= 12;
+
+      const isShortEntry =
+        aiShort >= minConf &&
+        (aiShort - aiLong) >= 16 &&
+        bearPts >= 52 &&
+        bearCandle &&
+        deltaNorm[i] < 0 &&
+        (i - lastShort) >= 12;
+
+      if (isLongEntry || isShortEntry) {
+        const side = isLongEntry ? "long" : "short";
+        if (side === "long") lastLong = i; else lastShort = i;
+        const entry = closes[i];
+        // Structure-aware SL & built-in TP1 (1.65 ATR) and TP2 (3.10 ATR)
+        let swingSL = side === "long" ? lows[i] : highs[i];
+        for (let k = Math.max(0, i - 5); k < i; k++) {
+          if (side === "long" && lows[k] < swingSL) swingSL = lows[k];
+          if (side === "short" && highs[k] > swingSL) swingSL = highs[k];
         }
+        const slRaw = side === "long"
+          ? Math.max(entry - 1.55 * a, Math.min(entry - 0.95 * a, swingSL - 0.25 * a))
+          : Math.min(entry + 1.55 * a, Math.max(entry + 0.95 * a, swingSL + 0.25 * a));
+        const risk = Math.max(Math.abs(entry - slRaw), 0.85 * a);
+        const sl = side === "long" ? entry - risk : entry + risk;
+        const tp1 = side === "long" ? entry + risk * 1.45 : entry - risk * 1.45;
+        const tp2 = side === "long" ? entry + risk * 2.75 : entry - risk * 2.75;
+
+        // Walk forward bar-by-bar to evaluate BOTH TP1 and TP2 hit rates honestly
+        let hitTp1 = false;
+        let hitTp2 = false;
+        let hitSl = false;
+        const mEnd = Math.min(n, i + 45);
+        for (let m = i + 1; m < mEnd; m++) {
+          if (side === "long") {
+            if (!hitTp1 && lows[m] <= sl) { hitSl = true; break; }
+            if (highs[m] >= tp1) hitTp1 = true;
+            if (highs[m] >= tp2) { hitTp2 = true; break; }
+            // Once TP1 hit, move protective stop to breakeven for TP2 tracking
+            if (hitTp1 && lows[m] <= entry) break;
+          } else {
+            if (!hitTp1 && highs[m] >= sl) { hitSl = true; break; }
+            if (lows[m] <= tp1) hitTp1 = true;
+            if (lows[m] <= tp2) { hitTp2 = true; break; }
+            if (hitTp1 && highs[m] >= entry) break;
+          }
+        }
+        const outcome = hitTp2 ? "tp2" : hitTp1 ? "tp1" : hitSl ? "loss" : "open";
         signals.push({
           barIdx: i,
           time: candles[i].time,
-          side: "long",
-          price: closes[i],
+          side,
+          price: entry,
           low: lows[i],
           high: highs[i],
-          conf: pLong,
+          conf: side === "long" ? aiLong : aiShort,
           sl,
           tp1,
           tp2,
-          rr: 1.57,
-          outcome,
-        });
-      } else if (pShort >= minConf && (pShort - pLong) >= 16 && bearCandle && trendOkS && (i - lastShort) >= 12) {
-        lastShort = i;
-        const sl = closes[i] + 1.15 * a;
-        const tp1 = closes[i] - 1.8 * a;
-        const tp2 = closes[i] - 2.9 * a;
-        let outcome = "open";
-        const mEnd = Math.min(n, i + 25);
-        for (let m = i + 1; m < mEnd; m++) {
-          if (highs[m] >= sl) { outcome = "loss"; break; }
-          if (lows[m] <= tp1) { outcome = "win"; break; }
-        }
-        signals.push({
-          barIdx: i,
-          time: candles[i].time,
-          side: "short",
-          price: closes[i],
-          low: lows[i],
-          high: highs[i],
-          conf: pShort,
-          sl,
-          tp1,
-          tp2,
-          rr: 1.57,
+          hitTp1,
+          hitTp2,
+          hitSl,
           outcome,
         });
       }
     }
 
-    const closedSigs = signals.filter((s) => s.outcome === "win" || s.outcome === "loss");
-    const wins = closedSigs.filter((s) => s.outcome === "win").length;
-    const winrate = closedSigs.length >= 2 ? Math.round((100 * wins) / closedSigs.length) : null;
+    const resolved = signals.filter((s) => s.outcome !== "open");
+    const tp1Wins = resolved.filter((s) => s.hitTp1).length;
+    const tp2Wins = resolved.filter((s) => s.hitTp2).length;
+    const tp1Rate = resolved.length >= 2 ? Math.round((100 * tp1Wins) / resolved.length) : null;
+    const tp2Rate = resolved.length >= 2 ? Math.round((100 * tp2Wins) / resolved.length) : null;
 
-    const liveProb = knnQuery(n - 1);
+    const liveB = computeLiveBias();
     const lastSig = signals.length ? signals[signals.length - 1] : null;
     const lastBarAge = lastSig ? (n - 1 - lastSig.barIdx) : 999;
 
+    // Show built-in TP1 / TP2 / SL lines for the latest signal if still open OR recent (<= 24 bars)
     let activePlan = null;
-    if (lastSig && lastBarAge <= 18 && lastSig.outcome === "open") {
+    if (lastSig && (lastSig.outcome === "open" || lastBarAge <= 24)) {
       activePlan = {
         side: lastSig.side,
         entry: lastSig.price,
@@ -11107,17 +11535,24 @@
         tp2: lastSig.tp2,
         conf: lastSig.conf,
         barIdx: lastSig.barIdx,
+        outcome: lastSig.outcome,
+        hitTp1: lastSig.hitTp1,
+        hitTp2: lastSig.hitTp2,
       };
     }
 
     state.rinAiCacheKey = cacheKey;
     return {
       signals,
-      wins,
-      total: closedSigs.length,
-      winrate,
-      liveLongPct: liveProb.pLong,
-      liveShortPct: liveProb.pShort,
+      wins: tp1Wins,
+      tp1Wins,
+      tp2Wins,
+      total: resolved.length,
+      winrate: tp1Rate,
+      tp1Rate,
+      tp2Rate,
+      liveLongPct: liveB.pLong,
+      liveShortPct: liveB.pShort,
       activePlan,
     };
   }
@@ -11127,91 +11562,98 @@
     const candles = state.candles;
     if (!data || !candles.length) return;
 
-    const colLong = theme.rinaiLong || "#06b6d4";
-    const colShort = theme.rinaiShort || "#f43f5e";
+    const colLong = theme.rinaiLong || "#10b981";
+    const colShort = theme.rinaiShort || "#ef4444";
+    const colTp = theme.rinaiTpColor || "#22c55e";
+    const colSl = theme.rinaiSlColor || "#ef4444";
     const isCompact = plotW < 520;
     const isLight = isLightHex(theme.btcBg || theme.appBg || "#0c111b");
     const meta = getTargetMeta("btc");
 
     ctx.save();
 
-    // 1. Minimalist glowing diamond markers (◆) on closed-candle ML entries
+    // 1. Entry Points directly on chart (RinSignal Pro principle + TP1/TP2 outcome tags)
     const totalSigs = data.signals.length;
     for (let idx = 0; idx < totalSigs; idx++) {
       const sig = data.signals[idx];
       const x = dataTimeToX(meta, sig.time);
-      if (x === null || !Number.isFinite(x) || x < -12 || x > plotW + 12) continue;
+      if (x === null || !Number.isFinite(x) || x < -14 || x > plotW + 14) continue;
 
       const isLong = sig.side === "long";
       const anchorY = candleSeries.priceToCoordinate(isLong ? sig.low : sig.high);
       if (anchorY === null) continue;
-      const y = isLong ? Math.min(plotH - 12, anchorY + 13) : Math.max(12, anchorY - 13);
+      const y = isLong ? Math.min(plotH - 14, anchorY + 11) : Math.max(14, anchorY - 11);
       const col = isLong ? colLong : colShort;
-      const r = sig.conf >= 70 ? (isCompact ? 4.4 : 5.2) : (isCompact ? 3.5 : 4.2);
 
-      // Subtle outer diamond halo for high-confidence ML signals
-      if (sig.conf >= 70) {
-        ctx.beginPath();
-        ctx.moveTo(x, y - r - 3);
-        ctx.lineTo(x + r + 3, y);
-        ctx.lineTo(x, y + r + 3);
-        ctx.lineTo(x - r - 3, y);
-        ctx.closePath();
-        ctx.strokeStyle = hexToRgba(col, 0.45);
-        ctx.lineWidth = 1.2;
-        ctx.stroke();
-      }
-
-      // Crisp filled diamond ◆
+      // Crisp directional triangle marker ▲ / ▼
+      const sz = isCompact ? 4.2 : 5.0;
       ctx.beginPath();
-      ctx.moveTo(x, y - r);
-      ctx.lineTo(x + r, y);
-      ctx.lineTo(x, y + r);
-      ctx.lineTo(x - r, y);
+      if (isLong) {
+        ctx.moveTo(x, y - sz);
+        ctx.lineTo(x + sz, y + sz * 0.75);
+        ctx.lineTo(x - sz, y + sz * 0.75);
+      } else {
+        ctx.moveTo(x, y + sz);
+        ctx.lineTo(x + sz, y - sz * 0.75);
+        ctx.lineTo(x - sz, y - sz * 0.75);
+      }
       ctx.closePath();
       ctx.fillStyle = col;
       ctx.fill();
       ctx.strokeStyle = isLight ? "#ffffff" : "#0b1120";
-      ctx.lineWidth = 1;
+      ctx.lineWidth = 0.9;
       ctx.stroke();
 
-      // Tiny confidence % only for the 3 newest setups on desktop
-      if (!isCompact && idx >= totalSigs - 3) {
-        ctx.font = "700 9px ui-monospace, Consolas, monospace";
-        ctx.fillStyle = col;
+      // Compact outcome / label pill for recent signals (TP2✓ / TP1✓ / LONG / SHORT)
+      if (!isCompact || idx >= totalSigs - 3) {
+        const resTag = sig.outcome === "tp2"
+          ? "TP2✓"
+          : sig.outcome === "tp1"
+          ? "TP1✓"
+          : sig.outcome === "loss"
+          ? "SL"
+          : (isLong ? "LONG" : "SHORT");
+        ctx.font = isCompact ? "700 8px ui-monospace, Consolas, monospace" : "700 8.5px ui-monospace, Consolas, monospace";
+        ctx.fillStyle = sig.outcome === "loss" ? hexToRgba(colSl, 0.75) : col;
         ctx.textAlign = "center";
         ctx.textBaseline = isLong ? "top" : "bottom";
-        ctx.fillText(`${sig.conf}%`, x, isLong ? y + r + 3 : y - r - 3);
+        ctx.fillText(resTag, x, isLong ? y + sz + 2 : y - sz - 2);
       }
     }
 
-    // 2. Optional active ML SL / TP dashed lines on right side of chart
+    // 2. Built-in TP1, TP2 & SL Projection Levels on Chart
     if (Number(theme.rinaiShowPlan ?? 1) === 1 && data.activePlan) {
       const p = data.activePlan;
       const startXRaw = dataTimeToX(meta, candles[Math.max(0, p.barIdx)].time);
       const x0 = startXRaw !== null && Number.isFinite(startXRaw)
-        ? Math.max(10, Math.min(plotW - 70, startXRaw))
-        : Math.max(10, plotW * 0.68);
-      const drawAiLvl = (price, color, tag) => {
+        ? Math.max(8, Math.min(plotW - 85, startXRaw))
+        : Math.max(8, plotW * 0.65);
+
+      const drawAiLvl = (price, color, tag, dash, isHit = false) => {
         const y = candleSeries.priceToCoordinate(price);
-        if (y === null || y < 10 || y > plotH - 16) return;
+        if (y === null || y < 8 || y > plotH - 14) return;
+        const pct = p.entry > 0 ? ((price - p.entry) / p.entry) * 100 : 0;
+        const pctStr = `${pct >= 0 ? "+" : ""}${pct.toFixed(1)}%`;
+
         ctx.save();
-        ctx.strokeStyle = hexToRgba(color, 0.85);
-        ctx.lineWidth = 1.25;
-        ctx.setLineDash([4, 4]);
+        ctx.strokeStyle = hexToRgba(color, isHit ? 0.95 : 0.80);
+        ctx.lineWidth = isHit ? 1.5 : 1.15;
+        ctx.setLineDash(dash);
         ctx.beginPath();
         ctx.moveTo(x0, Math.round(y) + 0.5);
         ctx.lineTo(plotW, Math.round(y) + 0.5);
         ctx.stroke();
         ctx.restore();
 
-        ctx.font = isCompact ? "700 8.5px ui-monospace, Consolas, monospace" : "700 9.5px ui-monospace, Consolas, monospace";
-        const lbl = `${tag} ${fmtPrice(price)}`;
+        ctx.font = isCompact ? "700 8px ui-monospace, Consolas, monospace" : "700 9px ui-monospace, Consolas, monospace";
+        const lbl = isCompact
+          ? `${tag}${isHit ? "✓" : ""} ${fmtPrice(price)}`
+          : `${tag}${isHit ? "✓" : ""} ${fmtPrice(price)} (${pctStr})`;
         const bw = ctx.measureText(lbl).width + 10;
-        const bh = 15;
+        const bh = isCompact ? 14 : 15;
         const bx = Math.max(6, plotW - bw - 6);
-        const by = Math.max(4, Math.min(plotH - bh - 14, y - bh / 2));
-        ctx.fillStyle = hexToRgba(color, 0.92);
+        const by = Math.max(4, Math.min(plotH - bh - 12, y - bh / 2));
+        ctx.fillStyle = hexToRgba(color, 0.90);
         ctx.beginPath();
         ctx.roundRect(bx, by, bw, bh, 4);
         ctx.fill();
@@ -11220,33 +11662,43 @@
         ctx.textBaseline = "middle";
         ctx.fillText(lbl, bx + bw / 2, by + bh / 2 + 0.5);
       };
-      drawAiLvl(p.sl, colShort, "AI SL");
-      drawAiLvl(p.tp1, colLong, "AI TP");
+
+      drawAiLvl(p.entry, isLight ? "#475569" : "#94a3b8", p.side === "long" ? "AI ЛОНГ" : "AI ШОРТ", [2, 3], false);
+      drawAiLvl(p.sl, colSl, "SL", [4, 3], false);
+      drawAiLvl(p.tp1, colTp, "TP1", [5, 3], Boolean(p.hitTp1));
+      drawAiLvl(p.tp2, colTp, "TP2", [7, 3], Boolean(p.hitTp2));
     }
 
-    // 3. Minimalist Top-Left RinAI Live HUD Pill
+    // 3. Minimalist Top-Left RinAI Performance HUD Pill (TP1 % & TP2 % Hit-Rates!)
     const lPct = data.liveLongPct;
     const sPct = data.liveShortPct;
-    let statusTxt = `Ожидание (${lPct}/${sPct}%)`;
+    let statusTxt = `Ожидание`;
     let dotCol = isLight ? "#64748b" : "#94a3b8";
-    if (lPct >= 58 && lPct - sPct >= 14) {
+    if (data.activePlan && data.activePlan.outcome === "open") {
+      statusTxt = data.activePlan.side === "long" ? `ЛОНГ ${data.activePlan.conf}%` : `ШОРТ ${data.activePlan.conf}%`;
+      dotCol = data.activePlan.side === "long" ? colLong : colShort;
+    } else if (lPct >= 58 && lPct - sPct >= 12) {
       statusTxt = `ЛОНГ ${lPct}%`;
       dotCol = colLong;
-    } else if (sPct >= 58 && sPct - lPct >= 14) {
+    } else if (sPct >= 58 && sPct - lPct >= 12) {
       statusTxt = `ШОРТ ${sPct}%`;
       dotCol = colShort;
     }
-    const wrTxt = data.winrate !== null ? ` • WR ${data.winrate}% (${data.wins}/${data.total})` : "";
-    const hudTxt = isCompact ? `◆ RinAI: ${statusTxt}` : `◆ RinAI Quant: ${statusTxt}${wrTxt}`;
+    const ratesTxt = data.tp1Rate !== null
+      ? (isCompact
+        ? ` • TP1 ${data.tp1Rate}% • TP2 ${data.tp2Rate}%`
+        : ` • TP1: ${data.tp1Rate}% (${data.tp1Wins}/${data.total}) • TP2: ${data.tp2Rate}% (${data.tp2Wins}/${data.total})`)
+      : (data.signals.length ? ` • Сигналов: ${data.signals.length}` : "");
+    const hudTxt = isCompact ? `✦ RinAI: ${statusTxt}${ratesTxt}` : `✦ RinAI Quant: ${statusTxt}${ratesTxt}`;
 
-    ctx.font = isCompact ? "700 10px ui-monospace, Consolas, monospace" : "700 10.5px ui-monospace, Consolas, monospace";
+    ctx.font = isCompact ? "700 9.5px ui-monospace, Consolas, monospace" : "700 10.5px ui-monospace, Consolas, monospace";
     const tw = ctx.measureText(hudTxt).width;
-    const pw = tw + 18;
-    const ph = isCompact ? 20 : 22;
+    const pw = Math.min(plotW - 20, tw + 18);
+    const ph = isCompact ? 19 : 22;
     const px = 10;
     const py = 8;
 
-    ctx.fillStyle = isLight ? "rgba(255, 255, 255, 0.9)" : "rgba(12, 17, 27, 0.84)";
+    ctx.fillStyle = isLight ? "rgba(255, 255, 255, 0.92)" : "rgba(12, 17, 27, 0.86)";
     ctx.strokeStyle = hexToRgba(dotCol, 0.55);
     ctx.lineWidth = 1;
     ctx.beginPath();

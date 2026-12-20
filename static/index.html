@@ -11,7 +11,7 @@
   <link rel="manifest" href="/manifest.json?v=16" />
   <link rel="icon" type="image/png" href="/static/favicon.png?v=16" />
   <link rel="apple-touch-icon" href="/static/icon-192.png?v=16" />
-  <link rel="stylesheet" href="/static/styles.css?v=65" />
+  <link rel="stylesheet" href="/static/styles.css?v=66" />
   <script src="https://unpkg.com/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js"></script>
 </head>
 <body data-mtab="chart">
@@ -394,6 +394,19 @@
               <label class="color-row"><span>Импульс вниз</span><input type="color" data-ckey="sqzDownColor" /></label>
               <label class="color-row"><span>Точки сжатия (ON)</span><input type="color" data-ckey="sqzOnColor" /></label>
               <label class="color-row"><span>Точки выхода (OFF)</span><input type="color" data-ckey="sqzOffColor" /></label>
+            </div>
+          </details>
+
+          <details class="ind-color-acc" data-ind-acc="whaledom">
+            <summary>
+              <span class="ind-acc-title">Доминация и Киты (Deep DOM)</span>
+              <button type="button" class="ind-acc-reset" data-reset-acc="whaledom" title="Сбросить цвета Доминации">↺</button>
+            </summary>
+            <div class="ind-acc-body">
+              <label class="color-row"><span>Фон панели Доминации</span><input type="color" data-ckey="whaledomBg" /></label>
+              <label class="color-row"><span>Доминация лонгистов</span><input type="color" data-ckey="whaledomLong" /></label>
+              <label class="color-row"><span>Доминация шортистов</span><input type="color" data-ckey="whaledomShort" /></label>
+              <label class="color-row"><span>Линия китов (Smart Money)</span><input type="color" data-ckey="whaledomLine" /></label>
             </div>
           </details>
 
@@ -786,12 +799,12 @@
               </div>
               <input type="checkbox" class="tv-switch" data-ind="atrstop" />
             </label>
-            <label class="ind-row ind-row-featured" data-ind-name="rinai quant ai ии ml нейросеть машинное обучение сигналы вход точки входа">
+            <label class="ind-row ind-row-featured" data-ind-name="rinai quant ai ии ml нейросеть машинное обучение сигналы вход точки входа tp1 tp2">
               <div class="ind-row-info">
                 <span class="ind-dot" style="background:linear-gradient(135deg,#06b6d4,#f43f5e)"></span>
                 <div>
-                  <div class="ind-name">✦ RinAI Quant (ML-сигналы)</div>
-                  <div class="ind-desc">Честный walk-forward ML (k-NN) без перерисовки + живой WR и SL/TP</div>
+                  <div class="ind-name">✦ RinAI Quant (ИИ-точки входа)</div>
+                  <div class="ind-desc">Анализ всех индикаторов, стакана и дельты • точки входа, TP1/TP2 и % отработки</div>
                 </div>
               </div>
               <input type="checkbox" class="tv-switch" data-ind="rinai" />
@@ -891,6 +904,16 @@
                 </div>
               </div>
               <input type="checkbox" class="tv-switch" data-ind="delta" />
+            </label>
+            <label class="ind-row ind-row-featured" data-ind-name="dominance доминация киты крупные игроки whale deep dom стакан лонги шорты">
+              <div class="ind-row-info">
+                <span class="ind-dot" style="background:linear-gradient(135deg,#10b981,#f59e0b,#ef4444)"></span>
+                <div>
+                  <div class="ind-name">★ Доминация и Киты (Deep DOM)</div>
+                  <div class="ind-desc">Лонгисты vs шортисты по расширенной глубине стакана (±6%) и объёмам китов</div>
+                </div>
+              </div>
+              <input type="checkbox" class="tv-switch" data-ind="whaledom" />
             </label>
           </div>
         </div>
@@ -1248,10 +1271,6 @@
               <span>Новости</span>
               <span id="news-upcoming-badge" class="alerts-badge hidden">0</span>
             </button>
-            <button class="dd-trigger btn-ai-bar" id="btn-ai-open" title="ИИ-Аналитик текущей монеты (точка входа, SL/TP, стакан, новости)">
-              <svg class="ui-ico" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/><path d="M19 3v4M21 5h-4"/></svg>
-              <span>ИИ</span>
-            </button>
             <button class="dd-trigger btn-add-alert-bar" id="btn-toolbar-add-alert" title="Добавить уведомление на график">
               <svg class="ui-ico" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
               <span>+ Уведомление</span>
@@ -1514,6 +1533,40 @@
               <div id="delta-chart"></div>
             </div>
             <div class="resize-handle" data-target="delta-wrap" data-key="delta" data-default="135" data-min="90" data-max="420" title="Потяните вверх/вниз для изменения размера"><span></span></div>
+          </div>
+
+          <!-- Dynamic Indicator Pane: Deep DOM Institutional Dominance & Whales (v66) -->
+          <div class="subchart-card card ind-pane-hidden" id="whaledom-card" data-pane-id="whaledom" data-mobile-tab="chart">
+            <div class="subchart-header">
+              <div class="subchart-left">
+                <span class="subchart-title">Доминация и Киты</span>
+                <span class="osc-pill" id="whaledom-verdict-pill">БАЛАНС 50%</span>
+                <span class="osc-pill" id="whaledom-walls-pill">Киты: —</span>
+                <span class="osc-pill desktop-only" id="whaledom-depth-pill">±6%</span>
+              </div>
+              <div class="subchart-right-tools">
+                <div class="pane-order-btns">
+                  <button type="button" class="btn-pane-move" data-move-pane="up" title="Переместить выше" aria-label="Выше">↑</button>
+                  <button type="button" class="btn-pane-move" data-move-pane="down" title="Переместить ниже" aria-label="Ниже">↓</button>
+                </div>
+                <button type="button" class="btn-pane-color" data-open-ind-color="whaledom" title="Настроить цвета Доминации и Китов" aria-label="Настроить цвета">
+                  <svg class="ui-ico" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+                </button>
+                <button type="button" class="btn-pane-close" data-close-pane="whaledom" title="Убрать Доминацию и Китов">✕</button>
+              </div>
+            </div>
+            <div class="whaledom-strip" id="whaledom-strip">
+              <div class="wd-tug-wrap">
+                <span class="wd-lbl bull" id="wd-long-txt">ЛОНГ 50%</span>
+                <div class="wd-tug-track"><div class="wd-tug-long" id="wd-tug-bar" style="width:50%"></div></div>
+                <span class="wd-lbl bear" id="wd-short-txt">50% ШОРТ</span>
+              </div>
+              <div class="wd-bands-row" id="wd-bands-row"></div>
+            </div>
+            <div class="ind-sub-wrap" id="whaledom-wrap">
+              <div id="whaledom-chart"></div>
+            </div>
+            <div class="resize-handle" data-target="whaledom-wrap" data-key="whaledom" data-default="140" data-min="90" data-max="420" title="Потяните вверх/вниз для изменения размера"><span></span></div>
           </div>
         </div>
       </section>
@@ -1805,9 +1858,6 @@
         <span class="tvb-fx">fx</span>
         <span id="tvb-ind-badge" class="tvb-mini-badge">2</span>
       </button>
-      <button type="button" class="tvb-ico-btn" id="tvb-ai" title="ИИ-Аналитик сделки">
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/><path d="M19 3v4M21 5h-4"/></svg>
-      </button>
       <button type="button" class="tvb-ico-btn" id="tvb-alerts" title="Уведомления на телефон">
         <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
         <span id="tvb-alerts-badge" class="tvb-mini-badge hidden">0</span>
@@ -1838,6 +1888,6 @@
     <div id="pwa-toast" class="pwa-toast hidden"></div>
   </div>
 
-  <script src="/static/app.js?v=65"></script>
+  <script src="/static/app.js?v=66"></script>
 </body>
 </html>
