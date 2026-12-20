@@ -573,6 +573,7 @@
     rinsigFillAlpha: 36,
     rinsigLong: "#22c55e",
     rinsigShort: "#ef4444",
+    rinsigSens: 64,
     rsiW: 2,
     rsiLine70: "#ef4444",
     rsiLine70Style: 2,
@@ -681,7 +682,7 @@
     "atrStopUpColor", "atrStopDownColor", "deltaUpColor", "deltaDownColor",
     "whaledomLong", "whaledomShort",
     "smartSlMode", "smartSlBuf", "smartSlRr",
-    "rinaiMinConf", "rinaiShowPlan",
+    "rinaiMinConf", "rinaiShowPlan", "rinsigSens",
   ]);
 
   function loadTheme() {
@@ -8322,7 +8323,7 @@
       }
     }
 
-    // 6. Faster composite 0..100 oscillator (56% RSI + 24% MACD + 20% StochRSI, 0.72/0.28 reactivity)
+    // 6. Responsive composite 0..100 oscillator (55% RSI + 25% MACD + 20% StochRSI, 0.70/0.30 reactivity)
     const osc = new Array(n).fill(50);
     for (let i = 34; i < n; i++) {
       let maxAbs = 1e-12;
@@ -8332,8 +8333,8 @@
         if (a > maxAbs) maxAbs = a;
       }
       const macdNorm = 50 + Math.max(-50, Math.min(50, (macdH[i] / maxAbs) * 48));
-      const raw = Math.max(2, Math.min(98, 0.56 * rsiS[i] + 0.24 * macdNorm + 0.20 * stochK[i]));
-      osc[i] = i === 34 ? raw : raw * 0.72 + osc[i - 1] * 0.28;
+      const raw = Math.max(2, Math.min(98, 0.55 * rsiS[i] + 0.25 * macdNorm + 0.20 * stochK[i]));
+      osc[i] = i === 34 ? raw : raw * 0.70 + osc[i - 1] * 0.30;
     }
 
     const startOffset = 34;
@@ -8345,7 +8346,7 @@
       series.push({ time: candles[i].time, value: Number(osc[i].toFixed(2)) });
     }
 
-    // 7. Faster 1-bar right pivot confirmation for earlier divergence detection
+    // 7. Fast 1-bar right pivot confirmation for Regular AND Hidden divergences
     const pLows = [];
     const pHighs = [];
     for (let i = startOffset + 4; i < n - 1; i++) {
@@ -8359,36 +8360,53 @@
       if (isH) pHighs.push({ i, v: osc[i], m: macdH[i], price: highs[i] });
     }
 
-    // 8. High-Precision Multi-Filter Entry Signals (RSI + MACD + StochRSI + Volume/Delta + ADX/DI + EMA20/50)
+    // 8. Weighted Multi-Factor Confluence Scoring Engine v68 (exact analyzer.py parity!)
+    // Catches obvious Long & Short swings (trend pullbacks, range tops/bottoms, regular & hidden divergences)
+    // without dropping setups to rigid 8-way single-bar AND-gate conjunction!
     const ema20 = emaArr(closes, 20);
+    const minScore = Math.max(54, Math.min(78, Number(theme.rinsigSens ?? 64)));
     const signals = [];
     let lastLongBar = -999;
     let lastShortBar = -999;
+    let lastAnyBar = -999;
 
     for (let i = 55; i < n; i++) {
       const c = candles[i];
-      const bullRegime = ema20[i] > ema50[i] && ema50[i] > ema50[i - 5] && closes[i] >= ema50[i] * 0.992;
-      const bearRegime = ema20[i] < ema50[i] && ema50[i] < ema50[i - 5] && closes[i] <= ema50[i] * 1.008;
+      const cOpen = opens[i], cHigh = highs[i], cLow = lows[i], cClose = closes[i];
+      const rng = Math.max(cHigh - cLow, 1e-12);
+      const lowerWick = (Math.min(cOpen, cClose) - cLow) / rng;
+      const upperWick = (cHigh - Math.max(cOpen, cClose)) / rng;
 
-      const oscHookUp = osc[i] > osc[i - 1] && (osc[i - 1] <= osc[i - 2] || osc[i - 2] <= osc[i - 3]);
-      const oscHookDn = osc[i] < osc[i - 1] && (osc[i - 1] >= osc[i - 2] || osc[i - 2] >= osc[i - 3]);
-      const macdUp = macdH[i] > macdH[i - 1];
-      const macdDn = macdH[i] < macdH[i - 1];
-      const stochBull = (stochK[i] > stochD[i] && stochK[i] <= 55) || (stochK[i] > stochK[i - 1] && stochK[i - 1] <= 24);
-      const stochBear = (stochK[i] < stochD[i] && stochK[i] >= 45) || (stochK[i] < stochK[i - 1] && stochK[i - 1] >= 76);
+      // Timeframe-agnostic volatility & dead micro-chop guard (works across 1m..1w)
+      const atrPct = atr[i] / Math.max(cClose, 1e-9);
+      let hi20 = -Infinity, lo20 = Infinity;
+      for (let k = Math.max(0, i - 20); k <= i; k++) {
+        if (highs[k] > hi20) hi20 = highs[k];
+        if (lows[k] < lo20) lo20 = lows[k];
+      }
+      if (atrPct < 0.0004 || (hi20 - lo20) < atr[i] * 2.6) continue;
 
-      const volOk = volRatio[i] >= 0.82 || volRatio[i - 1] >= 1.15;
-      const climaxVol = volRatio[i] >= 1.30 || volRatio[i - 1] >= 1.40;
-      const deltaBull = barDelta[i] > 0;
-      const deltaBear = barDelta[i] < 0;
-      const strongBearTrend = adxArr[i] >= 25 && dimArr[i] > dipArr[i] + 4;
-      const strongBullTrend = adxArr[i] >= 25 && dipArr[i] > dimArr[i] + 4;
+      const bullTrend = ema20[i] > ema50[i] && ema50[i] >= ema50[i - 5] * 0.999;
+      const bearTrend = ema20[i] < ema50[i] && ema50[i] <= ema50[i - 5] * 1.001;
+      const strongBull = adxArr[i] >= 30 && dipArr[i] > dimArr[i] + 6;
+      const strongBear = adxArr[i] >= 30 && dimArr[i] > dipArr[i] + 6;
 
-      // LONG Confluence
-      if (oscHookUp && macdUp && stochBull && deltaBull && volOk && closes[i] > opens[i] && (i - lastLongBar) >= 14 && osc[i] <= 44) {
-        let minRec = 100;
+      let wLo = Infinity, wHi = -Infinity;
+      for (let k = Math.max(0, i - 40); k <= i; k++) {
+        if (lows[k] < wLo) wLo = lows[k];
+        if (highs[k] > wHi) wHi = highs[k];
+      }
+      const posRng = wHi > wLo ? (cClose - wLo) / (wHi - wLo) : 0.5;
+
+      // ---- LONG CANDIDATE ----
+      let minOsc4 = 100;
+      for (let k = i - 4; k <= i; k++) if (osc[k] < minOsc4) minOsc4 = osc[k];
+      const bullBar = (cClose > cOpen) || (cClose > cLow + 0.62 * rng && lowerWick >= 0.36);
+      const bullTurn = osc[i] > osc[i - 1] && (osc[i] - minOsc4 >= 1.2) && minOsc4 <= 46 && osc[i] <= 54;
+      const bullPxOk = (cClose > ema5[i]) || (cClose > highs[i - 1]) || (bullBar && lowerWick >= 0.42);
+
+      if (bullTurn && bullBar && bullPxOk && (i - lastLongBar) >= 10 && (i - lastAnyBar) >= 4) {
         let curLow = Infinity, curOscL = 100, curMacdL = Infinity;
-        for (let k = i - 4; k <= i; k++) if (osc[k] < minRec) minRec = osc[k];
         for (let k = i - 3; k <= i; k++) {
           if (lows[k] < curLow) curLow = lows[k];
           if (osc[k] < curOscL) curOscL = osc[k];
@@ -8396,47 +8414,86 @@
         }
 
         let divPrev = null;
+        let divKind = null;
         for (let p = pLows.length - 1; p >= 0; p--) {
           const pv = pLows[p];
           const gap = i - pv.i;
-          if (gap < 9) continue;
+          if (gap < 7) continue;
           if (gap > 75) break;
-          if (curLow <= pv.price * 1.003 && curOscL > pv.v + 2.5 && curMacdL > pv.m && pv.v <= 36) {
+          // Regular bullish divergence
+          if (curLow <= pv.price * 1.004 && curOscL > pv.v + 2.0 && curMacdL >= pv.m * 1.08 && pv.v <= 42) {
             divPrev = pv;
+            divKind = "reg";
+            break;
+          }
+          // Hidden bullish divergence (trend continuation pullback!)
+          if (bullTrend && curLow > pv.price * 1.002 && curOscL < pv.v - 2.0 && pv.v <= 52) {
+            divPrev = pv;
+            divKind = "hid";
             break;
           }
         }
 
-        const adxBullOk = adxArr[i] < 18 || dipArr[i] >= dimArr[i] - 2;
-        const adxRevOk = !strongBearTrend || (Boolean(divPrev) && climaxVol);
-        const trendLong = bullRegime && adxBullOk && closes[i] > ema8[i] && (minRec <= 35 || Boolean(divPrev));
-        const revLong = !bullRegime && adxRevOk && (
-          (Boolean(divPrev) && minRec <= 29 && closes[i] > ema8[i])
-          || (minRec <= 19 && climaxVol && closes[i] > ema5[i])
-        );
-        if (trendLong || revLong) {
+        let score = 0;
+        if (minOsc4 <= 24) score += 24;
+        else if (minOsc4 <= 33) score += 18;
+        else if (minOsc4 <= 41) score += 12;
+        else score += 6;
+
+        if (divKind === "reg") score += 22;
+        else if (divKind === "hid") score += 16;
+
+        if (macdH[i] > macdH[i - 1]) {
+          score += 10;
+          if (macdH[i - 1] > macdH[i - 2] || macdH[i] > 0) score += 4;
+        }
+        if ((stochK[i] > stochD[i] && stochK[i] <= 65) || (stochK[i] > stochK[i - 1] && stochK[i - 1] <= 24)) {
+          score += 14;
+        } else if (stochK[i] > stochK[i - 1]) {
+          score += 7;
+        }
+        if (volRatio[i] >= 1.15 || volRatio[i - 1] >= 1.35) score += 8;
+        else if (volRatio[i] >= 0.78) score += 4;
+        if (barDelta[i] > 0 || (barDelta[i] + barDelta[i - 1]) > 0 || lowerWick >= 0.40) score += 8;
+
+        if (bullTrend && (adxArr[i] < 18 || dipArr[i] >= dimArr[i] - 3)) score += 16;
+        else if (adxArr[i] < 22) score += 8;
+        else if (strongBear) score -= 12;
+
+        if (posRng <= 0.35 || cClose > ema8[i]) {
+          score += (posRng <= 0.35 && cClose > ema8[i]) ? 10 : 6;
+        }
+
+        if (score >= minScore) {
           lastLongBar = i;
+          lastAnyBar = i;
           signals.push({
             side: "long",
             barIdx: i,
             sIdx: i,
             time: c.time,
             oscVal: osc[i],
-            price: closes[i],
-            low: lows[i],
-            high: highs[i],
+            price: cClose,
+            low: cLow,
+            high: cHigh,
+            score,
             isDiv: Boolean(divPrev),
+            divKind,
             divPrevIdx: divPrev ? divPrev.i : null,
             divPrevVal: divPrev ? divPrev.v : null,
           });
         }
       }
 
-      // SHORT Confluence
-      if (oscHookDn && macdDn && stochBear && deltaBear && volOk && closes[i] < opens[i] && (i - lastShortBar) >= 14 && osc[i] >= 56) {
-        let maxRec = 0;
+      // ---- SHORT CANDIDATE ----
+      let maxOsc4 = 0;
+      for (let k = i - 4; k <= i; k++) if (osc[k] > maxOsc4) maxOsc4 = osc[k];
+      const bearBar = (cClose < cOpen) || (cClose < cHigh - 0.62 * rng && upperWick >= 0.36);
+      const bearTurn = osc[i] < osc[i - 1] && (maxOsc4 - osc[i] >= 1.2) && maxOsc4 >= 54 && osc[i] >= 46;
+      const bearPxOk = (cClose < ema5[i]) || (cClose < lows[i - 1]) || (bearBar && upperWick >= 0.42);
+
+      if (bearTurn && bearBar && bearPxOk && (i - lastShortBar) >= 10 && (i - lastAnyBar) >= 4) {
         let curHigh = -Infinity, curOscH = 0, curMacdH = -Infinity;
-        for (let k = i - 4; k <= i; k++) if (osc[k] > maxRec) maxRec = osc[k];
         for (let k = i - 3; k <= i; k++) {
           if (highs[k] > curHigh) curHigh = highs[k];
           if (osc[k] > curOscH) curOscH = osc[k];
@@ -8444,36 +8501,71 @@
         }
 
         let divPrev = null;
+        let divKind = null;
         for (let p = pHighs.length - 1; p >= 0; p--) {
           const pv = pHighs[p];
           const gap = i - pv.i;
-          if (gap < 9) continue;
+          if (gap < 7) continue;
           if (gap > 75) break;
-          if (curHigh >= pv.price * 0.997 && curOscH < pv.v - 2.5 && curMacdH < pv.m && pv.v >= 64) {
+          // Regular bearish divergence
+          if (curHigh >= pv.price * 0.996 && curOscH < pv.v - 2.0 && curMacdH <= pv.m * 1.08 && pv.v >= 58) {
             divPrev = pv;
+            divKind = "reg";
+            break;
+          }
+          // Hidden bearish divergence (downtrend continuation rally!)
+          if (bearTrend && curHigh < pv.price * 0.998 && curOscH > pv.v + 2.0 && pv.v >= 48) {
+            divPrev = pv;
+            divKind = "hid";
             break;
           }
         }
 
-        const adxBearOk = adxArr[i] < 18 || dimArr[i] >= dipArr[i] - 2;
-        const adxRevOk = !strongBullTrend || (Boolean(divPrev) && climaxVol);
-        const trendShort = bearRegime && adxBearOk && closes[i] < ema8[i] && (maxRec >= 65 || Boolean(divPrev));
-        const revShort = !bearRegime && adxRevOk && (
-          (Boolean(divPrev) && maxRec >= 71 && closes[i] < ema8[i])
-          || (maxRec >= 81 && climaxVol && closes[i] < ema5[i])
-        );
-        if (trendShort || revShort) {
+        let score = 0;
+        if (maxOsc4 >= 76) score += 24;
+        else if (maxOsc4 >= 67) score += 18;
+        else if (maxOsc4 >= 59) score += 12;
+        else score += 6;
+
+        if (divKind === "reg") score += 22;
+        else if (divKind === "hid") score += 16;
+
+        if (macdH[i] < macdH[i - 1]) {
+          score += 10;
+          if (macdH[i - 1] < macdH[i - 2] || macdH[i] < 0) score += 4;
+        }
+        if ((stochK[i] < stochD[i] && stochK[i] >= 35) || (stochK[i] < stochK[i - 1] && stochK[i - 1] >= 76)) {
+          score += 14;
+        } else if (stochK[i] < stochK[i - 1]) {
+          score += 7;
+        }
+        if (volRatio[i] >= 1.15 || volRatio[i - 1] >= 1.35) score += 8;
+        else if (volRatio[i] >= 0.78) score += 4;
+        if (barDelta[i] < 0 || (barDelta[i] + barDelta[i - 1]) < 0 || upperWick >= 0.40) score += 8;
+
+        if (bearTrend && (adxArr[i] < 18 || dimArr[i] >= dipArr[i] - 3)) score += 16;
+        else if (adxArr[i] < 22) score += 8;
+        else if (strongBull) score -= 12;
+
+        if (posRng >= 0.65 || cClose < ema8[i]) {
+          score += (posRng >= 0.65 && cClose < ema8[i]) ? 10 : 6;
+        }
+
+        if (score >= minScore) {
           lastShortBar = i;
+          lastAnyBar = i;
           signals.push({
             side: "short",
             barIdx: i,
             sIdx: i,
             time: c.time,
             oscVal: osc[i],
-            price: closes[i],
-            low: lows[i],
-            high: highs[i],
+            price: cClose,
+            low: cLow,
+            high: cHigh,
+            score,
             isDiv: Boolean(divPrev),
+            divKind,
             divPrevIdx: divPrev ? divPrev.i : null,
             divPrevVal: divPrev ? divPrev.v : null,
           });
@@ -9203,6 +9295,7 @@
     rinsignal: {
       dotKey: null,
       fields: [
+        { type: "choice", key: "rinsigSens", label: "Чувствительность входов", opts: [{ v: 58, txt: "Больше" }, { v: 64, txt: "Баланс" }, { v: 72, txt: "Строго" }] },
         { type: "color", key: "rinsigBg", label: "Фон панели" },
         { type: "color", key: "rinsigLine", label: "Линия осциллятора" },
         { type: "width", key: "rinsigW", label: "Толщина линии", opts: [1, 2, 3, 4] },
