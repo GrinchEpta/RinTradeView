@@ -132,6 +132,7 @@ class SymbolEngine:
         )
         self.structure_cache: dict[tuple[str, str], dict[str, Any]] = {}
         self.liq_cache: dict[tuple[str, str, str], dict[str, Any]] = {}
+        self.depth_view_cache: dict[str, Any] = {"ts": 0.0, "price": 0.0, "data": None}
         self.rinsig_alert_cache: dict[str, tuple[float, int, dict[str, Any]]] = {}
         self.ai_bot_alert_cache: dict[str, tuple[float, int, dict[str, Any]]] = {}
         self.adx_alert_cache: dict[str, tuple[float, int, dict[str, Any]]] = {}
@@ -268,14 +269,14 @@ class RadarServer:
     def _get_status(self, eng: SymbolEngine) -> dict[str, Any]:
         now = time.time()
         feed = eng.feed
-        lats = [v for v in (feed.fut_latency_ms, feed.spot_latency_ms) if v > 0]
-        avg_lat = round(sum(lats) / len(lats)) if lats else 0
+        # Futures-first latency (never let slow Spot WS double the Futures ping readout)
+        primary_lat = round(feed.fut_latency_ms) if feed.fut_latency_ms > 0 else round(feed.spot_latency_ms)
         return {
             "ws_connected": feed.ws_connected,
             "fut_ws": feed.fut_ws_connected,
             "spot_ws": feed.spot_ws_connected,
             "has_spot": feed.has_spot,
-            "latency_ms": avg_lat,
+            "latency_ms": primary_lat,
             "fut_latency_ms": round(feed.fut_latency_ms),
             "spot_latency_ms": round(feed.spot_latency_ms),
             "trades_per_sec": feed.get_trades_per_sec(),
@@ -313,41 +314,52 @@ class RadarServer:
         if active_price <= 0 and candles:
             active_price = candles[-1]["close"]
 
-        liquidity = eng.analyzer.analyze_liquidity(
-            eng.feed.fut_bids,
-            eng.feed.fut_asks,
-            eng.feed.spot_bids if eng.feed.has_spot else [],
-            eng.feed.spot_asks if eng.feed.has_spot else [],
-            active_price or fut_price or spot_price,
-        )
-        liquidity["dom"] = eng.analyzer.build_live_dom(
-            eng.feed.fut_bids,
-            eng.feed.fut_asks,
-            fut_price or active_price,
-        )
-        liquidity["deep_dom"] = eng.analyzer.analyze_deep_dominance(
-            eng.feed.fut_bids,
-            eng.feed.fut_asks,
-            eng.feed.spot_bids if eng.feed.has_spot else [],
-            eng.feed.spot_asks if eng.feed.has_spot else [],
-            fut_price or active_price,
-            liquidity["dom"],
-        )
-
-        # Heavy candle structure analysis is cached for 4.5s unless klines updated
-        key = (market, tf)
         now = time.time()
+        # Live top-50 MetaScalp DOM updates every tick (<0.3ms), while heavy +/-8.5% cluster + +/-6% deep_dom
+        # scans across 3,500-10,800 levels are cached for 1.0s so the asyncio event loop never stalls!
+        live_dom = eng.analyzer.build_live_dom(
+            eng.feed.fut_bids,
+            eng.feed.fut_asks,
+            fut_price or active_price,
+        )
+        dcache = eng.depth_view_cache
+        if force_structure or dcache["data"] is None or (now - dcache["ts"]) >= 1.0:
+            liquidity = eng.analyzer.analyze_liquidity(
+                eng.feed.fut_bids,
+                eng.feed.fut_asks,
+                eng.feed.spot_bids if eng.feed.has_spot else [],
+                eng.feed.spot_asks if eng.feed.has_spot else [],
+                active_price or fut_price or spot_price,
+            )
+            liquidity["dom"] = live_dom
+            liquidity["deep_dom"] = eng.analyzer.analyze_deep_dominance(
+                eng.feed.fut_bids,
+                eng.feed.fut_asks,
+                eng.feed.spot_bids if eng.feed.has_spot else [],
+                eng.feed.spot_asks if eng.feed.has_spot else [],
+                fut_price or active_price,
+                live_dom,
+            )
+            eng.depth_view_cache = {"ts": now, "price": active_price, "data": liquidity}
+        else:
+            liquidity = dcache["data"]
+            liquidity["dom"] = live_dom
+
+        # Heavy candle structure analysis is cached for 8.0s and offloaded to a worker thread
+        key = (market, tf)
         kver = eng.feed.get_kline_version(market, tf)
         cached = eng.structure_cache.get(key)
         need_recompute = (
             force_structure
             or cached is None
             or cached["kver"] != kver
-            or (now - cached["ts"]) >= 4.5
+            or (now - cached["ts"]) >= 8.0
         )
 
         if need_recompute:
-            structure = eng.analyzer.analyze_candles(candles, liquidity["clusters"], active_price)
+            structure = await asyncio.to_thread(
+                eng.analyzer.analyze_candles, list(candles), liquidity["clusters"], active_price
+            )
             eng.structure_cache[key] = {"ts": now, "kver": kver, "data": structure}
         else:
             structure = cached["data"]
@@ -389,15 +401,18 @@ class RadarServer:
         if active_price <= 0 and candles:
             active_price = candles[-1]["close"]
 
-        oscillators = eng.analyzer.compute_oscillators(candles)
-        oi_chart = eng.analyzer.compute_oi_chart(candles, oi_series, active_price or fut_price)
-        liquidations = eng.analyzer.compute_liquidations_data(
-            candles=candles,
+        oscillators = await asyncio.to_thread(eng.analyzer.compute_oscillators, list(candles))
+        oi_chart = await asyncio.to_thread(
+            eng.analyzer.compute_oi_chart, list(candles), list(oi_series), active_price or fut_price
+        )
+        liquidations = await asyncio.to_thread(
+            eng.analyzer.compute_liquidations_data,
+            candles=list(candles),
             liquidations=list(eng.feed.liquidations),
             current_price=active_price or fut_price,
             oi_usd=eng.feed.fut_ticker["oi_usd"],
             tf_sec=TF_SECONDS[tf],
-            heatmap_candles=hm_candles,
+            heatmap_candles=list(hm_candles) if hm_candles else None,
             hm_range=hm_range,
         )
         eng.liq_cache[(eff_market, tf, hm_range)] = {
@@ -467,15 +482,16 @@ class RadarServer:
         kver = eng.feed.get_kline_version(eff_market, tf)
         cached_liq = eng.liq_cache.get(key)
         send_heatmap = False
-        if cached_liq is None or cached_liq["kver"] != kver or (now - cached_liq["ts"]) >= 6.0:
+        if cached_liq is None or cached_liq["kver"] != kver or (now - cached_liq["ts"]) >= 10.0:
             hm_candles = await eng.feed.ensure_heatmap_klines(eff_market, hm_range)
-            liq_data = eng.analyzer.compute_liquidations_data(
-                candles=candles,
+            liq_data = await asyncio.to_thread(
+                eng.analyzer.compute_liquidations_data,
+                candles=list(candles),
                 liquidations=list(eng.feed.liquidations),
                 current_price=active_price or fut_price,
                 oi_usd=eng.feed.fut_ticker["oi_usd"],
                 tf_sec=TF_SECONDS[tf],
-                heatmap_candles=hm_candles,
+                heatmap_candles=list(hm_candles) if hm_candles else None,
                 hm_range=hm_range,
             )
             eng.liq_cache[key] = {"ts": now, "kver": kver, "data": liq_data}
@@ -747,7 +763,7 @@ class RadarServer:
                         eng = await self.get_engine(sym, exchange=ex)
                         candles = await eng.feed.ensure_klines("futures", tf)
                         if candles:
-                            osc = eng.analyzer.compute_oscillators(candles)
+                            osc = eng.analyzer.compute_oscillators(candles[-80:])
                             entry_osc: dict[str, float] = {}
                             if osc.get("rsi"):
                                 entry_osc["rsi"] = float(osc["rsi"][-1]["value"])
@@ -769,10 +785,10 @@ class RadarServer:
                                 continue
                             closed_ts = int(candles[-2]["time"])
                             cached = eng.rinsig_alert_cache.get(tf)
-                            if cached and cached[1] == closed_ts and (now_rs - cached[0]) < 15.0:
+                            if cached and cached[1] == closed_ts:
                                 rinsig_by_target[(ex, sym, tf)] = cached[2]
                             else:
-                                rs_res = eng.analyzer.compute_rinsignal_pro(candles)
+                                rs_res = await asyncio.to_thread(eng.analyzer.compute_rinsignal_pro, list(candles))
                                 eng.rinsig_alert_cache[tf] = (now_rs, closed_ts, rs_res)
                                 rinsig_by_target[(ex, sym, tf)] = rs_res
 
@@ -1185,6 +1201,9 @@ class RadarServer:
                         cmd = fast_loads(msg.data)
                     except Exception:
                         continue
+                    if cmd.get("action") == "ping":
+                        await ws.send_str(fast_dumps({"type": "pong", "t": cmd.get("t", 0)}))
+                        continue
                     if cmd.get("action") == "config":
                         new_ex = normalize_exchange(cmd.get("exchange", self.clients[ws]["exchange"]))
                         new_sym = self._resolve_symbol(cmd.get("symbol", self.clients[ws]["symbol"]), new_ex)
@@ -1233,12 +1252,17 @@ class RadarServer:
 
     async def on_startup(self, app: web.Application) -> None:
         timeout = aiohttp.ClientTimeout(total=12, connect=6)
-        connector = aiohttp.TCPConnector(limit=64, ttl_dns_cache=300, keepalive_timeout=60)
+        connector = aiohttp.TCPConnector(
+            limit=64,
+            ttl_dns_cache=600,
+            keepalive_timeout=60,
+            enable_cleanup_closed=True,
+        )
         self._http_session = aiohttp.ClientSession(
             timeout=timeout,
             connector=connector,
             headers={"User-Agent": "RinTradeView/3.0", "Accept": "application/json"},
-            json_serialize=lambda obj: json.dumps(obj),
+            json_serialize=fast_dumps,
         )
         await self._refresh_catalog()
         await self.get_engine(DEFAULT_SYMBOL, initial_tf="1h", exchange=DEFAULT_EXCHANGE)

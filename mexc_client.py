@@ -293,6 +293,8 @@ class MexcFeedManager:
         self.spot_latency_ms: float = 0.0
         self._fut_ping_sent_at: float = 0.0
         self._spot_ping_sent_at: float = 0.0
+        self._fut_rtt_win: deque[float] = deque(maxlen=5)
+        self._spot_rtt_win: deque[float] = deque(maxlen=5)
         self.last_error: str = ""
         self._trade_ts_ring: deque[float] = deque(maxlen=2000)
 
@@ -372,14 +374,14 @@ class MexcFeedManager:
     def _record_rtt(self, market: str, rtt_ms: float) -> None:
         if not (1.0 <= rtt_ms <= 5000.0):
             return
+        win = self._fut_rtt_win if market == "futures" else self._spot_rtt_win
+        win.append(rtt_ms)
+        ordered = sorted(win)
+        med = ordered[len(ordered) // 2]
         if market == "futures":
-            self.fut_latency_ms = (
-                rtt_ms if self.fut_latency_ms == 0.0 else (0.7 * self.fut_latency_ms + 0.3 * rtt_ms)
-            )
+            self.fut_latency_ms = med
         else:
-            self.spot_latency_ms = (
-                rtt_ms if self.spot_latency_ms == 0.0 else (0.7 * self.spot_latency_ms + 0.3 * rtt_ms)
-            )
+            self.spot_latency_ms = med
 
     def sync_book_lists(self) -> None:
         """Materialize deep order book levels (covering all S/R zones within +/-8.5%) when dirty."""
@@ -1219,7 +1221,7 @@ class MexcFeedManager:
             try:
                 assert self.session is not None
                 async with self.session.ws_connect(
-                    FUTURES_WS, heartbeat=None, autoping=False, receive_timeout=25.0
+                    FUTURES_WS, heartbeat=None, autoping=False, compress=0, receive_timeout=25.0
                 ) as ws:
                     self.fut_ws_connected = True
                     backoff = 1.0
@@ -1249,17 +1251,15 @@ class MexcFeedManager:
         self.fut_ws_connected = False
 
     async def _fut_ws_pinger(self, ws: aiohttp.ClientWebSocketResponse) -> None:
-        # Send immediate initial ping to measure real RTT right after connect
-        first = True
+        # Wait 1.2s for initial sub burst to clear so first RTT is clean, then ping every 6s
+        await asyncio.sleep(1.2)
         while not ws.closed:
-            if not first:
-                await asyncio.sleep(15.0)
-            first = False
             try:
                 self._fut_ping_sent_at = time.perf_counter()
                 await ws.send_json({"method": "ping"})
             except Exception:
                 break
+            await asyncio.sleep(6.0)
 
     def _handle_fut_ws_message(self, raw: str) -> None:
         try:
@@ -1270,6 +1270,7 @@ class MexcFeedManager:
         channel = payload.get("channel")
         if channel == "pong" and self._fut_ping_sent_at > 0:
             self._record_rtt("futures", (time.perf_counter() - self._fut_ping_sent_at) * 1000.0)
+            self._fut_ping_sent_at = 0.0
             return
 
         data = payload.get("data")
@@ -1360,7 +1361,7 @@ class MexcFeedManager:
             try:
                 assert self.session is not None
                 async with self.session.ws_connect(
-                    SPOT_WS, heartbeat=None, autoping=False, receive_timeout=25.0
+                    SPOT_WS, heartbeat=None, autoping=False, compress=0, receive_timeout=25.0
                 ) as ws:
                     self.spot_ws_connected = True
                     backoff = 1.0
@@ -1385,6 +1386,7 @@ class MexcFeedManager:
                                         "spot",
                                         (time.perf_counter() - self._spot_ping_sent_at) * 1000.0,
                                     )
+                                    self._spot_ping_sent_at = 0.0
                             elif msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
                                 break
                     finally:
@@ -1400,16 +1402,14 @@ class MexcFeedManager:
         self.spot_ws_connected = False
 
     async def _spot_ws_pinger(self, ws: aiohttp.ClientWebSocketResponse) -> None:
-        first = True
+        await asyncio.sleep(1.2)
         while not ws.closed:
-            if not first:
-                await asyncio.sleep(15.0)
-            first = False
             try:
                 self._spot_ping_sent_at = time.perf_counter()
                 await ws.send_json({"method": "PING"})
             except Exception:
                 break
+            await asyncio.sleep(8.0)
 
     def _handle_spot_pb_frame(self, raw: bytes) -> None:
         fields = _decode_pb_fields(raw)
@@ -1628,6 +1628,7 @@ class MexcFeedManager:
                 async with self.session.ws_connect(
                     f"wss://fstream.binance.com/ws/{stream_sym}@forceOrder",
                     heartbeat=20.0,
+                    compress=0,
                     receive_timeout=60.0,
                 ) as ws:
                     backoff = 2.0
@@ -1661,6 +1662,7 @@ class MexcFeedManager:
                 async with self.session.ws_connect(
                     "wss://stream.bybit.com/v5/public/linear",
                     heartbeat=20.0,
+                    compress=0,
                     receive_timeout=60.0,
                 ) as ws:
                     backoff = 2.0

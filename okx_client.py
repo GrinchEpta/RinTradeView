@@ -208,6 +208,7 @@ class OkxFeedManager:
         self.fut_latency_ms: float = 0.0
         self.spot_latency_ms: float = 0.0
         self._ping_sent_at: float = 0.0
+        self._rtt_win: deque[float] = deque(maxlen=5)
         self.last_error: str = ""
         self._trade_ts_ring: deque[float] = deque(maxlen=2000)
 
@@ -277,7 +278,9 @@ class OkxFeedManager:
     def _record_rtt(self, rtt_ms: float) -> None:
         if not (1.0 <= rtt_ms <= 5000.0):
             return
-        self.fut_latency_ms = rtt_ms if self.fut_latency_ms == 0.0 else (0.7 * self.fut_latency_ms + 0.3 * rtt_ms)
+        self._rtt_win.append(rtt_ms)
+        ordered = sorted(self._rtt_win)
+        self.fut_latency_ms = ordered[len(ordered) // 2]
         if self.has_spot:
             self.spot_latency_ms = self.fut_latency_ms
 
@@ -953,7 +956,7 @@ class OkxFeedManager:
             pinger: asyncio.Task | None = None
             try:
                 assert self.session is not None
-                async with self.session.ws_connect(OKX_WS, heartbeat=None, max_msg_size=8 * 1024 * 1024) as ws:
+                async with self.session.ws_connect(OKX_WS, heartbeat=None, compress=0, max_msg_size=8 * 1024 * 1024) as ws:
                     self.fut_ws_connected = True
                     self.spot_ws_connected = self.has_spot
                     self.last_error = ""
@@ -976,17 +979,16 @@ class OkxFeedManager:
                     await ws.send_str(json.dumps({"op": "subscribe", "args": args}))
 
                     async def _ping_loop() -> None:
+                        await asyncio.sleep(1.2)
                         while self._running and not ws.closed:
-                            await asyncio.sleep(16.0)
-                            if ws.closed:
+                            try:
+                                self._ping_sent_at = time.perf_counter()
+                                await ws.send_str("ping")
+                            except Exception:
                                 break
-                            self._ping_sent_at = time.perf_counter()
-                            await ws.send_str("ping")
+                            await asyncio.sleep(6.0)
 
                     pinger = asyncio.create_task(_ping_loop())
-                    # Initial ping for instant RTT readout
-                    self._ping_sent_at = time.perf_counter()
-                    await ws.send_str("ping")
 
                     while self._running:
                         msg = await asyncio.wait_for(ws.receive(), timeout=30.0)
