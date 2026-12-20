@@ -325,6 +325,14 @@ class RadarServer:
             eng.feed.fut_asks,
             fut_price or active_price,
         )
+        liquidity["deep_dom"] = eng.analyzer.analyze_deep_dominance(
+            eng.feed.fut_bids,
+            eng.feed.fut_asks,
+            eng.feed.spot_bids if eng.feed.has_spot else [],
+            eng.feed.spot_asks if eng.feed.has_spot else [],
+            fut_price or active_price,
+            liquidity["dom"],
+        )
 
         # Heavy candle structure analysis is cached for 4.5s unless klines updated
         key = (market, tf)

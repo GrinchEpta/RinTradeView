@@ -1174,6 +1174,234 @@ class MarketAnalyzer:
             },
         }
 
+    def analyze_deep_dominance(
+        self,
+        fut_bids: list[tuple[float, float]],
+        fut_asks: list[tuple[float, float]],
+        spot_bids: list[tuple[float, float]],
+        spot_asks: list[tuple[float, float]],
+        current_price: float,
+        dom_snapshot: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """
+        Deep Institutional Dominance & Whale Activity Engine (v66).
+        Expands beyond the near MetaScalp ladder to scan full exchange depth (+/-6%..8.5%,
+        up to 1,000-5,000 levels on MEXC & OKX), separating multi-band liquidity,
+        resting institutional whale walls, and aggressive 5m whale taker trades.
+        """
+        if current_price <= 0:
+            return {
+                "long_pct": 50.0,
+                "short_pct": 50.0,
+                "net_score": 0.0,
+                "side": "neutral",
+                "verdict": "БАЛАНС",
+                "levels_scanned": 0,
+                "depth_span_pct": 6.0,
+                "bands": [],
+                "whale_bid_usd": 0.0,
+                "whale_ask_usd": 0.0,
+                "whale_bid_fmt": "$0",
+                "whale_ask_fmt": "$0",
+                "whale_bid_count": 0,
+                "whale_ask_count": 0,
+                "whale_book_long_pct": 50.0,
+                "whale_trade_buy_usd": 0.0,
+                "whale_trade_sell_usd": 0.0,
+                "whale_trade_buy_fmt": "$0",
+                "whale_trade_sell_fmt": "$0",
+                "whale_trade_long_pct": 50.0,
+                "top_whale_bid": None,
+                "top_whale_ask": None,
+            }
+
+        px_dec = _price_decimals(current_price)
+        # Aggregate full +/-6.0% book into institutional buckets (~0.04% step) so split whale orders merge properly
+        step = max(10.0 ** (-px_dec), _nice_step(current_price * 0.0004))
+        band_specs = [
+            ("±0.5%", 0.005, 0.30),
+            ("±2.0%", 0.020, 0.35),
+            ("±6.0%", 0.060, 0.35),
+        ]
+        max_pct = 0.060
+        band_bid = [0.0, 0.0, 0.0]
+        band_ask = [0.0, 0.0, 0.0]
+        bid_buckets: dict[float, float] = {}
+        ask_buckets: dict[float, float] = {}
+        levels_scanned = 0
+
+        def _ingest(levels: list[tuple[float, float]], is_bid: bool, weight: float) -> None:
+            nonlocal levels_scanned
+            bmap = bid_buckets if is_bid else ask_buckets
+            for raw_p, raw_u in levels:
+                p = float(raw_p)
+                u = float(raw_u)
+                if p <= 0 or u <= 0:
+                    continue
+                dist_r = abs(p - current_price) / current_price
+                if dist_r > max_pct:
+                    continue
+                levels_scanned += 1
+                wu = u * weight
+                for bi, (_, pct_lim, _) in enumerate(band_specs):
+                    if dist_r <= pct_lim:
+                        if is_bid:
+                            band_bid[bi] += wu
+                        else:
+                            band_ask[bi] += wu
+                bk = round((math.floor(p / step) if is_bid else math.ceil(p / step)) * step, px_dec + 1)
+                bmap[bk] = bmap.get(bk, 0.0) + wu
+
+        has_spot = bool(spot_bids or spot_asks)
+        _ingest(fut_bids, True, 1.0)
+        _ingest(fut_asks, False, 1.0)
+        if has_spot:
+            # Include Spot deep liquidity with 0.45 weight to confirm real institutional accumulation
+            _ingest(spot_bids, True, 0.45)
+            _ingest(spot_asks, False, 0.45)
+
+        bands_out: list[dict[str, Any]] = []
+        weighted_book_long = 0.0
+        used_w = 0.0
+        for bi, (lbl, _, bw) in enumerate(band_specs):
+            b_u = band_bid[bi]
+            a_u = band_ask[bi]
+            tot = b_u + a_u
+            lp = (b_u / tot * 100.0) if tot > 0 else 50.0
+            bands_out.append({
+                "label": lbl,
+                "bid_usd": round(b_u, 0),
+                "ask_usd": round(a_u, 0),
+                "bid_fmt": _format_usd(b_u),
+                "ask_fmt": _format_usd(a_u),
+                "long_pct": round(lp, 1),
+            })
+            if tot > 0:
+                weighted_book_long += lp * bw
+                used_w += bw
+        deep_book_long_pct = (weighted_book_long / used_w) if used_w > 0 else 50.0
+
+        # Detect Whale / Institutional Limit Walls across the full +/-6% depth
+        all_bucket_vals = list(bid_buckets.values()) + list(ask_buckets.values())
+        dom_auto_large = float((dom_snapshot or {}).get("auto_large_usd") or 0.0)
+        if all_bucket_vals:
+            med_b = float(np.median(all_bucket_vals))
+            p90_b = float(np.percentile(all_bucket_vals, 90))
+            whale_wall_thr = max(8_000.0, dom_auto_large * 1.35, med_b * 3.0, p90_b * 1.05)
+        else:
+            whale_wall_thr = max(15_000.0, dom_auto_large * 1.35)
+
+        whale_bids = [(p, u) for p, u in bid_buckets.items() if u >= whale_wall_thr]
+        whale_asks = [(p, u) for p, u in ask_buckets.items() if u >= whale_wall_thr]
+        whale_bid_usd = sum(u for _, u in whale_bids)
+        whale_ask_usd = sum(u for _, u in whale_asks)
+        whale_book_tot = whale_bid_usd + whale_ask_usd
+        whale_book_long_pct = (whale_bid_usd / whale_book_tot * 100.0) if whale_book_tot > 0 else deep_book_long_pct
+
+        top_wb = max(whale_bids, key=lambda x: x[1], default=None)
+        top_wa = max(whale_asks, key=lambda x: x[1], default=None)
+        top_whale_bid = (
+            {
+                "price": round(top_wb[0], px_dec + 1),
+                "usd": round(top_wb[1], 0),
+                "usd_fmt": _format_usd(top_wb[1]),
+                "dist_pct": round((top_wb[0] - current_price) / current_price * 100.0, 2),
+            }
+            if top_wb else None
+        )
+        top_whale_ask = (
+            {
+                "price": round(top_wa[0], px_dec + 1),
+                "usd": round(top_wa[1], 0),
+                "usd_fmt": _format_usd(top_wa[1]),
+                "dist_pct": round((top_wa[0] - current_price) / current_price * 100.0, 2),
+            }
+            if top_wa else None
+        )
+
+        # Aggressive Large-Player / Whale Taker Trades over last 5 minutes (MetaScalp live tape)
+        now = time.time()
+        cut_5m = now - 300.0
+        whale_tr_thr = max(3_000.0, self.fut_whale_usd * 0.45)
+        w_buy = 0.0
+        w_sell = 0.0
+        all_buy = 0.0
+        all_sell = 0.0
+        for tr in reversed(self.futures_trades):
+            if tr.ts < cut_5m:
+                break
+            if tr.side == "buy":
+                all_buy += tr.usd
+                if tr.usd >= whale_tr_thr:
+                    w_buy += tr.usd
+            else:
+                all_sell += tr.usd
+                if tr.usd >= whale_tr_thr:
+                    w_sell += tr.usd
+        if has_spot:
+            for tr in reversed(self.spot_trades):
+                if tr.ts < cut_5m:
+                    break
+                if tr.side == "buy":
+                    all_buy += tr.usd * 0.5
+                    if tr.usd >= whale_tr_thr * 0.6:
+                        w_buy += tr.usd * 0.5
+                else:
+                    all_sell += tr.usd * 0.5
+                    if tr.usd >= whale_tr_thr * 0.6:
+                        w_sell += tr.usd * 0.5
+
+        w_tr_tot = w_buy + w_sell
+        all_tr_tot = all_buy + all_sell
+        all_tr_long_pct = (all_buy / all_tr_tot * 100.0) if all_tr_tot > 0 else 50.0
+        whale_trade_long_pct = (w_buy / w_tr_tot * 100.0) if w_tr_tot > 0 else all_tr_long_pct
+
+        # Composite Real Institutional Dominance Score (0 = pure Shorts, 50 = balanced, 100 = pure Longs)
+        comp_long = (
+            0.36 * deep_book_long_pct
+            + 0.30 * whale_book_long_pct
+            + 0.24 * whale_trade_long_pct
+            + 0.10 * all_tr_long_pct
+        )
+        long_pct = round(_clamp(comp_long, 3.0, 97.0), 1)
+        short_pct = round(100.0 - long_pct, 1)
+        net_score = round((long_pct - 50.0) * 2.0, 1)  # -100 .. +100
+
+        if long_pct >= 56.0:
+            side = "long"
+            verdict = f"ЛОНГИСТЫ {long_pct:.0f}%"
+        elif long_pct <= 44.0:
+            side = "short"
+            verdict = f"ШОРТИСТЫ {short_pct:.0f}%"
+        else:
+            side = "neutral"
+            verdict = f"БАЛАНС {long_pct:.0f}/{short_pct:.0f}"
+
+        return {
+            "long_pct": long_pct,
+            "short_pct": short_pct,
+            "net_score": net_score,
+            "side": side,
+            "verdict": verdict,
+            "levels_scanned": levels_scanned,
+            "depth_span_pct": round(max_pct * 100.0, 1),
+            "bands": bands_out,
+            "whale_bid_usd": round(whale_bid_usd, 0),
+            "whale_ask_usd": round(whale_ask_usd, 0),
+            "whale_bid_fmt": _format_usd(whale_bid_usd),
+            "whale_ask_fmt": _format_usd(whale_ask_usd),
+            "whale_bid_count": len(whale_bids),
+            "whale_ask_count": len(whale_asks),
+            "whale_book_long_pct": round(whale_book_long_pct, 1),
+            "whale_trade_buy_usd": round(w_buy, 0),
+            "whale_trade_sell_usd": round(w_sell, 0),
+            "whale_trade_buy_fmt": _format_usd(w_buy),
+            "whale_trade_sell_fmt": _format_usd(w_sell),
+            "whale_trade_long_pct": round(whale_trade_long_pct, 1),
+            "top_whale_bid": top_whale_bid,
+            "top_whale_ask": top_whale_ask,
+        }
+
     def attach_zone_orders(
         self,
         structure_info: dict[str, Any],
@@ -1933,7 +2161,8 @@ class MarketAnalyzer:
 
     def compute_rinsignal_pro(self, candles: list[dict[str, Any]]) -> dict[str, Any]:
         """
-        Server-side exact port of RinSignal Pro (regime-filtered RSI+MACD+EMA confluence).
+        Server-side exact port of RinSignal Pro v66 (fast reactive RSI+MACD+StochRSI oscillator
+        with Volume, Volume Delta, Wilder ADX(14)+DI+/DI-, and EMA5/8/50 regime filters).
         Evaluates ONLY confirmed closed candles (`candles[:-1]`) so Web Push notifications
         NEVER repaint or fire false mid-candle alerts.
         """
@@ -1942,7 +2171,11 @@ class MarketAnalyzer:
 
         closed = candles[:-1]
         n = len(closed)
+        opens = [float(c["open"]) for c in closed]
+        highs = [float(c["high"]) for c in closed]
+        lows = [float(c["low"]) for c in closed]
         closes = [float(c["close"]) for c in closed]
+        vols = [float(c.get("volume") or 0.0) for c in closed]
 
         def _ema(vals: list[float], p: int) -> list[float]:
             k = 2.0 / (p + 1)
@@ -1951,11 +2184,12 @@ class MarketAnalyzer:
                 out[idx] = vals[idx] * k + out[idx - 1] * (1.0 - k)
             return out
 
+        ema5 = _ema(closes, 5)
         ema8 = _ema(closes, 8)
         ema13 = _ema(closes, 13)
         ema50 = _ema(closes, 50)
 
-        # 1. RSI(14) + 50/50 smoothing
+        # 1. RSI(14) + light reactive smoothing
         rsi_full = [50.0] * n
         ag = 0.0
         al = 0.0
@@ -1976,16 +2210,74 @@ class MarketAnalyzer:
 
         rsi_s = [50.0] * n
         for i in range(14, n):
-            rsi_s[i] = rsi_full[i] if i == 14 else (rsi_full[i] * 0.5 + rsi_s[i - 1] * 0.5)
+            rsi_s[i] = rsi_full[i] if i == 14 else (rsi_full[i] * 0.65 + rsi_s[i - 1] * 0.35)
 
-        # 2. MACD(12, 26, 9) histogram
+        # 2. Fast Stochastic RSI (14, 3, 3) for 1-2 candle earlier reversal entries
+        raw_stoch = [50.0] * n
+        for i in range(27, n):
+            r_win = rsi_full[i - 13 : i + 1]
+            r_min = min(r_win)
+            r_max = max(r_win)
+            raw_stoch[i] = 50.0 if (r_max - r_min) < 1e-9 else ((rsi_full[i] - r_min) / (r_max - r_min) * 100.0)
+        stoch_k = [50.0] * n
+        stoch_d = [50.0] * n
+        for i in range(29, n):
+            stoch_k[i] = (raw_stoch[i] + raw_stoch[i - 1] + raw_stoch[i - 2]) / 3.0
+        for i in range(31, n):
+            stoch_d[i] = (stoch_k[i] + stoch_k[i - 1] + stoch_k[i - 2]) / 3.0
+
+        # 3. MACD(12, 26, 9) histogram
         e_f = _ema(closes, 12)
         e_s = _ema(closes, 26)
         macd_l = [e_f[i] - e_s[i] for i in range(n)]
         sig_l = _ema(macd_l, 9)
         macd_h = [macd_l[i] - sig_l[i] for i in range(n)]
 
-        # 3. Composite silky smooth 0..100 oscillator
+        # 4. Wilder ADX(14) + DI+/DI- trend-strength filter
+        adx_arr = [0.0] * n
+        dip_arr = [0.0] * n
+        dim_arr = [0.0] * n
+        tr_l = [0.0] * n
+        pdm_l = [0.0] * n
+        mdm_l = [0.0] * n
+        for i in range(1, n):
+            up_m = highs[i] - highs[i - 1]
+            dn_m = lows[i - 1] - lows[i]
+            pdm_l[i] = up_m if (up_m > dn_m and up_m > 0) else 0.0
+            mdm_l[i] = dn_m if (dn_m > up_m and dn_m > 0) else 0.0
+            tr_l[i] = max(highs[i] - lows[i], abs(highs[i] - closes[i - 1]), abs(lows[i] - closes[i - 1]))
+        s_tr = sum(tr_l[1:15])
+        s_pdm = sum(pdm_l[1:15])
+        s_mdm = sum(mdm_l[1:15])
+        dx_l = [0.0] * n
+        for i in range(14, n):
+            if i > 14:
+                s_tr = s_tr - s_tr / 14.0 + tr_l[i]
+                s_pdm = s_pdm - s_pdm / 14.0 + pdm_l[i]
+                s_mdm = s_mdm - s_mdm / 14.0 + mdm_l[i]
+            dip = (100.0 * s_pdm / s_tr) if s_tr > 1e-12 else 0.0
+            dim = (100.0 * s_mdm / s_tr) if s_tr > 1e-12 else 0.0
+            dip_arr[i] = dip
+            dim_arr[i] = dim
+            dx_l[i] = (100.0 * abs(dip - dim) / (dip + dim)) if (dip + dim) > 1e-12 else 0.0
+        adx_v = sum(dx_l[14:28]) / 14.0
+        if n > 27:
+            adx_arr[27] = adx_v
+            for i in range(28, n):
+                adx_v = (adx_v * 13.0 + dx_l[i]) / 14.0
+                adx_arr[i] = adx_v
+
+        # 5. Relative Volume (SMA20) + Candle Volume Delta proxy
+        vol_ratio = [1.0] * n
+        bar_delta = [0.0] * n
+        for i in range(n):
+            rng = max(highs[i] - lows[i], 1e-12)
+            bar_delta[i] = ((2.0 * closes[i] - highs[i] - lows[i]) / rng) * vols[i]
+            if i >= 20:
+                avg_v = sum(vols[i - 20 : i]) / 20.0
+                vol_ratio[i] = (vols[i] / avg_v) if avg_v > 1e-12 else 1.0
+
+        # 6. Faster composite 0..100 oscillator (56% RSI + 24% MACD + 20% StochRSI, 0.72/0.28 reactivity)
         osc = [50.0] * n
         for i in range(34, n):
             max_abs = 1e-6
@@ -1995,17 +2287,17 @@ class MarketAnalyzer:
                 if a > max_abs:
                     max_abs = a
             macd_norm = 50.0 + max(-50.0, min(50.0, (macd_h[i] / max_abs) * 48.0))
-            raw = max(2.0, min(98.0, 0.72 * rsi_s[i] + 0.28 * macd_norm))
-            osc[i] = raw if i == 34 else (raw * 0.62 + osc[i - 1] * 0.38)
+            raw = max(2.0, min(98.0, 0.56 * rsi_s[i] + 0.24 * macd_norm + 0.20 * stoch_k[i]))
+            osc[i] = raw if i == 34 else (raw * 0.72 + osc[i - 1] * 0.28)
 
-        # 4. Confirmed pivot highs & lows for dual RSI+MACD divergence
+        # 7. Faster 1-bar right pivot confirmation for divergences
         p_lows: list[tuple[int, float, float, float]] = []
         p_highs: list[tuple[int, float, float, float]] = []
-        for i in range(38, n - 2):
+        for i in range(38, n - 1):
             is_l = True
             is_h = True
             oi = osc[i]
-            for j in range(i - 4, i + 3):
+            for j in range(i - 3, i + 2):
                 if j == i:
                     continue
                 if osc[j] <= oi:
@@ -2013,46 +2305,59 @@ class MarketAnalyzer:
                 if osc[j] >= oi:
                     is_h = False
             if is_l:
-                p_lows.append((i, oi, macd_h[i], float(closed[i]["low"])))
+                p_lows.append((i, oi, macd_h[i], lows[i]))
             if is_h:
-                p_highs.append((i, oi, macd_h[i], float(closed[i]["high"])))
+                p_highs.append((i, oi, macd_h[i], highs[i]))
 
-        # 5. Regime-aware multi-factor confluence entry signals (exact JS parity)
+        # 8. Multi-Filter Fast & Accurate Entry Signals (RSI + MACD + StochRSI + Volume/Delta + ADX/DI)
         last_long_bar = -999
         last_short_bar = -999
         latest_sig: dict[str, Any] | None = None
 
         for i in range(55, n):
             c = closed[i]
-            c_open = float(c["open"])
-            c_close = float(c["close"])
+            c_open = opens[i]
+            c_close = closes[i]
             bull_regime = ema50[i] > ema50[i - 5] and c_close >= ema50[i] * 0.985
             bear_regime = ema50[i] < ema50[i - 5] and c_close <= ema50[i] * 1.015
 
-            osc_hook_up = osc[i] > osc[i - 1] and (osc[i - 1] <= osc[i - 2] or osc[i - 2] <= osc[i - 3])
-            osc_hook_dn = osc[i] < osc[i - 1] and (osc[i - 1] >= osc[i - 2] or osc[i - 2] >= osc[i - 3])
+            osc_hook_up = osc[i] > osc[i - 1] and (osc[i - 1] <= osc[i - 2] or stoch_k[i] > stoch_d[i])
+            osc_hook_dn = osc[i] < osc[i - 1] and (osc[i - 1] >= osc[i - 2] or stoch_k[i] < stoch_d[i])
             macd_up = macd_h[i] > macd_h[i - 1]
             macd_dn = macd_h[i] < macd_h[i - 1]
+            stoch_bull = (stoch_k[i] > stoch_d[i] and stoch_k[i] <= 62.0) or (stoch_k[i] > stoch_k[i - 1] and stoch_k[i - 1] <= 26.0)
+            stoch_bear = (stoch_k[i] < stoch_d[i] and stoch_k[i] >= 38.0) or (stoch_k[i] < stoch_k[i - 1] and stoch_k[i - 1] >= 74.0)
 
-            if osc_hook_up and macd_up and c_close > c_open and (i - last_long_bar) >= 14 and osc[i] <= 48.0:
-                min_rec = min(osc[k] for k in range(i - 5, i + 1))
-                cur_low = min(float(closed[k]["low"]) for k in range(i - 4, i + 1))
-                cur_osc_l = min(osc[k] for k in range(i - 4, i + 1))
-                cur_macd_l = min(macd_h[k] for k in range(i - 4, i + 1))
+            vol_ok = vol_ratio[i] >= 0.78 or vol_ratio[i - 1] >= 1.15
+            climax_vol = vol_ratio[i] >= 1.35 or vol_ratio[i - 1] >= 1.45
+            delta_bull = bar_delta[i] > 0 or (bar_delta[i] + bar_delta[i - 1]) > 0
+            delta_bear = bar_delta[i] < 0 or (bar_delta[i] + bar_delta[i - 1]) < 0
+            strong_bear_trend = adx_arr[i] >= 28.0 and dim_arr[i] > dip_arr[i] + 5.0
+            strong_bull_trend = adx_arr[i] >= 28.0 and dip_arr[i] > dim_arr[i] + 5.0
+
+            if osc_hook_up and macd_up and stoch_bull and delta_bull and vol_ok and c_close > c_open and (i - last_long_bar) >= 10 and osc[i] <= 48.0:
+                min_rec = min(osc[k] for k in range(i - 4, i + 1))
+                cur_low = min(lows[k] for k in range(i - 3, i + 1))
+                cur_osc_l = min(osc[k] for k in range(i - 3, i + 1))
+                cur_macd_l = min(macd_h[k] for k in range(i - 3, i + 1))
 
                 has_div = False
                 for pi, pv, pm, p_price in reversed(p_lows):
                     gap = i - pi
-                    if gap < 10:
+                    if gap < 8:
                         continue
                     if gap > 75:
                         break
-                    if cur_low <= p_price * 1.003 and cur_osc_l > pv + 2.5 and cur_macd_l > pm and pv <= 38.0:
+                    if cur_low <= p_price * 1.003 and cur_osc_l > pv + 2.2 and cur_macd_l > pm and pv <= 40.0:
                         has_div = True
                         break
 
-                trend_long = bull_regime and c_close > ema8[i] and (min_rec <= 40.0 or has_div)
-                rev_long = (not bull_regime) and ((has_div and min_rec <= 32.0 and c_close > ema13[i]) or (min_rec <= 22.0 and c_close > ema8[i]))
+                adx_ok_l = (not strong_bear_trend) or (has_div and climax_vol)
+                trend_long = bull_regime and c_close > ema5[i] and (min_rec <= 42.0 or has_div) and adx_ok_l
+                rev_long = (not bull_regime) and adx_ok_l and (
+                    (has_div and min_rec <= 35.0 and c_close > ema8[i])
+                    or (min_rec <= 23.0 and climax_vol and c_close > ema5[i])
+                )
                 if trend_long or rev_long:
                     last_long_bar = i
                     latest_sig = {
@@ -2065,25 +2370,29 @@ class MarketAnalyzer:
                         "is_div": has_div,
                     }
 
-            if osc_hook_dn and macd_dn and c_close < c_open and (i - last_short_bar) >= 14 and osc[i] >= 52.0:
-                max_rec = max(osc[k] for k in range(i - 5, i + 1))
-                cur_high = max(float(closed[k]["high"]) for k in range(i - 4, i + 1))
-                cur_osc_h = max(osc[k] for k in range(i - 4, i + 1))
-                cur_macd_h = max(macd_h[k] for k in range(i - 4, i + 1))
+            if osc_hook_dn and macd_dn and stoch_bear and delta_bear and vol_ok and c_close < c_open and (i - last_short_bar) >= 10 and osc[i] >= 52.0:
+                max_rec = max(osc[k] for k in range(i - 4, i + 1))
+                cur_high = max(highs[k] for k in range(i - 3, i + 1))
+                cur_osc_h = max(osc[k] for k in range(i - 3, i + 1))
+                cur_macd_h = max(macd_h[k] for k in range(i - 3, i + 1))
 
                 has_div = False
                 for pi, pv, pm, p_price in reversed(p_highs):
                     gap = i - pi
-                    if gap < 10:
+                    if gap < 8:
                         continue
                     if gap > 75:
                         break
-                    if cur_high >= p_price * 0.997 and cur_osc_h < pv - 2.5 and cur_macd_h < pm and pv >= 62.0:
+                    if cur_high >= p_price * 0.997 and cur_osc_h < pv - 2.2 and cur_macd_h < pm and pv >= 60.0:
                         has_div = True
                         break
 
-                trend_short = bear_regime and c_close < ema8[i] and (max_rec >= 60.0 or has_div)
-                rev_short = (not bear_regime) and ((has_div and max_rec >= 68.0 and c_close < ema13[i]) or (max_rec >= 78.0 and c_close < ema8[i]))
+                adx_ok_s = (not strong_bull_trend) or (has_div and climax_vol)
+                trend_short = bear_regime and c_close < ema5[i] and (max_rec >= 58.0 or has_div) and adx_ok_s
+                rev_short = (not bear_regime) and adx_ok_s and (
+                    (has_div and max_rec >= 65.0 and c_close < ema8[i])
+                    or (max_rec >= 77.0 and climax_vol and c_close < ema5[i])
+                )
                 if trend_short or rev_short:
                     last_short_bar = i
                     latest_sig = {

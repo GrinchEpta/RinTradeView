@@ -453,7 +453,7 @@ class OkxFeedManager:
 
         reqs: list[Any] = [_get_fut_book()]
         if self.has_spot and not preserve_ws_inner:
-            reqs.append(self._get_json(f"{OKX_REST}/api/v5/market/books", {"instId": self.okx_spot, "sz": "50"}))
+            reqs.append(self._get_json(f"{OKX_REST}/api/v5/market/books", {"instId": self.okx_spot, "sz": "400"}))
         res = await asyncio.gather(*reqs, return_exceptions=True)
 
         if isinstance(res[0], dict):
