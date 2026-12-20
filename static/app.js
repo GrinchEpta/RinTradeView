@@ -8359,32 +8359,33 @@
       if (isH) pHighs.push({ i, v: osc[i], m: macdH[i], price: highs[i] });
     }
 
-    // 8. Multi-Filter Fast & Accurate Entry Signals (Volume + Delta + ADX/DI + StochRSI + MACD + EMA5/8)
+    // 8. High-Precision Multi-Filter Entry Signals (RSI + MACD + StochRSI + Volume/Delta + ADX/DI + EMA20/50)
+    const ema20 = emaArr(closes, 20);
     const signals = [];
     let lastLongBar = -999;
     let lastShortBar = -999;
 
     for (let i = 55; i < n; i++) {
       const c = candles[i];
-      const bullRegime = ema50[i] > ema50[i - 5] && closes[i] >= ema50[i] * 0.985;
-      const bearRegime = ema50[i] < ema50[i - 5] && closes[i] <= ema50[i] * 1.015;
+      const bullRegime = ema20[i] > ema50[i] && ema50[i] > ema50[i - 5] && closes[i] >= ema50[i] * 0.992;
+      const bearRegime = ema20[i] < ema50[i] && ema50[i] < ema50[i - 5] && closes[i] <= ema50[i] * 1.008;
 
-      const oscHookUp = osc[i] > osc[i - 1] && (osc[i - 1] <= osc[i - 2] || stochK[i] > stochD[i]);
-      const oscHookDn = osc[i] < osc[i - 1] && (osc[i - 1] >= osc[i - 2] || stochK[i] < stochD[i]);
+      const oscHookUp = osc[i] > osc[i - 1] && (osc[i - 1] <= osc[i - 2] || osc[i - 2] <= osc[i - 3]);
+      const oscHookDn = osc[i] < osc[i - 1] && (osc[i - 1] >= osc[i - 2] || osc[i - 2] >= osc[i - 3]);
       const macdUp = macdH[i] > macdH[i - 1];
       const macdDn = macdH[i] < macdH[i - 1];
-      const stochBull = (stochK[i] > stochD[i] && stochK[i] <= 62) || (stochK[i] > stochK[i - 1] && stochK[i - 1] <= 26);
-      const stochBear = (stochK[i] < stochD[i] && stochK[i] >= 38) || (stochK[i] < stochK[i - 1] && stochK[i - 1] >= 74);
+      const stochBull = (stochK[i] > stochD[i] && stochK[i] <= 55) || (stochK[i] > stochK[i - 1] && stochK[i - 1] <= 24);
+      const stochBear = (stochK[i] < stochD[i] && stochK[i] >= 45) || (stochK[i] < stochK[i - 1] && stochK[i - 1] >= 76);
 
-      const volOk = volRatio[i] >= 0.78 || volRatio[i - 1] >= 1.15;
-      const climaxVol = volRatio[i] >= 1.35 || volRatio[i - 1] >= 1.45;
-      const deltaBull = barDelta[i] > 0 || (barDelta[i] + barDelta[i - 1]) > 0;
-      const deltaBear = barDelta[i] < 0 || (barDelta[i] + barDelta[i - 1]) < 0;
-      const strongBearTrend = adxArr[i] >= 28 && dimArr[i] > dipArr[i] + 5;
-      const strongBullTrend = adxArr[i] >= 28 && dipArr[i] > dimArr[i] + 5;
+      const volOk = volRatio[i] >= 0.82 || volRatio[i - 1] >= 1.15;
+      const climaxVol = volRatio[i] >= 1.30 || volRatio[i - 1] >= 1.40;
+      const deltaBull = barDelta[i] > 0;
+      const deltaBear = barDelta[i] < 0;
+      const strongBearTrend = adxArr[i] >= 25 && dimArr[i] > dipArr[i] + 4;
+      const strongBullTrend = adxArr[i] >= 25 && dipArr[i] > dimArr[i] + 4;
 
       // LONG Confluence
-      if (oscHookUp && macdUp && stochBull && deltaBull && volOk && closes[i] > opens[i] && (i - lastLongBar) >= 10 && osc[i] <= 48) {
+      if (oscHookUp && macdUp && stochBull && deltaBull && volOk && closes[i] > opens[i] && (i - lastLongBar) >= 14 && osc[i] <= 44) {
         let minRec = 100;
         let curLow = Infinity, curOscL = 100, curMacdL = Infinity;
         for (let k = i - 4; k <= i; k++) if (osc[k] < minRec) minRec = osc[k];
@@ -8398,19 +8399,20 @@
         for (let p = pLows.length - 1; p >= 0; p--) {
           const pv = pLows[p];
           const gap = i - pv.i;
-          if (gap < 8) continue;
+          if (gap < 9) continue;
           if (gap > 75) break;
-          if (curLow <= pv.price * 1.003 && curOscL > pv.v + 2.2 && curMacdL > pv.m && pv.v <= 40) {
+          if (curLow <= pv.price * 1.003 && curOscL > pv.v + 2.5 && curMacdL > pv.m && pv.v <= 36) {
             divPrev = pv;
             break;
           }
         }
 
-        const adxOkL = !strongBearTrend || (Boolean(divPrev) && climaxVol);
-        const trendLong = bullRegime && closes[i] > ema5[i] && (minRec <= 42 || Boolean(divPrev)) && adxOkL;
-        const revLong = !bullRegime && adxOkL && (
-          (Boolean(divPrev) && minRec <= 35 && closes[i] > ema8[i])
-          || (minRec <= 23 && climaxVol && closes[i] > ema5[i])
+        const adxBullOk = adxArr[i] < 18 || dipArr[i] >= dimArr[i] - 2;
+        const adxRevOk = !strongBearTrend || (Boolean(divPrev) && climaxVol);
+        const trendLong = bullRegime && adxBullOk && closes[i] > ema8[i] && (minRec <= 35 || Boolean(divPrev));
+        const revLong = !bullRegime && adxRevOk && (
+          (Boolean(divPrev) && minRec <= 29 && closes[i] > ema8[i])
+          || (minRec <= 19 && climaxVol && closes[i] > ema5[i])
         );
         if (trendLong || revLong) {
           lastLongBar = i;
@@ -8431,7 +8433,7 @@
       }
 
       // SHORT Confluence
-      if (oscHookDn && macdDn && stochBear && deltaBear && volOk && closes[i] < opens[i] && (i - lastShortBar) >= 10 && osc[i] >= 52) {
+      if (oscHookDn && macdDn && stochBear && deltaBear && volOk && closes[i] < opens[i] && (i - lastShortBar) >= 14 && osc[i] >= 56) {
         let maxRec = 0;
         let curHigh = -Infinity, curOscH = 0, curMacdH = -Infinity;
         for (let k = i - 4; k <= i; k++) if (osc[k] > maxRec) maxRec = osc[k];
@@ -8445,19 +8447,20 @@
         for (let p = pHighs.length - 1; p >= 0; p--) {
           const pv = pHighs[p];
           const gap = i - pv.i;
-          if (gap < 8) continue;
+          if (gap < 9) continue;
           if (gap > 75) break;
-          if (curHigh >= pv.price * 0.997 && curOscH < pv.v - 2.2 && curMacdH < pv.m && pv.v >= 60) {
+          if (curHigh >= pv.price * 0.997 && curOscH < pv.v - 2.5 && curMacdH < pv.m && pv.v >= 64) {
             divPrev = pv;
             break;
           }
         }
 
-        const adxOkS = !strongBullTrend || (Boolean(divPrev) && climaxVol);
-        const trendShort = bearRegime && closes[i] < ema5[i] && (maxRec >= 58 || Boolean(divPrev)) && adxOkS;
-        const revShort = !bearRegime && adxOkS && (
-          (Boolean(divPrev) && maxRec >= 65 && closes[i] < ema8[i])
-          || (maxRec >= 77 && climaxVol && closes[i] < ema5[i])
+        const adxBearOk = adxArr[i] < 18 || dimArr[i] >= dipArr[i] - 2;
+        const adxRevOk = !strongBullTrend || (Boolean(divPrev) && climaxVol);
+        const trendShort = bearRegime && adxBearOk && closes[i] < ema8[i] && (maxRec >= 65 || Boolean(divPrev));
+        const revShort = !bearRegime && adxRevOk && (
+          (Boolean(divPrev) && maxRec >= 71 && closes[i] < ema8[i])
+          || (maxRec >= 81 && climaxVol && closes[i] < ema5[i])
         );
         if (trendShort || revShort) {
           lastShortBar = i;
@@ -11425,6 +11428,7 @@
     const walkStart = Math.max(85, n - 320);
 
     // Strictly closed candles (i <= n - 2) -> zero repainting!
+    let lastAnyBar = -999;
     for (let i = walkStart; i < n - 1; i++) {
       const isRecentLiveBar = i >= n - 3;
       const { pLong, pShort } = knnQuery(i);
@@ -11433,59 +11437,71 @@
       const mfLong = (100 * bullPts) / totMf;
       const mfShort = (100 * bearPts) / totMf;
 
-      // Combined AI Confidence (45% walk-forward ML + 55% full multi-indicator + volume/delta/DOM confluence)
-      const aiLong = Math.round(pLong * 0.45 + mfLong * 0.55);
-      const aiShort = Math.round(pShort * 0.45 + mfShort * 0.55);
+      // Combined AI Confidence (40% walk-forward ML + 60% full multi-indicator + volume/delta/DOM confluence)
+      const aiLong = Math.round(pLong * 0.40 + mfLong * 0.60);
+      const aiShort = Math.round(pShort * 0.40 + mfShort * 0.60);
 
       const a = Math.max(atr[i], closes[i] * 0.002, 1e-12);
       const bullCandle = closes[i] > opens[i];
       const bearCandle = closes[i] < opens[i];
 
+      // Strict Trend-Regime & Exhaustion Guard (eliminates counter-trend whipsaws!)
+      const trendLongOk = stDir[i] === 1 && ema20[i] >= ema50[i] * 0.996 && dipArr[i] >= dimArr[i] - 2 && rsi[i] <= 62;
+      const revLongOk = rsi[i] <= 36 && stochK[i] > stochD[i] && stochK[i] <= 42 && deltaNorm[i] >= 0.22;
+      const trendShortOk = stDir[i] === -1 && ema20[i] <= ema50[i] * 1.004 && dimArr[i] >= dipArr[i] - 2 && rsi[i] >= 38;
+      const revShortOk = rsi[i] >= 64 && stochK[i] < stochD[i] && stochK[i] >= 58 && deltaNorm[i] <= -0.22;
+
       const isLongEntry =
         aiLong >= minConf &&
-        (aiLong - aiShort) >= 16 &&
-        bullPts >= 52 &&
+        (aiLong - aiShort) >= 22 &&
+        bullPts >= 58 &&
         bullCandle &&
-        deltaNorm[i] > 0 &&
-        (i - lastLong) >= 12;
+        deltaNorm[i] > 0.10 &&
+        volRatio[i] >= 0.80 &&
+        (trendLongOk || revLongOk) &&
+        (i - lastLong) >= 14 &&
+        (i - lastAnyBar) >= 5;
 
       const isShortEntry =
         aiShort >= minConf &&
-        (aiShort - aiLong) >= 16 &&
-        bearPts >= 52 &&
+        (aiShort - aiLong) >= 22 &&
+        bearPts >= 58 &&
         bearCandle &&
-        deltaNorm[i] < 0 &&
-        (i - lastShort) >= 12;
+        deltaNorm[i] < -0.10 &&
+        volRatio[i] >= 0.80 &&
+        (trendShortOk || revShortOk) &&
+        (i - lastShort) >= 14 &&
+        (i - lastAnyBar) >= 5;
 
       if (isLongEntry || isShortEntry) {
         const side = isLongEntry ? "long" : "short";
         if (side === "long") lastLong = i; else lastShort = i;
+        lastAnyBar = i;
         const entry = closes[i];
-        // Structure-aware SL & built-in TP1 (1.65 ATR) and TP2 (3.10 ATR)
+        // Protective swing/ATR SL (avoids noise wicks) + calibrated TP1 (1.45 ATR) and TP2 (2.65 ATR)
         let swingSL = side === "long" ? lows[i] : highs[i];
-        for (let k = Math.max(0, i - 5); k < i; k++) {
+        for (let k = Math.max(0, i - 6); k < i; k++) {
           if (side === "long" && lows[k] < swingSL) swingSL = lows[k];
           if (side === "short" && highs[k] > swingSL) swingSL = highs[k];
         }
         const slRaw = side === "long"
-          ? Math.max(entry - 1.55 * a, Math.min(entry - 0.95 * a, swingSL - 0.25 * a))
-          : Math.min(entry + 1.55 * a, Math.max(entry + 0.95 * a, swingSL + 0.25 * a));
-        const risk = Math.max(Math.abs(entry - slRaw), 0.85 * a);
+          ? Math.max(entry - 2.1 * a, Math.min(entry - 1.45 * a, swingSL - 0.35 * a))
+          : Math.min(entry + 2.1 * a, Math.max(entry + 1.45 * a, swingSL + 0.35 * a));
+        const risk = Math.max(Math.abs(entry - slRaw), 1.45 * a);
         const sl = side === "long" ? entry - risk : entry + risk;
-        const tp1 = side === "long" ? entry + risk * 1.45 : entry - risk * 1.45;
-        const tp2 = side === "long" ? entry + risk * 2.75 : entry - risk * 2.75;
+        const tp1 = side === "long" ? entry + 1.45 * a : entry - 1.45 * a;
+        const tp2 = side === "long" ? entry + 2.65 * a : entry - 2.65 * a;
 
         // Walk forward bar-by-bar to evaluate BOTH TP1 and TP2 hit rates honestly
         let hitTp1 = false;
         let hitTp2 = false;
         let hitSl = false;
-        const mEnd = Math.min(n, i + 45);
+        const mEnd = Math.min(n, i + 48);
         for (let m = i + 1; m < mEnd; m++) {
           if (side === "long") {
             if (!hitTp1 && lows[m] <= sl) { hitSl = true; break; }
             if (highs[m] >= tp1) hitTp1 = true;
             if (highs[m] >= tp2) { hitTp2 = true; break; }
-            // Once TP1 hit, move protective stop to breakeven for TP2 tracking
             if (hitTp1 && lows[m] <= entry) break;
           } else {
             if (!hitTp1 && highs[m] >= sl) { hitSl = true; break; }
