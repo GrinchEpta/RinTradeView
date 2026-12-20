@@ -569,10 +569,10 @@
     rinsigLine30: "#22c55e",
     rinsigLine30Style: 0,
     rinsigFillHigh: "#dc2626",
-    rinsigFillLow: "#22c55e",
-    rinsigFillAlpha: 36,
+    rinsigFillLow: "#16a34a",
+    rinsigFillAlpha: 44,
     rinsigLong: "#22c55e",
-    rinsigShort: "#ef4444",
+    rinsigShort: "#ff1744",
     rinsigMode: 1,
     rsiW: 2,
     rsiLine70: "#ef4444",
@@ -690,7 +690,7 @@
       const saved = JSON.parse(localStorage.getItem(THEME_STORAGE_KEY) || "{}");
       const s = saved && typeof saved === "object" ? saved : {};
       const baseOscBg = s.oscBg || THEME_PRESETS.dark.oscBg;
-      return {
+      const merged = {
         ...IND_COLOR_DEFAULTS,
         ...THEME_PRESETS.dark,
         cciBg: baseOscBg,
@@ -703,6 +703,25 @@
         whaledomBg: baseOscBg,
         ...s,
       };
+      // One-time v72 RinSignal Pro visual refresh (silky purple wave + solid 70/30 + vivid fills)
+      if (!localStorage.getItem("rtv_rinsig_v72_style")) {
+        merged.rinsigLine = "#9333ea";
+        merged.rinsigW = 2;
+        merged.rinsigLine70 = "#e11d48";
+        merged.rinsigLine70Style = 0;
+        merged.rinsigLine30 = "#22c55e";
+        merged.rinsigLine30Style = 0;
+        merged.rinsigFillHigh = "#dc2626";
+        merged.rinsigFillLow = "#16a34a";
+        merged.rinsigFillAlpha = 44;
+        merged.rinsigLong = "#22c55e";
+        merged.rinsigShort = "#ff1744";
+        try {
+          localStorage.setItem("rtv_rinsig_v72_style", "1");
+          localStorage.setItem(THEME_STORAGE_KEY, JSON.stringify(merged));
+        } catch (_) {}
+      }
+      return merged;
     } catch (_) {
       return { ...IND_COLOR_DEFAULTS, ...THEME_PRESETS.dark };
     }
@@ -907,14 +926,30 @@
     priceLineVisible: false,
     lastValueVisible: true,
     autoscaleInfoProvider: () => ({
-      priceRange: { minValue: 5, maxValue: 95 },
+      priceRange: { minValue: 0, maxValue: 90 },
     }),
+  });
+  const rinsigPriceLine80 = rinsigSeries.createPriceLine({
+    price: 80,
+    color: "rgba(148, 163, 184, 0.22)",
+    lineWidth: 1,
+    lineStyle: 2,
+    axisLabelVisible: false,
+    title: "",
   });
   const rinsigPriceLine70 = rinsigSeries.createPriceLine({
     price: 70,
     color: "#e11d48",
     lineWidth: 1.2,
     lineStyle: 0,
+    axisLabelVisible: false,
+    title: "",
+  });
+  const rinsigPriceLine50 = rinsigSeries.createPriceLine({
+    price: 50,
+    color: "rgba(148, 163, 184, 0.26)",
+    lineWidth: 1,
+    lineStyle: 2,
     axisLabelVisible: false,
     title: "",
   });
@@ -3308,7 +3343,7 @@
       const col = isLong ? rsLongCol : rsShortCol;
 
       rinsigOverlayCtx.beginPath();
-      rinsigOverlayCtx.arc(sx, sy, 3.0, 0, Math.PI * 2);
+      rinsigOverlayCtx.arc(sx, sy, 3.2, 0, Math.PI * 2);
       rinsigOverlayCtx.fillStyle = col;
       rinsigOverlayCtx.fill();
     }
@@ -8288,19 +8323,38 @@
       }
     }
 
-    // 6. Clean silky composite 0..100 oscillator (62% RSI + 23% MACD + 15% StochRSI, 0.66/0.34)
-    const osc = new Array(n).fill(50);
-    for (let i = 34; i < n; i++) {
-      let maxAbs = 1e-12;
-      const startW = Math.max(26, i - 49);
-      for (let j = startW; j <= i; j++) {
-        const a = Math.abs(macdH[j]);
-        if (a > maxAbs) maxAbs = a;
-      }
-      const macdNorm = 50 + Math.max(-50, Math.min(50, (macdH[i] / maxAbs) * 48));
-      const raw = Math.max(2, Math.min(98, 0.62 * rsiS[i] + 0.23 * macdNorm + 0.15 * stochK[i]));
-      osc[i] = i === 34 ? raw : raw * 0.66 + osc[i - 1] * 0.34;
+    // 6. Silky Money-Flow + Stochastic Wave v72: EMA(0.50*MFI(14) + 0.50*EMA(Stoch(14),5), 5)
+    // Ultra-smooth 0..100 wave reaching >70 on major tops & <30 on major bottoms with true divergence geometry
+    const tp = new Array(n);
+    const rmf = new Array(n);
+    for (let i = 0; i < n; i++) {
+      tp[i] = (highs[i] + lows[i] + closes[i]) / 3;
+      rmf[i] = tp[i] * vols[i];
     }
+    const mfi = new Array(n).fill(50);
+    for (let i = 14; i < n; i++) {
+      let posMf = 0, negMf = 0;
+      for (let k = i - 13; k <= i; k++) {
+        if (tp[k] > tp[k - 1]) posMf += rmf[k];
+        else if (tp[k] < tp[k - 1]) negMf += rmf[k];
+      }
+      mfi[i] = negMf <= 1e-12 ? (posMf > 0 ? 100 : 50) : (100 - 100 / (1 + posMf / negMf));
+    }
+    const rawPStoch = new Array(n).fill(50);
+    for (let i = 13; i < n; i++) {
+      let lo14 = Infinity, hi14 = -Infinity;
+      for (let k = i - 13; k <= i; k++) {
+        if (lows[k] < lo14) lo14 = lows[k];
+        if (highs[k] > hi14) hi14 = highs[k];
+      }
+      rawPStoch[i] = (hi14 - lo14) < 1e-12 ? 50 : ((closes[i] - lo14) / (hi14 - lo14)) * 100;
+    }
+    const pStochS = emaArr(rawPStoch, 5);
+    const blendWave = new Array(n);
+    for (let i = 0; i < n; i++) {
+      blendWave[i] = Math.max(1.5, Math.min(98.5, 0.50 * mfi[i] + 0.50 * pStochS[i]));
+    }
+    const osc = emaArr(blendWave, 5);
 
     const startOffset = 34;
     const series = [];
@@ -8332,15 +8386,18 @@
       }
     }
 
-    // 8. Zone-Locked Extreme Divergence + Deep Climax + ADX Trend Guard v71 (exact analyzer.py parity!)
-    // Zero mid-range chasing; catches major V-bottoms, V-tops & high-reliability extreme divergences!
+    // 8. Silky MFI+Stoch Extreme-Zone Divergence + Deep Climax + ADX Trend Guard v72 (exact analyzer.py parity!)
     const modeVal = Number(theme.rinsigMode ?? 1);
     const divLo = modeVal === 2 ? 27 : modeVal === 0 ? 34 : 30;
     const divHi = modeVal === 2 ? 73 : modeVal === 0 ? 66 : 70;
     const climaxLo = modeVal === 2 ? 18 : modeVal === 0 ? 24 : 20;
     const climaxHi = modeVal === 2 ? 82 : modeVal === 0 ? 76 : 80;
-    const entryLo = modeVal === 2 ? 31 : modeVal === 0 ? 44 : 34;
-    const entryHi = modeVal === 2 ? 69 : modeVal === 0 ? 56 : 66;
+    const entryLo = modeVal === 2 ? 31 : modeVal === 0 ? 38 : 34;
+    const entryHi = modeVal === 2 ? 69 : modeVal === 0 ? 62 : 66;
+    const oscJump = modeVal === 2 ? 0.8 : modeVal === 0 ? 0.4 : 0.5;
+    const divDiff = modeVal === 2 ? 2.0 : modeVal === 0 ? 1.4 : 1.6;
+    const rsiLo = modeVal === 2 ? 38 : modeVal === 0 ? 48 : 43;
+    const rsiHi = modeVal === 2 ? 62 : modeVal === 0 ? 52 : 57;
     const minGap = modeVal === 2 ? 26 : modeVal === 0 ? 16 : 22;
 
     const signals = [];
@@ -8371,16 +8428,17 @@
       }
       const pos50 = wHi50 > wLo50 ? (cClose - wLo50) / (wHi50 - wLo50) : 0.5;
 
-      // ---- HIGH-CONVICTION LONG (Zone-Locked Extreme Divergence OR Deep V-Bottom Climax + ADX Guard) ----
+      // ---- HIGH-CONVICTION LONG (Silky Extreme Divergence OR Deep Climax + RSI/ADX Guard) ----
       let minOsc6 = 100;
       for (let k = i - 6; k <= i; k++) if (osc[k] < minOsc6) minOsc6 = osc[k];
-      const oscUp = osc[i] > osc[i - 1] && (osc[i] - minOsc6 >= 1.5);
+      const oscUp = osc[i] > osc[i - 1] && (osc[i] - minOsc6 >= oscJump);
       const macdUp = macdH[i] > macdH[i - 1];
       const stochUp = stochK[i] > stochD[i] || (stochK[i] > stochK[i - 1] && stochK[i - 1] <= 25);
       const bullConfirm = (cClose > cOpen) && (cClose > ema8[i] || cClose > highs[i - 1]) && barDelta[i] > 0;
 
       if (
         osc[i] <= entryLo &&
+        rsiFull[i] <= rsiLo &&
         oscUp &&
         macdUp &&
         stochUp &&
@@ -8403,7 +8461,7 @@
           if (gap > 85) break;
           if (
             curLow <= pv.price * 1.003 &&
-            curOscL >= pv.v + 2.8 &&
+            curOscL >= pv.v + divDiff &&
             curMacdL > pv.m &&
             (pv.v <= divLo || curOscL <= divLo)
           ) {
@@ -8425,11 +8483,11 @@
           pos50 <= 0.42 &&
           minOsc6 <= (divLo + 4) &&
           (cClose > ema8[i] || cClose > highs[i - 1] || lowerWick >= 0.35);
-        const adxAgainst = adxArr[i] > 30 && dimArr[i] > dipArr[i] + 6;
+        const adxAgainst = adxArr[i] > 28 && dimArr[i] > dipArr[i] + 5;
         const adxOk =
           !adxAgainst ||
           (minOsc6 <= climaxLo - 1 && maxVol5 >= 1.25) ||
-          (Boolean(divPrev) && divPrev.v <= divLo - 4 && curOscL <= divLo && curOscL >= divPrev.v + 4.0);
+          (Boolean(divPrev) && divPrev.v <= divLo - 3 && curOscL <= divLo && curOscL >= divPrev.v + 3.0);
 
         if ((isDivEntry || isClimax) && adxOk) {
           lastLongBar = i;
@@ -8450,16 +8508,17 @@
         }
       }
 
-      // ---- HIGH-CONVICTION SHORT (Zone-Locked Extreme Divergence OR Deep V-Top Climax + ADX Guard) ----
+      // ---- HIGH-CONVICTION SHORT (Silky Extreme Divergence OR Deep Climax + RSI/ADX Guard) ----
       let maxOsc6 = 0;
       for (let k = i - 6; k <= i; k++) if (osc[k] > maxOsc6) maxOsc6 = osc[k];
-      const oscDn = osc[i] < osc[i - 1] && (maxOsc6 - osc[i] >= 1.5);
+      const oscDn = osc[i] < osc[i - 1] && (maxOsc6 - osc[i] >= oscJump);
       const macdDn = macdH[i] < macdH[i - 1];
       const stochDn = stochK[i] < stochD[i] || (stochK[i] < stochK[i - 1] && stochK[i - 1] >= 75);
       const bearConfirm = (cClose < cOpen) && (cClose < ema8[i] || cClose < lows[i - 1]) && barDelta[i] < 0;
 
       if (
         osc[i] >= entryHi &&
+        rsiFull[i] >= rsiHi &&
         oscDn &&
         macdDn &&
         stochDn &&
@@ -8482,7 +8541,7 @@
           if (gap > 85) break;
           if (
             curHigh >= pv.price * 0.997 &&
-            curOscH <= pv.v - 2.8 &&
+            curOscH <= pv.v - divDiff &&
             curMacdH < pv.m &&
             (pv.v >= divHi || curOscH >= divHi)
           ) {
@@ -8504,11 +8563,11 @@
           pos50 >= 0.58 &&
           maxOsc6 >= (divHi - 4) &&
           (cClose < ema8[i] || cClose < lows[i - 1] || upperWick >= 0.35);
-        const adxAgainst = adxArr[i] > 30 && dipArr[i] > dimArr[i] + 6;
+        const adxAgainst = adxArr[i] > 28 && dipArr[i] > dimArr[i] + 5;
         const adxOk =
           !adxAgainst ||
           (maxOsc6 >= climaxHi + 1 && maxVol5 >= 1.25) ||
-          (Boolean(divPrev) && divPrev.v >= divHi + 4 && curOscH >= divHi && curOscH <= divPrev.v - 4.0);
+          (Boolean(divPrev) && divPrev.v >= divHi + 3 && curOscH >= divHi && curOscH <= divPrev.v - 3.0);
 
         if ((isDivEntry || isClimax) && adxOk) {
           lastShortBar = i;
