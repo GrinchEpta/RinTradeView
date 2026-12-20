@@ -134,6 +134,7 @@ class SymbolEngine:
         self.liq_cache: dict[tuple[str, str, str], dict[str, Any]] = {}
         self.rinsig_alert_cache: dict[str, tuple[float, int, dict[str, Any]]] = {}
         self.ai_bot_alert_cache: dict[str, tuple[float, int, dict[str, Any]]] = {}
+        self.adx_alert_cache: dict[str, tuple[float, int, dict[str, Any]]] = {}
         self.last_sent_version: int = -1
         self.last_used_ts: float = time.time()
         self.started: bool = False
@@ -825,8 +826,28 @@ class RadarServer:
                                 except Exception as ai_exc:
                                     logger.warning("AI bot alert eval warning (%s:%s %s): %s", ex, sym, tf, ai_exc)
 
+                    adx_by_target: dict[tuple[str, str, str], dict[str, Any]] = {}
+                    adx_targets = self.alerts.get_active_adx_targets()
+                    if adx_targets:
+                        now_ax = time.time()
+                        for ex, sym, tf in adx_targets:
+                            if tf not in TF_SECONDS:
+                                continue
+                            eng = await self.get_engine(sym, exchange=ex)
+                            candles = await eng.feed.ensure_klines("futures", tf)
+                            if not candles or len(candles) < 34:
+                                continue
+                            closed_ts = int(candles[-2]["time"])
+                            cached_ax = eng.adx_alert_cache.get(tf)
+                            if cached_ax and cached_ax[1] == closed_ts:
+                                adx_by_target[(ex, sym, tf)] = cached_ax[2]
+                            else:
+                                ax_res = eng.analyzer.compute_adx_signals(candles, period=14)
+                                eng.adx_alert_cache[tf] = (now_ax, closed_ts, ax_res)
+                                adx_by_target[(ex, sym, tf)] = ax_res
+
                     triggered = await self.alerts.evaluate_and_dispatch(
-                        metrics_by_target, osc_by_target, rinsig_by_target, ai_bot_by_target
+                        metrics_by_target, osc_by_target, rinsig_by_target, ai_bot_by_target, adx_by_target
                     )
                     for ev in triggered:
                         payload = fast_dumps({"type": "alert_triggered", "data": ev})

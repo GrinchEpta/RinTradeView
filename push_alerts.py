@@ -33,7 +33,7 @@ from analyzer import _format_px
 
 logger = logging.getLogger("push_alerts")
 
-VALID_CHARTS = {"futures", "spot", "ai_bot", "rinsignal", "rsi", "cci", "funding", "oi"}
+VALID_CHARTS = {"futures", "spot", "ai_bot", "rinsignal", "adx", "rsi", "cci", "funding", "oi"}
 VALID_CONDITIONS = {
     "above",
     "below",
@@ -42,6 +42,9 @@ VALID_CONDITIONS = {
     "signal_long",
     "signal_short",
     "signal_div",
+    "adx_cross",
+    "adx_bull",
+    "adx_bear",
     "ai_both",
     "ai_long",
     "ai_short",
@@ -54,6 +57,7 @@ CHART_LABELS_RU = {
     "spot": "Спот",
     "ai_bot": "✦ ИИ-Бот",
     "rinsignal": "★ RinSignal Pro",
+    "adx": "ADX (+DI/-DI)",
     "rsi": "RSI (14)",
     "cci": "CCI (20)",
     "funding": "Фандинг",
@@ -336,7 +340,11 @@ class AlertManager:
             return None
         cond = str(
             raw.get("condition")
-            or ("ai_both" if chart == "ai_bot" else ("signal_both" if chart == "rinsignal" else "cross"))
+            or (
+                "ai_both"
+                if chart == "ai_bot"
+                else ("adx_cross" if chart == "adx" else ("signal_both" if chart == "rinsignal" else "cross"))
+            )
         ).strip().lower()
         if chart == "ai_bot":
             if cond not in ("ai_both", "ai_long", "ai_short"):
@@ -348,6 +356,10 @@ class AlertManager:
             if not (target == target):
                 target = 7.5
             target = round(max(6.8, min(9.2, target)), 1)
+        elif chart == "adx":
+            if cond not in ("adx_cross", "adx_bull", "adx_bear"):
+                cond = "adx_cross"
+            target = 0.0
         elif chart == "rinsignal":
             if cond not in ("signal_both", "signal_long", "signal_short", "signal_div"):
                 cond = "signal_both"
@@ -374,7 +386,7 @@ class AlertManager:
             "tf": tf,
             "condition": cond,
             "target": target,
-            "repeat": bool(raw.get("repeat", chart in ("rinsignal", "ai_bot"))),
+            "repeat": bool(raw.get("repeat", chart in ("rinsignal", "ai_bot", "adx"))),
             "note": note,
             "active": bool(raw.get("active", True)),
             "triggered_count": int(raw.get("triggered_count", 0) or 0),
@@ -485,6 +497,14 @@ class AlertManager:
                     pairs.add((_norm_ex(al.get("exchange")), _norm_sym(al.get("symbol") or "BTC_USDT"), al.get("tf") or "1h"))
         return pairs
 
+    def get_active_adx_targets(self) -> set[tuple[str, str, str]]:
+        pairs: set[tuple[str, str, str]] = set()
+        for entry in self.clients.values():
+            for al in entry.get("alerts", []):
+                if al.get("active") and al.get("chart") == "adx":
+                    pairs.add((_norm_ex(al.get("exchange")), _norm_sym(al.get("symbol") or "BTC_USDT"), al.get("tf") or "1h"))
+        return pairs
+
     def get_active_osc_pairs(self) -> set[tuple[str, str]]:
         return {(sym, tf) for _, sym, tf in self.get_active_osc_targets()}
 
@@ -541,6 +561,7 @@ class AlertManager:
         osc_metrics: dict[Any, dict[str, float]],
         rinsig_metrics: dict[Any, dict[str, Any]] | None = None,
         ai_bot_metrics: dict[Any, dict[str, Any]] | None = None,
+        adx_metrics: dict[Any, dict[str, Any]] | None = None,
     ) -> list[dict[str, Any]]:
         """
         Evaluate all active alerts across ALL symbols against live metrics.
@@ -549,6 +570,7 @@ class AlertManager:
           osc_metrics = {("BTC_USDT", "1h"): {"rsi": ..., "cci": ...}}
           rinsig_metrics = {("BTC_USDT", "1h"): {"latest_closed_ts": ..., "signal": ...}}
           ai_bot_metrics = {("mexc", "BTC_USDT", "1h"): {"latest_closed_ts": ..., "qualified": ..., ...}}
+          adx_metrics = {("mexc", "BTC_USDT", "1h"): {"latest_closed_ts": ..., "cross": "bull"|"bear"|None, ...}}
         AND legacy single-symbol flat dicts for backward compatibility.
         """
         if not self.clients:
@@ -556,6 +578,7 @@ class AlertManager:
 
         rinsig_metrics = rinsig_metrics or {}
         ai_bot_metrics = ai_bot_metrics or {}
+        adx_metrics = adx_metrics or {}
         now = time.time()
         triggered_events: list[dict[str, Any]] = []
         dirty = False
@@ -695,6 +718,81 @@ class AlertManager:
                             "title": title,
                             "body": body,
                             "tag": f"rtv-aibot-{base}-{tf}-{latest_closed_ts}",
+                            "alertId": aid,
+                            "url": "/",
+                        }
+                        for sub in subs:
+                            push_jobs.append((cid, sub, push_payload))
+                    continue
+
+                # Special branch: ADX (14) green +DI / red -DI crossover alerts on closed candle!
+                if chart == "adx":
+                    tf = al.get("tf") or "1h"
+                    ax_info = adx_metrics.get((ex, sym, tf)) or adx_metrics.get((sym, tf))
+                    if not ax_info or not ax_info.get("latest_closed_ts"):
+                        continue
+                    latest_closed_ts = int(ax_info["latest_closed_ts"])
+                    last_bar_ts = int(al.get("last_signal_bar_ts") or 0)
+                    if last_bar_ts == 0:
+                        al["last_signal_bar_ts"] = latest_closed_ts
+                        dirty = True
+                        continue
+                    if latest_closed_ts <= last_bar_ts:
+                        continue
+
+                    al["last_signal_bar_ts"] = latest_closed_ts
+                    dirty = True
+
+                    cross = ax_info.get("cross")
+                    if cross not in ("bull", "bear"):
+                        continue
+                    cond = str(al.get("condition") or "adx_cross")
+                    if (cond == "adx_bull" and cross != "bull") or (cond == "adx_bear" and cross != "bear"):
+                        continue
+
+                    al["triggered_count"] = int(al.get("triggered_count", 0)) + 1
+                    al["last_triggered_ts"] = now
+                    if not al.get("repeat", True):
+                        al["active"] = False
+
+                    is_bull = cross == "bull"
+                    dir_icon = "🟢 +DI ↑ -DI" if is_bull else "🔴 -DI ↑ +DI"
+                    dir_desc = "Зелёная (+DI) пересекла красную (-DI) вверх" if is_bull else "Красная (-DI) пересекла зелёную (+DI) вверх"
+                    px_str = _format_px(float(ax_info.get("price") or 0.0))
+                    adx_v = ax_info.get("adx", 0.0)
+                    dip_v = ax_info.get("di_plus", 0.0)
+                    dim_v = ax_info.get("di_minus", 0.0)
+                    note_part = f" • {al['note']}" if al.get("note") else ""
+
+                    title = f"{dir_icon} • {ex_lbl} {base} ADX ({tf})"
+                    body = f"{dir_desc} @ {px_str} (ADX: {adx_v}, +DI: {dip_v} / -DI: {dim_v}){note_part}"
+
+                    ev = {
+                        "client_id": cid,
+                        "alert_id": aid,
+                        "exchange": ex,
+                        "symbol": sym,
+                        "base": base,
+                        "chart": chart,
+                        "tf": tf,
+                        "target": 0.0,
+                        "value": float(adx_v),
+                        "condition": cond,
+                        "side": "long" if is_bull else "short",
+                        "note": al.get("note", ""),
+                        "active": al["active"],
+                        "triggered_count": al["triggered_count"],
+                        "triggered_at": int(now),
+                        "title": title,
+                        "body": body,
+                    }
+                    triggered_events.append(ev)
+
+                    if subs:
+                        push_payload = {
+                            "title": title,
+                            "body": body,
+                            "tag": f"rtv-adx-{base}-{tf}-{latest_closed_ts}",
                             "alertId": aid,
                             "url": "/",
                         }

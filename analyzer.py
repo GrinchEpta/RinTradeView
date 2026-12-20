@@ -2101,3 +2101,70 @@ class MarketAnalyzer:
             "osc_last": round(osc[-1], 1),
             "signal": latest_sig,
         }
+
+    # ------------------------------------------------------------------
+    # ADX (14) + DI+ / DI- Crossover Alert Detector (Exact JS parity)
+    # ------------------------------------------------------------------
+    def compute_adx_signals(
+        self,
+        candles: list[dict[str, Any]],
+        period: int = 14,
+    ) -> dict[str, Any]:
+        """Compute Wilder ADX(14) + DI+/DI- on closed candles only and detect DI+/DI- crossovers."""
+        if not candles or len(candles) < period * 2 + 4:
+            return {"latest_closed_ts": 0, "cross": None}
+
+        closed = candles[:-1]
+        n = len(closed)
+        tr = [0.0] * n
+        dm_p = [0.0] * n
+        dm_m = [0.0] * n
+        for i in range(1, n):
+            c = closed[i]
+            p = closed[i - 1]
+            ch, cl = float(c["high"]), float(c["low"])
+            ph, pl, pc = float(p["high"]), float(p["low"]), float(p["close"])
+            tr[i] = max(ch - cl, abs(ch - pc), abs(cl - pc))
+            up = ch - ph
+            dn = pl - cl
+            dm_p[i] = up if (up > dn and up > 0.0) else 0.0
+            dm_m[i] = dn if (dn > up and dn > 0.0) else 0.0
+
+        s_tr = sum(tr[1 : period + 1])
+        s_p = sum(dm_p[1 : period + 1])
+        s_m = sum(dm_m[1 : period + 1])
+        dx = [0.0] * n
+        di_p = [0.0] * n
+        di_m = [0.0] * n
+        for i in range(period, n):
+            if i > period:
+                s_tr = s_tr - s_tr / period + tr[i]
+                s_p = s_p - s_p / period + dm_p[i]
+                s_m = s_m - s_m / period + dm_m[i]
+            dip = (100.0 * s_p / s_tr) if s_tr > 1e-12 else 0.0
+            dim = (100.0 * s_m / s_tr) if s_tr > 1e-12 else 0.0
+            di_p[i] = dip
+            di_m[i] = dim
+            denom = dip + dim
+            dx[i] = (100.0 * abs(dip - dim) / denom) if denom > 1e-12 else 0.0
+
+        adx_val = sum(dx[period : period * 2]) / period
+        for i in range(period * 2, n):
+            adx_val = (adx_val * (period - 1) + dx[i]) / period
+
+        prev_p, prev_m = di_p[-2], di_m[-2]
+        cur_p, cur_m = di_p[-1], di_m[-1]
+        cross: str | None = None
+        if prev_p <= prev_m and cur_p > cur_m:
+            cross = "bull"
+        elif prev_p >= prev_m and cur_p < cur_m:
+            cross = "bear"
+
+        return {
+            "latest_closed_ts": int(closed[-1]["time"]),
+            "price": float(closed[-1]["close"]),
+            "adx": round(adx_val, 1),
+            "di_plus": round(cur_p, 1),
+            "di_minus": round(cur_m, 1),
+            "cross": cross,
+        }
