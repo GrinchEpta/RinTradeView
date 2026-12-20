@@ -5601,6 +5601,10 @@
     const asksEl = $("dom-asks");
     const bidsEl = $("dom-bids");
     if (!asksEl || !bidsEl) return;
+    // Save smartphone CPU & battery: skip 4Hz DOM HTML rebuild when Стакан tab is hidden (unless sound alerts need live scan)
+    if (window.innerWidth <= 920 && document.body.dataset.mtab && document.body.dataset.mtab !== "dom" && !domCfg.sound) {
+      return;
+    }
 
     // Reset pattern log & volume flash cache when user switches exchange or coin
     const domKey = `${state.exchange}:${state.symbol}`;
@@ -5860,7 +5864,59 @@
     }
   }
 
+  function pauseLiveTransport() {
+    if (state.bgPaused) return;
+    state.bgPaused = true;
+    if (state.reconnectTimer) {
+      clearTimeout(state.reconnectTimer);
+      state.reconnectTimer = null;
+    }
+    if (state.cfgFallbackTimer) {
+      clearTimeout(state.cfgFallbackTimer);
+      state.cfgFallbackTimer = null;
+    }
+    if (state.ws) {
+      try {
+        state.ws.onclose = null;
+        state.ws.onerror = null;
+        state.ws.close(1000, "bg-sleep");
+      } catch (_) {}
+      state.ws = null;
+    }
+  }
+
+  function resumeLiveTransport() {
+    const wasPaused = Boolean(state.bgPaused);
+    state.bgPaused = false;
+    if (!state.ws || state.ws.readyState === WebSocket.CLOSED || state.ws.readyState === WebSocket.CLOSING) {
+      connectWs();
+    } else if (wasPaused) {
+      sendConfig();
+    }
+  }
+
+  window.__onAppBackground = () => pauseLiveTransport();
+  window.__onTabHidden = () => pauseLiveTransport();
+  window.__onAppForeground = () => {
+    resumeLiveTransport();
+    checkAppUpdate(false);
+  };
+  window.__onTabVisible = () => {
+    resumeLiveTransport();
+    requestAnimationFrame(() => resizeChart());
+  };
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") {
+      pauseLiveTransport();
+    } else {
+      resumeLiveTransport();
+    }
+  });
+  window.addEventListener("pagehide", () => pauseLiveTransport());
+
   function connectWs() {
+    if (state.bgPaused || document.visibilityState === "hidden") return;
     if (state.reconnectTimer) {
       clearTimeout(state.reconnectTimer);
       state.reconnectTimer = null;
@@ -5883,6 +5939,9 @@
     ws.onmessage = (ev) => {
       try {
         const msg = JSON.parse(ev.data);
+        if (msg.type === "pong") {
+          return;
+        }
         if (msg.type === "snapshot") {
           if (msg.app_version) handleServerAppVersion(msg.app_version);
           renderSnapshot(msg);
@@ -5902,9 +5961,10 @@
     };
 
     ws.onclose = () => {
+      if (state.bgPaused || document.visibilityState === "hidden") return;
       $("conn-status").className = "conn-status error";
       $("conn-text").textContent = "Переподключение...";
-      state.reconnectTimer = setTimeout(connectWs, 2500);
+      state.reconnectTimer = setTimeout(connectWs, 2000);
     };
 
     ws.onerror = () => {
@@ -6680,6 +6740,9 @@
       document.body.dataset.mtab = tab;
       mobileNav.querySelectorAll("button").forEach((b) => b.classList.toggle("active", b === btn));
       window.scrollTo({ top: 0, behavior: "instant" });
+      if (tab === "dom" && state.snapshot?.liquidity) {
+        renderLiquidityBook(state.snapshot.liquidity, state.zones);
+      }
       // Resize charts cleanly after switching visible tab on smartphone
       applyResponsiveChartScales(true);
       requestAnimationFrame(() => {
@@ -12864,22 +12927,37 @@
     notifyNativeTabMeta(state.lastFutPrice, null);
   };
 
-  // Boot
+  // Boot — prioritize instant WS snapshot first (no duplicate /api/state storm on startup!)
   applyTheme(theme, false);
   notifyNativeTabMeta(0, null);
   resizeChart();
-  fetchCoinsCatalog("mexc");
-  fetchCoinsCatalog("okx");
-  setInterval(() => {
-    fetchCoinsCatalog("mexc");
-    fetchCoinsCatalog("okx");
-  }, 90000);
-  fetchStateFallback();
-  fetchFundingHistory(state.frTf);
-  setInterval(() => fetchFundingHistory(state.frTf), 35000);
-  fetchNewsData(true);
-  setInterval(() => fetchNewsData(false), 180000);
-  setInterval(() => updateNextEventPill(), 60000);
   initAutoUpdater();
   connectWs();
+  setTimeout(() => {
+    if (!state.snapshot && !state.bgPaused) fetchStateFallback();
+  }, 2200);
+  fetchCoinsCatalog(state.exchange);
+  setTimeout(() => {
+    if (state.bgPaused || document.visibilityState === "hidden") return;
+    fetchCoinsCatalog(state.exchange === "okx" ? "mexc" : "okx");
+    fetchFundingHistory(state.frTf);
+    fetchNewsData(true);
+  }, 1200);
+  setInterval(() => {
+    if (state.bgPaused || document.visibilityState === "hidden") return;
+    fetchCoinsCatalog("mexc");
+    fetchCoinsCatalog("okx");
+  }, 120000);
+  setInterval(() => {
+    if (state.bgPaused || document.visibilityState === "hidden") return;
+    fetchFundingHistory(state.frTf);
+  }, 45000);
+  setInterval(() => {
+    if (state.bgPaused || document.visibilityState === "hidden") return;
+    fetchNewsData(false);
+  }, 180000);
+  setInterval(() => {
+    if (state.bgPaused || document.visibilityState === "hidden") return;
+    updateNextEventPill();
+  }, 60000);
 })();
