@@ -50,6 +50,14 @@ html.theme-light {
   padding: 0;
 }
 
+html,
+body {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: hidden;
+  overflow-x: clip;
+}
+
 body {
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
   background: var(--bg);
@@ -1150,14 +1158,16 @@ body.sidebar-collapsed .right-column {
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px 8px;
 }
 
 .subchart-left {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: 6px 8px;
+  min-width: 0;
+  flex: 1 1 auto;
 }
 
 .subchart-title {
@@ -2264,7 +2274,7 @@ body.resizing-chart {
   }
   .right-column {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: 1fr;
     gap: 12px;
     align-items: start;
   }
@@ -2328,7 +2338,7 @@ body.resizing-chart {
     overflow-x: auto;
     -webkit-overflow-scrolling: touch;
     gap: 12px;
-    padding-top: 6px;
+    padding: 6px 10px 0 0;
     border-top: 1px solid var(--border);
     scrollbar-width: none;
   }
@@ -2435,7 +2445,8 @@ body.resizing-chart {
   .indicators-drawer,
   .install-drawer,
   .coin-drawer,
-  .news-drawer {
+  .news-drawer,
+  .ai-drawer {
     top: auto;
     left: 0;
     right: 0;
@@ -2455,7 +2466,9 @@ body.resizing-chart {
   .alerts-drawer.is-open,
   .indicators-drawer.is-open,
   .install-drawer.is-open,
-  .coin-drawer.is-open {
+  .coin-drawer.is-open,
+  .news-drawer.is-open,
+  .ai-drawer.is-open {
     transform: translate3d(0, 0, 0);
   }
 
@@ -3291,52 +3304,82 @@ body.resizing-chart {
     max-width: 82px;
   }
 
-  /* Keep RinSignal Pro subchart header cleanly on ONE row on smartphones */
-  #rinsig-card .subchart-header {
+  /* Keep ALL indicator subchart action buttons strictly aligned to the RIGHT on smartphones (zero clipping, zero left shift!) */
+  .subchart-header {
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px 6px;
+  }
+
+  .subchart-left {
+    flex: 1 1 auto;
+    min-width: 0;
+    gap: 4px;
+    align-items: center;
+  }
+
+  .subchart-right-tools {
+    margin-left: auto !important;
+    justify-content: flex-end !important;
     flex-wrap: nowrap;
+    flex-shrink: 0;
     gap: 3px;
-    padding: 4px 6px;
-    overflow: hidden;
+  }
+
+  #rinsig-card .subchart-header {
+    flex-wrap: wrap;
+    gap: 4px 6px;
+    padding: 4px 8px;
+    overflow: visible;
   }
 
   #rinsig-card .subchart-left {
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
     min-width: 0;
-    gap: 3px;
-    overflow: hidden;
+    gap: 4px;
+    overflow: visible;
   }
 
   #rinsig-card .subchart-title {
     white-space: nowrap;
-    font-size: 10px;
+    font-size: 11px;
   }
 
   #rinsig-card .osc-pill {
     white-space: nowrap;
-    font-size: 9px;
-    padding: 1px 4px;
+    font-size: 9.5px;
+    padding: 1px 5px;
     flex-shrink: 0;
   }
 
   #rinsig-card .subchart-right-tools {
     flex-wrap: nowrap;
     flex-shrink: 0;
+    margin-left: auto !important;
+    justify-content: flex-end !important;
     gap: 3px;
   }
 
   #rinsig-card .rinsig-btc-toggle {
-    font-size: 9.5px;
-    gap: 2px;
-    padding: 1px 4px;
+    font-size: 10px;
+    gap: 3px;
+    padding: 1px 5px;
     white-space: nowrap;
   }
 
-  #rinsig-card .btn-chart-alert {
-    padding: 2px 4px;
+  .btn-chart-alert {
+    padding: 2px 5px;
     font-size: 10px;
+    min-height: 21px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
   }
 
-  .btn-pane-color {
+  .btn-pane-color,
+  .btn-pane-close {
     width: 21px;
     height: 21px;
     font-size: 10px;
@@ -3528,8 +3571,11 @@ body.resizing-chart {
 .subchart-right-tools {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 5px;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+  margin-left: auto;
 }
 
 .btn-chart-alert {
@@ -4826,14 +4872,14 @@ html.theme-light .alert-item.rinsig .alert-chart-tag {
 
 .coin-ex-bar {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(3, 1fr);
   width: 100%;
 }
 
 .coin-ex-bar .btn-seg {
   font-weight: 800;
   font-size: 11.5px;
-  padding: 6px 8px;
+  padding: 6px 6px;
 }
 
 .dom-ex-badge {
@@ -4852,6 +4898,12 @@ html.theme-light .alert-item.rinsig .alert-chart-tag {
   background: rgba(16, 185, 129, 0.16);
   border-color: rgba(16, 185, 129, 0.45);
   color: #10b981;
+}
+
+.dom-ex-badge.binance {
+  background: rgba(245, 158, 11, 0.16);
+  border-color: rgba(245, 158, 11, 0.45);
+  color: #f59e0b;
 }
 
 /* ==================================================================
@@ -5216,7 +5268,8 @@ html.theme-light {
 
 /* Monochrome subtle exchange badge in MetaScalp DOM header */
 .dom-ex-badge,
-.dom-ex-badge.okx {
+.dom-ex-badge.okx,
+.dom-ex-badge.binance {
   background: var(--mono-btn-bg) !important;
   border: 1px solid var(--mono-btn-border) !important;
   color: var(--mono-btn-fg) !important;
@@ -6687,6 +6740,178 @@ html.theme-light .sync-vline {
   .wd-chip {
     font-size: 9px;
     padding: 1px 4px;
+  }
+
+  /* v75: Final cascade guarantee — ALL indicator functional buttons stay strictly aligned RIGHT with 0px mobile overflow */
+  .app-shell,
+  .main-grid,
+  .primary-column,
+  .maps-column,
+  .right-column,
+  .subcharts-stack,
+  .subchart-card,
+  .chart-card,
+  .dom-card,
+  .news-card {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+  }
+  .subchart-header {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px 6px;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+    overflow: hidden;
+  }
+  .subchart-left {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    flex: 1 1 0%;
+    min-width: 0;
+    max-width: 100%;
+    gap: 3px 5px;
+    overflow: hidden;
+  }
+  .subchart-right-tools {
+    display: inline-flex;
+    align-items: center;
+    justify-content: flex-end !important;
+    margin-left: auto !important;
+    flex: 0 0 auto;
+    flex-wrap: nowrap;
+    max-width: 100%;
+    gap: 3px;
+  }
+  /* Cards with extra-wide controls (RinSignal Pro & Heatmap) wrap cleanly onto 2 neat rows while keeping ALL tools flush RIGHT and 0px horizontal overflow */
+  #rinsig-card .subchart-header,
+  #liq-card .subchart-header {
+    flex-wrap: wrap !important;
+  }
+  #rinsig-card .subchart-left {
+    flex: 1 1 100%;
+    min-width: 0;
+    max-width: 100%;
+    overflow: visible;
+  }
+  #rinsig-card .subchart-right-tools {
+    flex: 0 1 auto;
+    margin-left: auto !important;
+    justify-content: flex-end !important;
+    flex-wrap: wrap;
+    max-width: 100%;
+    gap: 3px;
+  }
+  .subchart-right-tools .oi-div-pill {
+    white-space: normal;
+    max-width: 175px;
+    text-align: right;
+    line-height: 1.25;
+    font-size: 10px;
+  }
+  .subchart-right-tools .btn-chart-alert {
+    padding: 2px 5px;
+    font-size: 10px;
+    height: 21px;
+    min-height: 21px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+  }
+  .subchart-right-tools .btn-pane-color,
+  .subchart-right-tools .btn-pane-close,
+  .subchart-right-tools .btn-pane-move {
+    width: 21px;
+    height: 21px;
+    font-size: 10px;
+  }
+  .hm-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end !important;
+    margin-left: auto !important;
+    width: auto !important;
+    max-width: 100%;
+    gap: 4px;
+  }
+}
+
+/* v75: Desktop & Tablet uniform right alignment for ALL indicator functional buttons & Heatmap controls */
+@media (min-width: 769px) {
+  .subchart-header {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px 10px;
+  }
+  #liq-card .subchart-header {
+    flex-wrap: wrap;
+  }
+  .subchart-left {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    flex: 1 1 auto;
+    min-width: 0;
+    gap: 5px 8px;
+  }
+  .subchart-right-tools,
+  .hm-controls {
+    display: inline-flex;
+    align-items: center;
+    justify-content: flex-end !important;
+    margin-left: auto !important;
+    flex: 0 0 auto;
+    flex-wrap: nowrap;
+    gap: 5px;
+  }
+}
+
+/* v75: Compact smartphones (<= 420px) — zero horizontal clipping on RinSignal Pro, DOM & subchart headers */
+@media (max-width: 420px) {
+  .subchart-header {
+    padding: 4px 6px !important;
+    gap: 4px !important;
+  }
+  .subchart-title {
+    font-size: 10.5px !important;
+  }
+  .osc-pill {
+    font-size: 9.5px !important;
+    padding: 1px 4px !important;
+  }
+  .subchart-right-tools {
+    gap: 2px !important;
+  }
+  .subchart-right-tools .btn-pane-color,
+  .subchart-right-tools .btn-pane-close,
+  .subchart-right-tools .btn-pane-move {
+    width: 20px;
+    height: 20px;
+    font-size: 9.5px;
+  }
+  .subchart-right-tools .btn-chart-alert {
+    height: 20px;
+    min-height: 20px;
+    padding: 1px 4px;
+  }
+  #rinsig-card .rinsig-btc-toggle {
+    font-size: 9.5px;
+    padding: 1px 4px;
+  }
+  .dom-tools-row {
+    flex-wrap: wrap;
+    gap: 4px;
   }
 }
 

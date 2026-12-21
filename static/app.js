@@ -18,7 +18,7 @@
     const s = qSym || localStorage.getItem(SYMBOL_STORAGE_KEY);
     if (s && /^[A-Z0-9]+_USDT$/i.test(s)) savedSym = s.toUpperCase();
     const ex = qEx || localStorage.getItem(EXCHANGE_STORAGE_KEY);
-    if (ex === "mexc" || ex === "okx") savedEx = ex;
+    if (ex === "mexc" || ex === "okx" || ex === "binance") savedEx = ex;
     const tf0 = qTf || localStorage.getItem(TF_STORAGE_KEY);
     if (["1m", "5m", "15m", "30m", "1h", "4h", "1d", "1w"].includes(tf0)) savedTf = tf0;
   } catch (_) {}
@@ -2013,7 +2013,15 @@
     }
   }
 
-  window.addEventListener("resize", () => requestAnimationFrame(resizeChart));
+  window.addEventListener("resize", () =>
+    requestAnimationFrame(() => {
+      layoutMobileChartPanes();
+      resizeChart();
+      if (window.innerWidth > 768 && state.snapshot?.liquidity && $("dom-asks")?.querySelector(".empty-msg")) {
+        renderLiquidityBook(state.snapshot.liquidity, state.snapshot.structure?.zones || []);
+      }
+    })
+  );
 
   const ro = new ResizeObserver(resizeChart);
   ro.observe(chartWrap);
@@ -5267,30 +5275,34 @@
   $("btn-hm-zoom-reset")?.addEventListener("click", () => resetHmZoom());
 
   function renderFlowCompare(dom) {
+    if (!$("fut-flow-delta") || !$("spot-flow-delta")) return;
     const w = state.flowWin;
     const f = dom.futures?.[w] || {};
     const s = dom.spot?.[w] || {};
 
     $("fut-flow-delta").textContent = `Δ ${f.delta_fmt || "$0"} (${f.buy_pct ?? 50}% лонг)`;
     $("fut-flow-delta").style.color = (f.delta_usd || 0) >= 0 ? "#10b981" : "#ef4444";
-    $("fut-flow-bar").style.width = `${f.buy_pct ?? 50}%`;
-    $("fut-flow-buy").textContent = `Покупки: ${f.buy_fmt || "$0"}`;
-    $("fut-flow-sell").textContent = `Продажи: ${f.sell_fmt || "$0"}`;
+    if ($("fut-flow-bar")) $("fut-flow-bar").style.width = `${f.buy_pct ?? 50}%`;
+    if ($("fut-flow-buy")) $("fut-flow-buy").textContent = `Покупки: ${f.buy_fmt || "$0"}`;
+    if ($("fut-flow-sell")) $("fut-flow-sell").textContent = `Продажи: ${f.sell_fmt || "$0"}`;
 
     $("spot-flow-delta").textContent = `Δ ${s.delta_fmt || "$0"} (${s.buy_pct ?? 50}% лонг)`;
     $("spot-flow-delta").style.color = (s.delta_usd || 0) >= 0 ? "#10b981" : "#ef4444";
-    $("spot-flow-bar").style.width = `${s.buy_pct ?? 50}%`;
-    $("spot-flow-buy").textContent = `Покупки: ${s.buy_fmt || "$0"}`;
-    $("spot-flow-sell").textContent = `Продажи: ${s.sell_fmt || "$0"}`;
+    if ($("spot-flow-bar")) $("spot-flow-bar").style.width = `${s.buy_pct ?? 50}%`;
+    if ($("spot-flow-buy")) $("spot-flow-buy").textContent = `Покупки: ${s.buy_fmt || "$0"}`;
+    if ($("spot-flow-sell")) $("spot-flow-sell").textContent = `Продажи: ${s.sell_fmt || "$0"}`;
 
     const syncEl = $("sync-banner");
-    syncEl.textContent = dom.sync_text || "—";
-    syncEl.className = `sync-banner ${dom.sync_status || "neutral"}`;
+    if (syncEl) {
+      syncEl.textContent = dom.sync_text || "—";
+      syncEl.className = `sync-banner ${dom.sync_status || "neutral"}`;
+    }
   }
 
   function renderZonesList(zones) {
-    $("zones-count").textContent = `${zones.length} зон`;
     const list = $("zones-list");
+    if (!list) return;
+    if ($("zones-count")) $("zones-count").textContent = `${zones.length} зон`;
     if (!zones.length) {
       list.innerHTML = `<div class="empty-msg">Определяем зоны поддержки и сопротивления...</div>`;
       return;
@@ -5601,8 +5613,8 @@
     const asksEl = $("dom-asks");
     const bidsEl = $("dom-bids");
     if (!asksEl || !bidsEl) return;
-    // Save smartphone CPU & battery: skip 4Hz DOM HTML rebuild when Стакан tab is hidden (unless sound alerts need live scan)
-    if (window.innerWidth <= 920 && document.body.dataset.mtab && document.body.dataset.mtab !== "dom" && !domCfg.sound) {
+    // Save smartphone CPU & battery: skip 4Hz DOM HTML rebuild ONLY on mobile (<=768px) when Стакан ("book") tab is hidden
+    if (window.innerWidth <= 768 && document.body.dataset.mtab && document.body.dataset.mtab !== "book" && !domCfg.soundOn) {
       return;
     }
 
@@ -5885,6 +5897,33 @@
     }
   }
 
+  let bookWatchdogTimer = null;
+
+  function ensureMobileBookLoaded() {
+    if (bookWatchdogTimer) {
+      clearTimeout(bookWatchdogTimer);
+      bookWatchdogTimer = null;
+    }
+    const snapLiq = state.snapshot?.liquidity;
+    const hasRows = Boolean(snapLiq?.dom?.asks?.length || snapLiq?.dom?.bids?.length);
+    if (hasRows) {
+      renderLiquidityBook(snapLiq, state.snapshot?.structure?.zones || []);
+      return;
+    }
+    // No orderbook rows yet (or WS reconnecting): wake live transport + pull REST snapshot immediately
+    if (!state.ws || state.ws.readyState !== WebSocket.OPEN) {
+      resumeLiveTransport();
+    }
+    fetchStateFallback();
+    // Self-healing watchdog: if still showing loading placeholder after 2.8s on book tab, retry REST once
+    bookWatchdogTimer = setTimeout(() => {
+      bookWatchdogTimer = null;
+      if (document.body.dataset.mtab === "book" && $("dom-asks")?.querySelector(".empty-msg")) {
+        fetchStateFallback();
+      }
+    }, 2800);
+  }
+
   function resumeLiveTransport() {
     const wasPaused = Boolean(state.bgPaused);
     state.bgPaused = false;
@@ -5892,6 +5931,9 @@
       connectWs();
     } else if (wasPaused) {
       sendConfig();
+    }
+    if (document.body.dataset.mtab === "book" && $("dom-asks")?.querySelector(".empty-msg")) {
+      fetchStateFallback();
     }
   }
 
@@ -6740,8 +6782,11 @@
       document.body.dataset.mtab = tab;
       mobileNav.querySelectorAll("button").forEach((b) => b.classList.toggle("active", b === btn));
       window.scrollTo({ top: 0, behavior: "instant" });
-      if (tab === "dom" && state.snapshot?.liquidity) {
-        renderLiquidityBook(state.snapshot.liquidity, state.zones);
+      if (tab === "book") {
+        ensureMobileBookLoaded();
+      } else if (bookWatchdogTimer) {
+        clearTimeout(bookWatchdogTimer);
+        bookWatchdogTimer = null;
       }
       // Resize charts cleanly after switching visible tab on smartphone
       applyResponsiveChartScales(true);
@@ -9709,17 +9754,26 @@
   function layoutMobileChartPanes() {
     const isMobileChart = window.innerWidth <= 768 && document.body.dataset.mtab === "chart";
     const panes = [
-      { card: $("rsi-card"), wrap: rsiWrap, defH: 145 },
-      { card: $("cci-card"), wrap: cciWrap, defH: 135 },
-      { card: $("rinsig-card"), wrap: rinsigWrap, defH: 150 },
-      { card: $("macd-card"), wrap: macdWrap, defH: 135 },
-      { card: $("stoch-card"), wrap: stochWrap, defH: 135 },
-      { card: $("squeeze-card"), wrap: squeezeWrap, defH: 145 },
-      { card: $("adx-card"), wrap: adxWrap, defH: 135 },
-      { card: $("delta-card"), wrap: deltaWrap, defH: 135 },
-      { card: $("whaledom-card"), wrap: whaleDomWrap, defH: 140 },
+      { card: $("rsi-card"), wrap: rsiWrap, key: "rsi", defH: 145 },
+      { card: $("cci-card"), wrap: cciWrap, key: "cci", defH: 135 },
+      { card: $("rinsig-card"), wrap: rinsigWrap, key: "rinsig", defH: 150 },
+      { card: $("macd-card"), wrap: macdWrap, key: "macd", defH: 135 },
+      { card: $("stoch-card"), wrap: stochWrap, key: "stoch", defH: 135 },
+      { card: $("squeeze-card"), wrap: squeezeWrap, key: "squeeze", defH: 145 },
+      { card: $("adx-card"), wrap: adxWrap, key: "adx", defH: 135 },
+      { card: $("delta-card"), wrap: deltaWrap, key: "delta", defH: 135 },
+      { card: $("whaledom-card"), wrap: whaleDomWrap, key: "whaledom", defH: 140 },
     ];
-    if (!isMobileChart) return;
+    if (!isMobileChart) {
+      const saved = loadSavedHeights();
+      for (const p of panes) {
+        if (p.wrap && p.wrap.dataset.mobHeight === "1") {
+          delete p.wrap.dataset.mobHeight;
+          p.wrap.style.height = saved[p.key] ? `${saved[p.key]}px` : "";
+        }
+      }
+      return;
+    }
     const primary = document.querySelector(".primary-column");
     const availH = primary ? primary.getBoundingClientRect().height : (window.innerHeight - 190);
     if (availH < 220) return;
@@ -9727,15 +9781,21 @@
     const visiblePanes = panes.filter((p) => p.card && p.wrap && !p.card.classList.contains("ind-pane-hidden"));
     if (!visiblePanes.length) return;
 
-    // Reserve at least 48% (min 200px) for the main BTC chart; split the rest cleanly among active sub-panes
-    const maxSubBudget = Math.max(100, Math.min(availH * 0.48, availH - 210));
-    const chromePerPane = 46; // subchart header + thin resize handle + gap
+    // Reserve at least 46% (min 190px) for the main chart; measure real header heights so wrapped headers never clip!
+    const maxSubBudget = Math.max(110, Math.min(availH * 0.50, availH - 190));
+    let totalChrome = 0;
+    for (const p of visiblePanes) {
+      const hdrH = p.card.querySelector(".subchart-header")?.offsetHeight || 32;
+      const stripH = p.card.querySelector(".whaledom-strip")?.offsetHeight || 0;
+      totalChrome += hdrH + stripH + 18;
+    }
     const perPaneWrapH = Math.max(
-      64,
-      Math.min(145, Math.floor(maxSubBudget / visiblePanes.length) - chromePerPane)
+      58,
+      Math.min(145, Math.floor((maxSubBudget - totalChrome) / visiblePanes.length))
     );
     for (const p of visiblePanes) {
       p.wrap.style.height = `${perPaneWrapH}px`;
+      p.wrap.dataset.mobHeight = "1";
     }
   }
 
@@ -10067,11 +10127,21 @@
     } catch (_) {}
   }
 
+  function formatExName(ex) {
+    if (ex === "okx") return "OKX";
+    if (ex === "binance") return "BINANCE";
+    return "MEXC";
+  }
+
   function syncCoinLabelsUi() {
     const sym = state.symbol;
     const base = state.base || sym.replace(/_USDT$/i, "");
-    const exName = state.exchange === "okx" ? "OKX" : "MEXC";
-    const futDisp = state.exchange === "okx" ? `${base}-USDT-SWAP` : sym;
+    const exName = formatExName(state.exchange);
+    const futDisp = state.exchange === "okx"
+      ? `${base}-USDT-SWAP`
+      : state.exchange === "binance"
+      ? `${base}USDT`
+      : sym;
     const spotSym = state.exchange === "okx" ? `${base}-USDT` : `${base}USDT`;
 
     if ($("coin-current-label")) $("coin-current-label").textContent = `${base}/USDT`;
@@ -10089,6 +10159,7 @@
     if (domExBadge) {
       domExBadge.textContent = exName;
       domExBadge.classList.toggle("okx", state.exchange === "okx");
+      domExBadge.classList.toggle("binance", state.exchange === "binance");
     }
     $("exchange-group")?.querySelectorAll("button[data-ex]").forEach((b) => {
       b.classList.toggle("active", b.dataset.ex === state.exchange);
@@ -10127,14 +10198,15 @@
     return `$${Math.round(n)}`;
   }
 
-  const coinCatalogs = { mexc: [], okx: [] };
+  const coinCatalogs = { mexc: [], okx: [], binance: [] };
+  const coinCatalogLoaded = { mexc: false, okx: false, binance: false };
   let browseExchange = state.exchange;
 
   function renderCoinList() {
     const listEl = $("coin-list");
     if (!listEl) return;
     const ex = browseExchange || state.exchange;
-    const exName = ex === "okx" ? "OKX" : "MEXC";
+    const exName = formatExName(ex);
     const curCat = coinCatalogs[ex] || [];
 
     if ($("coin-drawer-title")) $("coin-drawer-title").textContent = `Фьючерсы ${exName}`;
@@ -10149,7 +10221,9 @@
     }
 
     if (!curCat.length) {
-      listEl.innerHTML = `<div class="empty-msg">Загрузка списка монет ${exName}...</div>`;
+      listEl.innerHTML = coinCatalogLoaded[ex]
+        ? `<div class="empty-msg">Список монет ${exName} временно недоступен (возможно ограничение региона сервера).</div>`
+        : `<div class="empty-msg">Загрузка списка монет ${exName}...</div>`;
       return;
     }
 
@@ -10206,11 +10280,12 @@
       const resp = await fetch(`/api/symbols?exchange=${encodeURIComponent(ex)}`);
       if (!resp.ok) return;
       const data = await resp.json();
+      coinCatalogLoaded[ex] = true;
       if (Array.isArray(data.symbols) && data.symbols.length) {
         coinCatalogs[ex] = data.symbols;
         if (ex === state.exchange) coinCatalog = data.symbols;
-        renderCoinList();
       }
+      renderCoinList();
     } catch (_) {}
   }
 
@@ -10243,7 +10318,7 @@
 
   function selectSymbol(sym, targetEx = null) {
     const clean = String(sym || "BTC_USDT").trim().toUpperCase();
-    const nextEx = targetEx === "okx" || targetEx === "mexc" ? targetEx : state.exchange;
+    const nextEx = (targetEx === "okx" || targetEx === "mexc" || targetEx === "binance") ? targetEx : state.exchange;
     if (!clean) return;
     openCoinDrawer(false);
     if (clean === state.symbol && nextEx === state.exchange && state.chartInitialized) return;
@@ -10287,6 +10362,19 @@
     }
 
     sendConfig();
+    if (document.body.dataset.mtab === "book") {
+      if ($("dom-asks")) {
+        $("dom-asks").innerHTML = `<div class="empty-msg">Загрузка живого стакана ${nextEx.toUpperCase()}...</div>`;
+      }
+      if ($("dom-bids")) $("dom-bids").innerHTML = "";
+      if (bookWatchdogTimer) clearTimeout(bookWatchdogTimer);
+      bookWatchdogTimer = setTimeout(() => {
+        bookWatchdogTimer = null;
+        if (document.body.dataset.mtab === "book" && $("dom-asks")?.querySelector(".empty-msg")) {
+          fetchStateFallback();
+        }
+      }, 2800);
+    }
     fetchFundingHistory(state.frTf);
     if (typeof fetchNewsData === "function") fetchNewsData(true);
     if (typeof notifyNativeTabMeta === "function") notifyNativeTabMeta(state.lastFutPrice, null);
@@ -10294,7 +10382,7 @@
   }
 
   async function selectExchange(ex) {
-    const nextEx = ex === "okx" ? "okx" : "mexc";
+    const nextEx = (ex === "okx" || ex === "binance" || ex === "mexc") ? ex : "mexc";
     if (nextEx === state.exchange) return;
     if (!(coinCatalogs[nextEx] || []).length) {
       await fetchCoinsCatalog(nextEx);
@@ -12939,7 +13027,9 @@
   fetchCoinsCatalog(state.exchange);
   setTimeout(() => {
     if (state.bgPaused || document.visibilityState === "hidden") return;
-    fetchCoinsCatalog(state.exchange === "okx" ? "mexc" : "okx");
+    for (const otherEx of ["mexc", "okx", "binance"]) {
+      if (otherEx !== state.exchange) fetchCoinsCatalog(otherEx);
+    }
     fetchFundingHistory(state.frTf);
     fetchNewsData(true);
   }, 1200);
@@ -12947,6 +13037,7 @@
     if (state.bgPaused || document.visibilityState === "hidden") return;
     fetchCoinsCatalog("mexc");
     fetchCoinsCatalog("okx");
+    fetchCoinsCatalog("binance");
   }, 120000);
   setInterval(() => {
     if (state.bgPaused || document.visibilityState === "hidden") return;

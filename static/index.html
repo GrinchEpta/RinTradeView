@@ -11,7 +11,7 @@
   <link rel="manifest" href="/manifest.json?v=16" />
   <link rel="icon" type="image/png" href="/static/favicon.png?v=16" />
   <link rel="apple-touch-icon" href="/static/icon-192.png?v=16" />
-  <link rel="stylesheet" href="/static/styles.css?v=73" />
+  <link rel="stylesheet" href="/static/styles.css?v=75" />
   <script src="https://unpkg.com/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js"></script>
 </head>
 <body data-mtab="chart">
@@ -942,8 +942,9 @@
 
       <div class="coin-drawer-controls">
         <div class="btn-group coin-ex-bar" id="coin-ex-group" title="Выбрать биржу">
-          <button type="button" class="btn-seg active" data-cex="mexc">MEXC Фьючерсы</button>
-          <button type="button" class="btn-seg" data-cex="okx">OKX Фьючерсы</button>
+          <button type="button" class="btn-seg active" data-cex="mexc">MEXC</button>
+          <button type="button" class="btn-seg" data-cex="okx">OKX</button>
+          <button type="button" class="btn-seg" data-cex="binance">Binance</button>
         </div>
 
         <div class="coin-search-row">
@@ -1138,14 +1139,15 @@
         <!-- Minimalist Unified Chart & Drawing Toolbar -->
         <div class="toolbar unified card" data-mobile-tab="chart">
           <div class="toolbar-group">
-            <!-- Exchange Switcher (MEXC / OKX) -->
-            <div class="btn-group tiny exchange-switch" id="exchange-group" title="Переключить биржу (MEXC / OKX)">
+            <!-- Exchange Switcher (MEXC / OKX / Binance) -->
+            <div class="btn-group tiny exchange-switch" id="exchange-group" title="Переключить биржу (MEXC / OKX / Binance)">
               <button type="button" class="btn-seg active" data-ex="mexc">MEXC</button>
               <button type="button" class="btn-seg" data-ex="okx">OKX</button>
+              <button type="button" class="btn-seg" data-ex="binance">Binance</button>
             </div>
 
             <!-- Exchange Coin Selector Button -->
-            <button type="button" class="dd-trigger btn-coin-select" id="btn-coin-open" title="Выбрать любую монету на бирже MEXC или OKX">
+            <button type="button" class="dd-trigger btn-coin-select" id="btn-coin-open" title="Выбрать любую монету на бирже MEXC, OKX или Binance">
               <span class="coin-badge-dot">●</span>
               <span id="coin-current-label">BTC/USDT</span>
               <span class="dd-caret">▾</span>
@@ -1844,7 +1846,7 @@
 
     <!-- TradingView-Style Smartphone Quick Bar (sits right above the 4-tab navigation!) -->
     <div class="tv-mobile-bar" id="tv-mobile-bar" aria-label="Панель инструментов TradingView">
-      <button type="button" class="tvb-pill tvb-coin-btn" id="tvb-market" title="Выбрать фьючерсную монету (MEXC / OKX)">
+      <button type="button" class="tvb-pill tvb-coin-btn" id="tvb-market" title="Выбрать фьючерсную монету (MEXC / OKX / Binance)">
         <span id="tvb-market-label">BTC Фьюч</span>
         <span class="tvb-caret">▾</span>
       </button>
@@ -1888,6 +1890,6 @@
     <div id="pwa-toast" class="pwa-toast hidden"></div>
   </div>
 
-  <script src="/static/app.js?v=73"></script>
+  <script src="/static/app.js?v=75"></script>
 </body>
 </html>
