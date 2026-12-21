@@ -63,7 +63,7 @@ from mexc_client import (
     fetch_mexc_catalog,
     normalize_symbol,
 )
-from binance_client import BinanceFeedManager, fetch_binance_catalog
+from binance_client import BINANCE_DIAG, BinanceFeedManager, fetch_binance_catalog
 from news_engine import NewsEngine
 from okx_client import OkxFeedManager, fetch_okx_catalog
 from push_alerts import AlertManager
@@ -938,6 +938,7 @@ class RadarServer:
                 "app_version": APP_VERSION,
                 "uptime_sec": int(time.time() - self._started_at),
                 "catalog_counts": {k: len(v) for k, v in self.catalogs.items()},
+                "binance_diag": BINANCE_DIAG,
                 "active_engines": [f"{ex}:{sym}" for ex, sym in self.engines.keys()],
                 "fut_ws": st.get("fut_ws", False),
                 "spot_ws": st.get("spot_ws", False),

@@ -50,15 +50,11 @@ logger = logging.getLogger("binance_client")
 
 BINANCE_FAPI_BASES = (
     "https://fapi.binance.com",
-    "https://fapi1.binance.com",
-    "https://fapi2.binance.com",
-    "https://fapi3.binance.com",
-    "https://fapi4.binance.com",
 )
 BINANCE_FAPI = BINANCE_FAPI_BASES[0]
 BINANCE_SPOT_BASES = (
-    "https://api.binance.com",
     "https://data-api.binance.vision",
+    "https://api.binance.com",
 )
 BINANCE_FWS_URLS = (
     "wss://fstream.binance.com/stream",
@@ -68,6 +64,22 @@ BINANCE_FWS = BINANCE_FWS_URLS[0]
 BINANCE_SWS = "wss://stream.binance.com:9443/stream"
 BINANCE_WS_API = "wss://ws-api.binance.com:443/ws-api/v3"
 BINANCE_WS_FAPI = "wss://ws-fapi.binance.com/ws-fapi/v1"
+
+BINANCE_DIAG: dict[str, Any] = {
+    "catalog_src": "",
+    "catalog_err": "",
+    "klines_src": "",
+    "klines_err": "",
+}
+
+_MAJOR_PRIORITY = {
+    "BTC": 1, "ETH": 2, "SOL": 3, "BNB": 4, "XRP": 5, "DOGE": 6, "PEPE": 7, "SUI": 8,
+    "ADA": 9, "AVAX": 10, "LINK": 11, "TRX": 12, "LTC": 13, "TON": 14, "SHIB": 15,
+    "BCH": 16, "DOT": 17, "UNI": 18, "NEAR": 19, "APT": 20, "ARB": 21, "OP": 22,
+    "WIF": 23, "BONK": 24, "TRUMP": 25, "AAVE": 26, "ENA": 27, "TAO": 28, "FIL": 29,
+    "ATOM": 30, "INJ": 31, "RENDER": 32, "FET": 33, "ETC": 34, "HBAR": 35, "XLM": 36,
+    "ICP": 37, "ALGO": 38, "SEI": 39, "WLD": 40, "TIA": 41, "ORDI": 42, "ONDO": 43,
+}
 
 TF_TO_BINANCE = {
     "1m": "1m",
@@ -141,14 +153,16 @@ async def fetch_binance_catalog(session: aiohttp.ClientSession) -> list[dict[str
     Fetch ALL live Binance USDT-M Perpetual Futures coins with live price,
     24h change %, 24h USDT volume, price scale, and Spot availability.
     """
-    async def _get(url: str) -> Any:
+    async def _get(url: str, tot_timeout: float = 10.0) -> Any:
         try:
-            async with session.get(url, timeout=aiohttp.ClientTimeout(total=10)) as r:
+            async with session.get(url, timeout=aiohttp.ClientTimeout(total=tot_timeout)) as r:
                 if r.status == 200:
                     return _loads(await r.read())
+                BINANCE_DIAG["catalog_err"] = f"{url.split('//')[1].split('/')[0]} HTTP {r.status}"
                 if r.status == 451:
                     logger.warning("Binance REST geo-restricted (HTTP 451) at %s", url)
         except Exception as exc:
+            BINANCE_DIAG["catalog_err"] = f"{url.split('//')[1].split('/')[0]} {type(exc).__name__}: {str(exc)[:60]}"
             logger.debug("Binance catalog req warning (%s): %s", url, exc)
         return None
 
@@ -230,6 +244,10 @@ async def fetch_binance_catalog(session: aiohttp.ClientSession) -> list[dict[str
                 "price_scale": price_scale,
             })
 
+    if items:
+        BINANCE_DIAG["catalog_src"] = "fapi_rest"
+        BINANCE_DIAG["catalog_err"] = ""
+
     if not items:
         # Tier 2: Official Binance data-api.binance.vision lightweight 24hr ticker (no 16MB exchangeInfo!)
         STABLES = {"USDC", "FDUSD", "TUSD", "USDP", "BUSD", "DAI", "EUR", "USDE", "EURI", "USD1", "RLUSD", "USDG"}
@@ -250,12 +268,15 @@ async def fetch_binance_catalog(session: aiohttp.ClientSession) -> list[dict[str
 
         v_tickers: Any = None
         for base_url in ("https://data-api.binance.vision", "https://api.binance.com"):
-            data = await _get(f"{base_url}/api/v3/ticker/24hr")
+            data = await _get(f"{base_url}/api/v3/ticker/24hr", tot_timeout=18.0)
             if isinstance(data, list) and data:
                 v_tickers = data
+                BINANCE_DIAG["catalog_src"] = base_url.split("//")[1]
+                BINANCE_DIAG["catalog_err"] = ""
                 break
 
-        # Tier 3: 100% HTTP-451-proof Binance WebSocket API (ws-api ticker.24hr MINI + ws-fapi futures list)
+        # Tier 3: Binance WebSocket API (ws-fapi ticker.price + ws-api ticker.24hr MINI)
+        fapi_price_rows: list[dict[str, Any]] = []
         fapi_fut_set: set[str] = set()
         if not isinstance(v_tickers, list) or not v_tickers:
             try:
@@ -270,7 +291,9 @@ async def fetch_binance_catalog(session: aiohttp.ClientSession) -> list[dict[str
                         s = str(row.get("symbol") or "").upper()
                         if s.endswith("USDT"):
                             fapi_fut_set.add(s)
+                            fapi_price_rows.append(row)
             except Exception as exc:
+                BINANCE_DIAG["catalog_err"] = f"ws-fapi {type(exc).__name__}: {str(exc)[:60]}"
                 logger.debug("Binance ws-fapi ticker.price warning: %s", exc)
 
             try:
@@ -283,7 +306,10 @@ async def fetch_binance_catalog(session: aiohttp.ClientSession) -> list[dict[str
                     sres = await asyncio.wait_for(sws.receive_json(), timeout=12.0)
                     if isinstance(sres.get("result"), list):
                         v_tickers = sres["result"]
+                        BINANCE_DIAG["catalog_src"] = "ws_api"
+                        BINANCE_DIAG["catalog_err"] = ""
             except Exception as exc:
+                BINANCE_DIAG["catalog_err"] = f"ws-api {type(exc).__name__}: {str(exc)[:60]}"
                 logger.warning("Binance ws-api catalog warning: %s", exc)
 
         if isinstance(v_tickers, list):
@@ -316,6 +342,32 @@ async def fetch_binance_catalog(session: aiohttp.ClientSession) -> list[dict[str
                     "volume_24h_usd": vol_usd,
                     "contract_size": 1.0,
                     "price_scale": _scale_from_price_str(t.get("lastPrice"), price),
+                })
+        elif fapi_price_rows:
+            # Tier 4: Pure ws-fapi ticker.price fallback (all active Binance Futures USDT pairs)
+            BINANCE_DIAG["catalog_src"] = "ws_fapi_price"
+            for row in fapi_price_rows:
+                raw_sym = str(row.get("symbol") or "").upper()
+                if not raw_sym.endswith("USDT"):
+                    continue
+                base = raw_sym[:-4]
+                if not base or not base.isalnum() or base in STABLES:
+                    continue
+                price = float(row.get("price") or 0.0)
+                if price <= 0:
+                    continue
+                prio = _MAJOR_PRIORITY.get(base, 500)
+                items.append({
+                    "exchange": "binance",
+                    "symbol": f"{base}_USDT",
+                    "base": base,
+                    "spot_symbol": raw_sym,
+                    "has_spot": True,
+                    "price": price,
+                    "change_24h_pct": 0.0,
+                    "volume_24h_usd": float(max(1, 1000 - prio)) * 1_000_000.0,
+                    "contract_size": 1.0,
+                    "price_scale": _scale_from_price_str(row.get("price"), price),
                 })
 
     items.sort(key=lambda x: x["volume_24h_usd"], reverse=True)
@@ -481,7 +533,13 @@ class BinanceFeedManager:
         assert self.session is not None
         t0 = time.perf_counter()
         async with self.session.get(url, params=params) as resp:
-            resp.raise_for_status()
+            if resp.status != 200:
+                raise aiohttp.ClientResponseError(
+                    resp.request_info,
+                    resp.history,
+                    status=resp.status,
+                    message=f"HTTP {resp.status}",
+                )
             data = _loads(await resp.read())
             self._record_rtt((time.perf_counter() - t0) * 1000.0)
             return data
@@ -893,11 +951,21 @@ class BinanceFeedManager:
             if market == "futures":
                 try:
                     rows = await self._get_fapi_json("/fapi/v1/klines", params)
-                except Exception:
+                    BINANCE_DIAG["klines_src"] = "fapi_rest"
+                    BINANCE_DIAG["klines_err"] = ""
+                except Exception as e1:
                     try:
                         rows = await self._get_spot_json("/api/v3/klines", params)
-                    except Exception:
-                        rows = await self._ws_api_call(BINANCE_WS_API, "klines", params)
+                        BINANCE_DIAG["klines_src"] = "vision_rest"
+                        BINANCE_DIAG["klines_err"] = ""
+                    except Exception as e2:
+                        try:
+                            rows = await self._ws_api_call(BINANCE_WS_API, "klines", params)
+                            BINANCE_DIAG["klines_src"] = "ws_api"
+                            BINANCE_DIAG["klines_err"] = ""
+                        except Exception as e3:
+                            BINANCE_DIAG["klines_err"] = f"fapi={type(e1).__name__}({getattr(e1,'status',str(e1)[:25])}) vis={type(e2).__name__}({getattr(e2,'status',str(e2)[:25])}) ws={type(e3).__name__}({str(e3)[:30]})"
+                            raise
             else:
                 try:
                     rows = await self._get_spot_json("/api/v3/klines", params)
