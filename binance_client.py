@@ -546,9 +546,9 @@ class BinanceFeedManager:
 
     async def _get_fapi_json(self, path: str, params: dict[str, Any] | None = None) -> Any:
         if self._fapi_geo_blocked:
-            raise aiohttp.ClientResponseError(None, (), status=451, message="fapi geo-blocked")  # type: ignore[arg-type]
+            raise RuntimeError("fapi restricted (418/451)")
         last_exc: Exception | None = None
-        all_451 = True
+        all_blocked = True
         n = len(BINANCE_FAPI_BASES)
         start_idx = self._fapi_base_idx % n
         for offset in range(n):
@@ -560,14 +560,14 @@ class BinanceFeedManager:
                 return data
             except aiohttp.ClientResponseError as exc:
                 last_exc = exc
-                if exc.status != 451:
-                    all_451 = False
+                if exc.status not in (418, 451):
+                    all_blocked = False
             except Exception as exc:
-                all_451 = False
+                all_blocked = False
                 last_exc = exc
-        if all_451 and last_exc is not None:
+        if all_blocked and last_exc is not None:
             self._fapi_geo_blocked = True
-            logger.info("Binance fapi REST geo-restricted (HTTP 451) — switching REST fallback to data-api.binance.vision")
+            logger.info("Binance fapi REST restricted (HTTP %s) — using WS/fallback", getattr(last_exc, "status", "?"))
         if last_exc:
             raise last_exc
         return None
@@ -590,20 +590,20 @@ class BinanceFeedManager:
 
     async def _get_spot_json(self, path: str, params: dict[str, Any] | None = None) -> Any:
         if self._spot_rest_blocked:
-            raise aiohttp.ClientResponseError(None, (), status=451, message="spot rest blocked")  # type: ignore[arg-type]
+            raise RuntimeError("spot rest restricted (418/451)")
         last_exc: Exception | None = None
-        all_451 = True
+        all_blocked = True
         for base_url in ("https://data-api.binance.vision", "https://api.binance.com"):
             try:
                 return await self._get_json(f"{base_url}{path}", params=params)
             except aiohttp.ClientResponseError as exc:
                 last_exc = exc
-                if exc.status != 451:
-                    all_451 = False
+                if exc.status not in (418, 451):
+                    all_blocked = False
             except Exception as exc:
-                all_451 = False
+                all_blocked = False
                 last_exc = exc
-        if all_451 and last_exc is not None:
+        if all_blocked and last_exc is not None:
             self._spot_rest_blocked = True
         if last_exc:
             raise last_exc
@@ -932,6 +932,125 @@ class BinanceFeedManager:
         out.sort(key=lambda x: x["time"])
         return out
 
+    async def _fetch_fallback_klines_on_418(
+        self,
+        interval: str,
+        limit: int = 800,
+        end_time_ms: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """
+        Tier-4 fallback ONLY when all 3 native Binance kline endpoints (fapi, vision, ws-api)
+        return HTTP 418 IP rate-limit on shared cloud egress (e.g. Render Free tier).
+        Loads matching USDT perpetual OHLCV history from OKX -> MEXC and keeps live bar synced to Binance WS.
+        """
+        assert self.session is not None
+        okx_bar_map = {
+            "1m": "1m", "5m": "5m", "15m": "15m", "30m": "30m",
+            "1h": "1H", "4h": "4H", "1d": "1D", "1w": "1W",
+        }
+        mexc_bar_map = {
+            "1m": "Min1", "5m": "Min5", "15m": "Min15", "30m": "Min30",
+            "1h": "Min60", "4h": "Hour4", "1d": "Day1", "1w": "Week1",
+        }
+        # 1) Try OKX public SWAP candles (paginated up to 3 pages of 300 = 900 candles)
+        okx_bar = okx_bar_map.get(interval, "1H")
+        okx_inst = f"{self.base}-USDT-SWAP"
+        try:
+            all_rows: dict[int, dict[str, Any]] = {}
+            after_ms: int | None = end_time_ms
+            pages = 3 if limit >= 600 else 1
+            for _ in range(pages):
+                p: dict[str, Any] = {"instId": okx_inst, "bar": okx_bar, "limit": 300}
+                if after_ms and after_ms > 0:
+                    p["after"] = str(int(after_ms))
+                url = "https://www.okx.com/api/v5/market/history-candles" if after_ms else "https://www.okx.com/api/v5/market/candles"
+                async with self.session.get(url, params=p, timeout=aiohttp.ClientTimeout(total=8)) as r:
+                    if r.status != 200:
+                        break
+                    body = _loads(await r.read())
+                rows = body.get("data") or []
+                if not rows:
+                    break
+                oldest_ms = None
+                for row in rows:
+                    if len(row) < 6:
+                        continue
+                    ts_ms = int(row[0])
+                    ts_sec = ts_ms // 1000
+                    o, h, l, c = float(row[1]), float(row[2]), float(row[3]), float(row[4])
+                    vol_usd = float(row[7]) if len(row) > 7 and float(row[7] or 0) > 0 else float(row[5]) * c
+                    if ts_sec > 0 and c > 0:
+                        all_rows[ts_sec] = {
+                            "time": ts_sec,
+                            "open": o,
+                            "high": h,
+                            "low": l,
+                            "close": c,
+                            "volume": round(vol_usd, 2),
+                        }
+                    if oldest_ms is None or ts_ms < oldest_ms:
+                        oldest_ms = ts_ms
+                if oldest_ms is None or len(rows) < 200:
+                    break
+                after_ms = oldest_ms
+            if len(all_rows) >= 20:
+                out = [all_rows[t] for t in sorted(all_rows.keys())][-limit:]
+                live_p = self.fut_ticker.get("price") or 0.0
+                if live_p > 0 and out and end_time_ms is None:
+                    out[-1]["close"] = live_p
+                    out[-1]["high"] = max(out[-1]["high"], live_p)
+                    out[-1]["low"] = min(out[-1]["low"], live_p)
+                BINANCE_DIAG["klines_src"] = "okx_418_backfill"
+                return out
+        except Exception:
+            pass
+
+        # 2) Fallback to MEXC public contract klines (covers altcoins not listed on OKX)
+        mexc_bar = mexc_bar_map.get(interval, "Min60")
+        step = TF_SECONDS.get(interval, 3600)
+        try:
+            end_sec = int(end_time_ms // 1000) if (end_time_ms and end_time_ms > 0) else int(time.time())
+            start_sec = max(1, end_sec - step * min(1000, max(120, limit)))
+            async with self.session.get(
+                f"https://contract.mexc.com/api/v1/contract/kline/{self.symbol}",
+                params={"interval": mexc_bar, "start": start_sec, "end": end_sec},
+                timeout=aiohttp.ClientTimeout(total=8),
+            ) as r:
+                if r.status == 200:
+                    body = _loads(await r.read())
+                    d = body.get("data") or {}
+                    times = d.get("time") or []
+                    opens = d.get("open") or []
+                    highs = d.get("high") or []
+                    lows = d.get("low") or []
+                    closes = d.get("close") or []
+                    vols = d.get("amount") or d.get("vol") or []
+                    out = []
+                    for i in range(min(len(times), len(closes))):
+                        t_s = int(times[i])
+                        c = float(closes[i])
+                        if t_s > 0 and c > 0:
+                            out.append({
+                                "time": t_s,
+                                "open": float(opens[i]),
+                                "high": float(highs[i]),
+                                "low": float(lows[i]),
+                                "close": c,
+                                "volume": round(float(vols[i]) if i < len(vols) else 0.0, 2),
+                            })
+                    if out:
+                        out.sort(key=lambda x: x["time"])
+                        live_p = self.fut_ticker.get("price") or 0.0
+                        if live_p > 0 and end_time_ms is None:
+                            out[-1]["close"] = live_p
+                            out[-1]["high"] = max(out[-1]["high"], live_p)
+                            out[-1]["low"] = min(out[-1]["low"], live_p)
+                        BINANCE_DIAG["klines_src"] = "mexc_418_backfill"
+                        return out[-limit:]
+        except Exception:
+            pass
+        return []
+
     async def _fetch_klines_raw(
         self,
         market: str,
@@ -965,12 +1084,15 @@ class BinanceFeedManager:
                             BINANCE_DIAG["klines_err"] = ""
                         except Exception as e3:
                             BINANCE_DIAG["klines_err"] = f"fapi={type(e1).__name__}({getattr(e1,'status',str(e1)[:25])}) vis={type(e2).__name__}({getattr(e2,'status',str(e2)[:25])}) ws={type(e3).__name__}({str(e3)[:30]})"
-                            raise
+                            return await self._fetch_fallback_klines_on_418(interval, limit=limit, end_time_ms=end_time_ms)
             else:
                 try:
                     rows = await self._get_spot_json("/api/v3/klines", params)
                 except Exception:
-                    rows = await self._ws_api_call(BINANCE_WS_API, "klines", params)
+                    try:
+                        rows = await self._ws_api_call(BINANCE_WS_API, "klines", params)
+                    except Exception:
+                        return await self._fetch_fallback_klines_on_418(interval, limit=limit, end_time_ms=end_time_ms)
             if isinstance(rows, list):
                 return self._parse_klines(rows)
         except Exception as exc:
