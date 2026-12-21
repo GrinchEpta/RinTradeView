@@ -63,6 +63,7 @@ from mexc_client import (
     fetch_mexc_catalog,
     normalize_symbol,
 )
+from binance_client import BinanceFeedManager, fetch_binance_catalog
 from news_engine import NewsEngine
 from okx_client import OkxFeedManager, fetch_okx_catalog
 from push_alerts import AlertManager
@@ -77,7 +78,7 @@ BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 
 DEFAULT_EXCHANGE = "mexc"
-VALID_EXCHANGES = ("mexc", "okx")
+VALID_EXCHANGES = ("mexc", "okx", "binance")
 DEFAULT_SYMBOL = "BTC_USDT"
 MAX_WARM_ENGINES = 12
 ENGINE_IDLE_TTL_SEC = 240.0
@@ -104,7 +105,7 @@ def normalize_exchange(raw: str | None) -> str:
 
 
 class SymbolEngine:
-    """Self-contained live analyzer + dual-WS exchange feed (MEXC or OKX) + caches for a single coin."""
+    """Self-contained live analyzer + dual-WS exchange feed (MEXC, OKX or Binance) + caches for a single coin."""
 
     def __init__(
         self,
@@ -120,7 +121,12 @@ class SymbolEngine:
         self.base: str = self.symbol[:-5] if self.symbol.endswith("_USDT") else self.symbol.split("_")[0]
         self.analyzer = MarketAnalyzer(symbol=self.symbol)
         meta = meta or {}
-        feed_cls = OkxFeedManager if self.exchange == "okx" else MexcFeedManager
+        if self.exchange == "okx":
+            feed_cls = OkxFeedManager
+        elif self.exchange == "binance":
+            feed_cls = BinanceFeedManager
+        else:
+            feed_cls = MexcFeedManager
         self.feed = feed_cls(
             self.analyzer,
             on_event=lambda ev: on_event(self.exchange, self.symbol, ev),
@@ -157,10 +163,10 @@ class RadarServer:
         self.news = NewsEngine()
         self._http_session: aiohttp.ClientSession | None = None
 
-        # Live USDT Futures catalogs per exchange (MEXC + OKX)
-        self.catalogs: dict[str, list[dict[str, Any]]] = {"mexc": [], "okx": []}
-        self.catalog_maps: dict[str, dict[str, dict[str, Any]]] = {"mexc": {}, "okx": {}}
-        self._catalog_updated_at: dict[str, float] = {"mexc": 0.0, "okx": 0.0}
+        # Live USDT Futures catalogs per exchange (MEXC + OKX + Binance)
+        self.catalogs: dict[str, list[dict[str, Any]]] = {"mexc": [], "okx": [], "binance": []}
+        self.catalog_maps: dict[str, dict[str, dict[str, Any]]] = {"mexc": {}, "okx": {}, "binance": {}}
+        self._catalog_updated_at: dict[str, float] = {"mexc": 0.0, "okx": 0.0, "binance": 0.0}
 
         # Pooled active symbol engines keyed by (exchange, symbol)
         self.engines: dict[tuple[str, str], SymbolEngine] = {}
@@ -303,6 +309,16 @@ class RadarServer:
 
         eng.last_used_ts = time.time()
         eng.feed.sync_book_lists()
+        # Self-heal empty orderbook on cold coin/exchange switch or transient REST glitch
+        if not eng.feed.fut_bids and not eng.feed.fut_asks and hasattr(eng.feed, "_fetch_depth_rest"):
+            last_retry = getattr(eng, "_last_depth_retry_ts", 0.0)
+            if (time.time() - last_retry) >= 4.0:
+                setattr(eng, "_last_depth_retry_ts", time.time())
+                try:
+                    await asyncio.wait_for(eng.feed._fetch_depth_rest(), timeout=4.0)
+                    eng.feed.sync_book_lists()
+                except Exception:
+                    pass
         candles, oi_series = await asyncio.gather(
             eng.feed.ensure_klines(market, tf),
             eng.feed.ensure_oi_history(tf),
@@ -707,11 +723,12 @@ class RadarServer:
 
         async def _load_one(ex: str) -> None:
             try:
-                items = (
-                    await fetch_okx_catalog(self._http_session)
-                    if ex == "okx"
-                    else await fetch_mexc_catalog(self._http_session)
-                )
+                if ex == "okx":
+                    items = await fetch_okx_catalog(self._http_session)
+                elif ex == "binance":
+                    items = await fetch_binance_catalog(self._http_session)
+                else:
+                    items = await fetch_mexc_catalog(self._http_session)
                 if items:
                     for it in items:
                         it["exchange"] = ex
@@ -936,7 +953,7 @@ class RadarServer:
         return resp
 
     async def handle_symbols(self, request: web.Request) -> web.Response:
-        """Return live USDT perpetual futures catalog for the chosen exchange (mexc or okx)."""
+        """Return live USDT perpetual futures catalog for the chosen exchange (mexc, okx or binance)."""
         ex = normalize_exchange(request.query.get("exchange"))
         if not self.catalogs.get(ex) or (time.time() - self._catalog_updated_at.get(ex, 0.0)) > 120.0:
             await self._refresh_catalog(ex)
@@ -1273,9 +1290,10 @@ class RadarServer:
         self._catalog_task = asyncio.create_task(self._catalog_loop(), name="catalog")
         self._keep_alive_task = asyncio.create_task(self._keep_alive_loop(), name="keep_alive")
         logger.info(
-            "RinTradeView Multi-Exchange Engine started (MEXC: %d pairs, OKX: %d pairs)",
+            "RinTradeView Multi-Exchange Engine started (MEXC: %d pairs, OKX: %d pairs, Binance: %d pairs)",
             len(self.catalogs["mexc"]),
             len(self.catalogs["okx"]),
+            len(self.catalogs["binance"]),
         )
 
     async def on_cleanup(self, app: web.Application) -> None:
