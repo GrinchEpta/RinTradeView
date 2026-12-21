@@ -66,6 +66,8 @@ BINANCE_FWS_URLS = (
 )
 BINANCE_FWS = BINANCE_FWS_URLS[0]
 BINANCE_SWS = "wss://stream.binance.com:9443/stream"
+BINANCE_WS_API = "wss://ws-api.binance.com:443/ws-api/v3"
+BINANCE_WS_FAPI = "wss://ws-fapi.binance.com/ws-fapi/v1"
 
 TF_TO_BINANCE = {
     "1m": "1m",
@@ -229,54 +231,80 @@ async def fetch_binance_catalog(session: aiohttp.ClientSession) -> list[dict[str
             })
 
     if not items:
-        # Seamless fallback when Futures REST (fapi.binance.com) is geo-restricted (HTTP 451 on Render Singapore):
-        # Official Binance public market-data CDN (data-api.binance.vision) is globally accessible with zero geo-blocks!
-        async def _get_vision(path: str) -> Any:
-            for base_url in ("https://data-api.binance.vision", "https://api.binance.com"):
-                data = await _get(f"{base_url}{path}")
-                if data is not None:
-                    return data
-            return None
+        # Tier 2: Official Binance data-api.binance.vision lightweight 24hr ticker (no 16MB exchangeInfo!)
+        STABLES = {"USDC", "FDUSD", "TUSD", "USDP", "BUSD", "DAI", "EUR", "USDE", "EURI", "USD1", "RLUSD", "USDG"}
 
-        v_info, v_tickers = await asyncio.gather(
-            _get_vision("/api/v3/exchangeInfo"),
-            _get_vision("/api/v3/ticker/24hr"),
-            return_exceptions=True,
-        )
-        v_tmap: dict[str, dict[str, Any]] = {}
+        def _scale_from_price_str(ps: Any, p: float) -> int:
+            s = str(ps or "").strip()
+            if "." in s:
+                frac = s.split(".")[1].rstrip("0")
+                if frac:
+                    return min(8, max(2, len(frac)))
+            if p >= 100:
+                return 2
+            if p >= 1:
+                return 4
+            if p >= 0.01:
+                return 5
+            return 6
+
+        v_tickers: Any = None
+        for base_url in ("https://data-api.binance.vision", "https://api.binance.com"):
+            data = await _get(f"{base_url}/api/v3/ticker/24hr")
+            if isinstance(data, list) and data:
+                v_tickers = data
+                break
+
+        # Tier 3: 100% HTTP-451-proof Binance WebSocket API (ws-api ticker.24hr MINI + ws-fapi futures list)
+        fapi_fut_set: set[str] = set()
+        if not isinstance(v_tickers, list) or not v_tickers:
+            try:
+                async with session.ws_connect(
+                    BINANCE_WS_FAPI,
+                    heartbeat=15.0,
+                    max_msg_size=16 * 1024 * 1024,
+                ) as fws:
+                    await fws.send_json({"id": "fp", "method": "ticker.price"})
+                    fres = await asyncio.wait_for(fws.receive_json(), timeout=10.0)
+                    for row in fres.get("result") or []:
+                        s = str(row.get("symbol") or "").upper()
+                        if s.endswith("USDT"):
+                            fapi_fut_set.add(s)
+            except Exception as exc:
+                logger.debug("Binance ws-fapi ticker.price warning: %s", exc)
+
+            try:
+                async with session.ws_connect(
+                    BINANCE_WS_API,
+                    heartbeat=15.0,
+                    max_msg_size=24 * 1024 * 1024,
+                ) as sws:
+                    await sws.send_json({"id": "mt", "method": "ticker.24hr", "params": {"type": "MINI"}})
+                    sres = await asyncio.wait_for(sws.receive_json(), timeout=12.0)
+                    if isinstance(sres.get("result"), list):
+                        v_tickers = sres["result"]
+            except Exception as exc:
+                logger.warning("Binance ws-api catalog warning: %s", exc)
+
         if isinstance(v_tickers, list):
             for t in v_tickers:
-                sym = str(t.get("symbol") or "").upper()
-                if sym:
-                    v_tmap[sym] = t
-        if isinstance(v_info, dict):
-            for s_info in v_info.get("symbols") or []:
-                if (
-                    s_info.get("status") != "TRADING"
-                    or s_info.get("quoteAsset") != "USDT"
-                    or not s_info.get("isSpotTradingAllowed", True)
-                ):
-                    continue
-                raw_sym = str(s_info.get("symbol") or "").upper()
+                raw_sym = str(t.get("symbol") or "").upper()
                 if not raw_sym.endswith("USDT"):
                     continue
+                if fapi_fut_set and raw_sym not in fapi_fut_set:
+                    continue
                 base = raw_sym[:-4]
-                if not base or not base.isalnum():
+                if not base or not base.isalnum() or base in STABLES:
                     continue
-                if base in ("USDC", "FDUSD", "TUSD", "USDP", "BUSD", "DAI", "EUR", "USDE", "EURI", "USD1"):
-                    continue
-                tick_sz = ""
-                for f in s_info.get("filters") or []:
-                    if f.get("filterType") == "PRICE_FILTER":
-                        tick_sz = f.get("tickSize") or ""
-                        break
-                price_scale = _tick_decimals(tick_sz) if tick_sz else 2
-                t = v_tmap.get(raw_sym) or {}
                 price = float(t.get("lastPrice") or 0.0)
                 vol_usd = round(float(t.get("quoteVolume") or 0.0), 0)
                 if price <= 0 or vol_usd < 100_000:
                     continue
-                chg = round(float(t.get("priceChangePercent") or 0.0), 2)
+                if "priceChangePercent" in t:
+                    chg = round(float(t.get("priceChangePercent") or 0.0), 2)
+                else:
+                    op = float(t.get("openPrice") or 0.0)
+                    chg = round(((price - op) / op) * 100.0, 2) if op > 0 else 0.0
                 items.append({
                     "exchange": "binance",
                     "symbol": f"{base}_USDT",
@@ -287,7 +315,7 @@ async def fetch_binance_catalog(session: aiohttp.ClientSession) -> list[dict[str
                     "change_24h_pct": chg,
                     "volume_24h_usd": vol_usd,
                     "contract_size": 1.0,
-                    "price_scale": price_scale,
+                    "price_scale": _scale_from_price_str(t.get("lastPrice"), price),
                 })
 
     items.sort(key=lambda x: x["volume_24h_usd"], reverse=True)
@@ -377,6 +405,7 @@ class BinanceFeedManager:
 
         self._fapi_base_idx: int = 0
         self._fapi_geo_blocked: bool = False
+        self._spot_rest_blocked: bool = False
         self.liquidations: deque[dict[str, Any]] = deque(maxlen=600)
         self._liq_seen_keys: deque[str] = deque(maxlen=1500)
         self._liq_seen_set: set[str] = set()
@@ -485,13 +514,39 @@ class BinanceFeedManager:
             raise last_exc
         return None
 
+    async def _ws_api_call(self, ws_url: str, method: str, params: dict[str, Any]) -> Any:
+        """One-shot Binance WebSocket API RPC (100% immune to REST HTTP 451 geo-restrictions)."""
+        assert self.session is not None
+        t0 = time.perf_counter()
+        async with self.session.ws_connect(
+            ws_url,
+            heartbeat=15.0,
+            max_msg_size=16 * 1024 * 1024,
+        ) as ws:
+            await ws.send_json({"id": "r1", "method": method, "params": params})
+            res = await asyncio.wait_for(ws.receive_json(), timeout=10.0)
+            self._record_rtt((time.perf_counter() - t0) * 1000.0)
+            if int(res.get("status") or 0) == 200:
+                return res.get("result")
+            raise RuntimeError(f"WS-API {method} status={res.get('status')}")
+
     async def _get_spot_json(self, path: str, params: dict[str, Any] | None = None) -> Any:
+        if self._spot_rest_blocked:
+            raise aiohttp.ClientResponseError(None, (), status=451, message="spot rest blocked")  # type: ignore[arg-type]
         last_exc: Exception | None = None
+        all_451 = True
         for base_url in ("https://data-api.binance.vision", "https://api.binance.com"):
             try:
                 return await self._get_json(f"{base_url}{path}", params=params)
-            except Exception as exc:
+            except aiohttp.ClientResponseError as exc:
                 last_exc = exc
+                if exc.status != 451:
+                    all_451 = False
+            except Exception as exc:
+                all_451 = False
+                last_exc = exc
+        if all_451 and last_exc is not None:
+            self._spot_rest_blocked = True
         if last_exc:
             raise last_exc
         return None
@@ -612,18 +667,30 @@ class BinanceFeedManager:
                 keep_inner=preserve_ws_inner,
             )
         else:
+            # Tier 3: Native Binance Futures Depth over WebSocket API (ws-fapi)
             try:
-                v_d = await self._get_spot_json("/api/v3/depth", {"symbol": self.spot_symbol, "limit": 500})
-                if isinstance(v_d, dict):
+                ws_d = await self._ws_api_call(BINANCE_WS_FAPI, "depth", {"symbol": self.bn_fut, "limit": 500})
+                if isinstance(ws_d, dict):
                     self._apply_book_levels(
-                        v_d.get("bids") or [],
-                        v_d.get("asks") or [],
+                        ws_d.get("bids") or [],
+                        ws_d.get("asks") or [],
                         is_fut=True,
                         is_snapshot=True,
                         keep_inner=preserve_ws_inner,
                     )
             except Exception:
-                pass
+                try:
+                    v_d = await self._get_spot_json("/api/v3/depth", {"symbol": self.spot_symbol, "limit": 500})
+                    if isinstance(v_d, dict):
+                        self._apply_book_levels(
+                            v_d.get("bids") or [],
+                            v_d.get("asks") or [],
+                            is_fut=True,
+                            is_snapshot=True,
+                            keep_inner=preserve_ws_inner,
+                        )
+                except Exception:
+                    pass
         if len(res) > 1 and isinstance(res[1], dict):
             self._apply_book_levels(
                 res[1].get("bids") or [],
@@ -822,13 +889,20 @@ class BinanceFeedManager:
         if end_time_ms is not None and end_time_ms > 0:
             params["endTime"] = int(end_time_ms)
         try:
+            rows: Any = None
             if market == "futures":
                 try:
                     rows = await self._get_fapi_json("/fapi/v1/klines", params)
                 except Exception:
-                    rows = await self._get_spot_json("/api/v3/klines", params)
+                    try:
+                        rows = await self._get_spot_json("/api/v3/klines", params)
+                    except Exception:
+                        rows = await self._ws_api_call(BINANCE_WS_API, "klines", params)
             else:
-                rows = await self._get_spot_json("/api/v3/klines", params)
+                try:
+                    rows = await self._get_spot_json("/api/v3/klines", params)
+                except Exception:
+                    rows = await self._ws_api_call(BINANCE_WS_API, "klines", params)
             if isinstance(rows, list):
                 return self._parse_klines(rows)
         except Exception as exc:
