@@ -228,6 +228,68 @@ async def fetch_binance_catalog(session: aiohttp.ClientSession) -> list[dict[str
                 "price_scale": price_scale,
             })
 
+    if not items:
+        # Seamless fallback when Futures REST (fapi.binance.com) is geo-restricted (HTTP 451 on Render Singapore):
+        # Official Binance public market-data CDN (data-api.binance.vision) is globally accessible with zero geo-blocks!
+        async def _get_vision(path: str) -> Any:
+            for base_url in ("https://data-api.binance.vision", "https://api.binance.com"):
+                data = await _get(f"{base_url}{path}")
+                if data is not None:
+                    return data
+            return None
+
+        v_info, v_tickers = await asyncio.gather(
+            _get_vision("/api/v3/exchangeInfo"),
+            _get_vision("/api/v3/ticker/24hr"),
+            return_exceptions=True,
+        )
+        v_tmap: dict[str, dict[str, Any]] = {}
+        if isinstance(v_tickers, list):
+            for t in v_tickers:
+                sym = str(t.get("symbol") or "").upper()
+                if sym:
+                    v_tmap[sym] = t
+        if isinstance(v_info, dict):
+            for s_info in v_info.get("symbols") or []:
+                if (
+                    s_info.get("status") != "TRADING"
+                    or s_info.get("quoteAsset") != "USDT"
+                    or not s_info.get("isSpotTradingAllowed", True)
+                ):
+                    continue
+                raw_sym = str(s_info.get("symbol") or "").upper()
+                if not raw_sym.endswith("USDT"):
+                    continue
+                base = raw_sym[:-4]
+                if not base or not base.isalnum():
+                    continue
+                if base in ("USDC", "FDUSD", "TUSD", "USDP", "BUSD", "DAI", "EUR", "USDE", "EURI", "USD1"):
+                    continue
+                tick_sz = ""
+                for f in s_info.get("filters") or []:
+                    if f.get("filterType") == "PRICE_FILTER":
+                        tick_sz = f.get("tickSize") or ""
+                        break
+                price_scale = _tick_decimals(tick_sz) if tick_sz else 2
+                t = v_tmap.get(raw_sym) or {}
+                price = float(t.get("lastPrice") or 0.0)
+                vol_usd = round(float(t.get("quoteVolume") or 0.0), 0)
+                if price <= 0 or vol_usd < 100_000:
+                    continue
+                chg = round(float(t.get("priceChangePercent") or 0.0), 2)
+                items.append({
+                    "exchange": "binance",
+                    "symbol": f"{base}_USDT",
+                    "base": base,
+                    "spot_symbol": raw_sym,
+                    "has_spot": True,
+                    "price": price,
+                    "change_24h_pct": chg,
+                    "volume_24h_usd": vol_usd,
+                    "contract_size": 1.0,
+                    "price_scale": price_scale,
+                })
+
     items.sort(key=lambda x: x["volume_24h_usd"], reverse=True)
     return items
 
@@ -314,6 +376,7 @@ class BinanceFeedManager:
         self._funding_fetched_at: dict[str, float] = {}
 
         self._fapi_base_idx: int = 0
+        self._fapi_geo_blocked: bool = False
         self.liquidations: deque[dict[str, Any]] = deque(maxlen=600)
         self._liq_seen_keys: deque[str] = deque(maxlen=1500)
         self._liq_seen_set: set[str] = set()
@@ -395,7 +458,10 @@ class BinanceFeedManager:
             return data
 
     async def _get_fapi_json(self, path: str, params: dict[str, Any] | None = None) -> Any:
+        if self._fapi_geo_blocked:
+            raise aiohttp.ClientResponseError(None, (), status=451, message="fapi geo-blocked")  # type: ignore[arg-type]
         last_exc: Exception | None = None
+        all_451 = True
         n = len(BINANCE_FAPI_BASES)
         start_idx = self._fapi_base_idx % n
         for offset in range(n):
@@ -405,15 +471,23 @@ class BinanceFeedManager:
                 data = await self._get_json(f"{base_url}{path}", params=params)
                 self._fapi_base_idx = idx
                 return data
-            except Exception as exc:
+            except aiohttp.ClientResponseError as exc:
                 last_exc = exc
+                if exc.status != 451:
+                    all_451 = False
+            except Exception as exc:
+                all_451 = False
+                last_exc = exc
+        if all_451 and last_exc is not None:
+            self._fapi_geo_blocked = True
+            logger.info("Binance fapi REST geo-restricted (HTTP 451) — switching REST fallback to data-api.binance.vision")
         if last_exc:
             raise last_exc
         return None
 
     async def _get_spot_json(self, path: str, params: dict[str, Any] | None = None) -> Any:
         last_exc: Exception | None = None
-        for base_url in BINANCE_SPOT_BASES:
+        for base_url in ("https://data-api.binance.vision", "https://api.binance.com"):
             try:
                 return await self._get_json(f"{base_url}{path}", params=params)
             except Exception as exc:
@@ -449,6 +523,16 @@ class BinanceFeedManager:
         res = await asyncio.gather(*reqs, return_exceptions=True)
         if isinstance(res[0], dict):
             self._apply_fut_ticker_rest(res[0])
+        elif len(res) > 1 and isinstance(res[1], dict):
+            # Fallback to data-api.binance.vision ticker when fapi REST is HTTP 451
+            self._apply_fut_ticker_rest(res[1])
+        else:
+            try:
+                v_t = await self._get_spot_json("/api/v3/ticker/24hr", {"symbol": self.spot_symbol})
+                if isinstance(v_t, dict):
+                    self._apply_fut_ticker_rest(v_t)
+            except Exception:
+                pass
         if len(res) > 1 and isinstance(res[1], dict):
             self._apply_spot_ticker_rest(res[1])
 
@@ -507,7 +591,7 @@ class BinanceFeedManager:
             self._get_fapi_json("/fapi/v1/depth", {"symbol": self.bn_fut, "limit": 1000})
         ]
         if self.has_spot and not preserve_ws_inner:
-            reqs.append(self._get_spot_json("/api/v3/depth", {"symbol": self.spot_symbol, "limit": 200}))
+            reqs.append(self._get_spot_json("/api/v3/depth", {"symbol": self.spot_symbol, "limit": 500}))
         res = await asyncio.gather(*reqs, return_exceptions=True)
 
         if isinstance(res[0], dict):
@@ -518,6 +602,28 @@ class BinanceFeedManager:
                 is_snapshot=True,
                 keep_inner=preserve_ws_inner,
             )
+        elif len(res) > 1 and isinstance(res[1], dict):
+            # Fallback to Binance data-api.binance.vision 500-level depth when fapi REST is HTTP 451
+            self._apply_book_levels(
+                res[1].get("bids") or [],
+                res[1].get("asks") or [],
+                is_fut=True,
+                is_snapshot=True,
+                keep_inner=preserve_ws_inner,
+            )
+        else:
+            try:
+                v_d = await self._get_spot_json("/api/v3/depth", {"symbol": self.spot_symbol, "limit": 500})
+                if isinstance(v_d, dict):
+                    self._apply_book_levels(
+                        v_d.get("bids") or [],
+                        v_d.get("asks") or [],
+                        is_fut=True,
+                        is_snapshot=True,
+                        keep_inner=preserve_ws_inner,
+                    )
+            except Exception:
+                pass
         if len(res) > 1 and isinstance(res[1], dict):
             self._apply_book_levels(
                 res[1].get("bids") or [],
@@ -589,6 +695,8 @@ class BinanceFeedManager:
         if is_fut:
             self._fut_book_dirty = True
             self.last_fut_update = time.time()
+            if self.fut_ticker["price"] <= 0 and bid_map and ask_map:
+                self.fut_ticker["price"] = round((max(bid_map.keys()) + min(ask_map.keys())) * 0.5, 8)
         else:
             self._spot_book_dirty = True
             self.last_spot_update = time.time()
@@ -604,6 +712,9 @@ class BinanceFeedManager:
 
         if isinstance(res[0], list):
             for tr in res[0]:
+                self._ingest_agg_trade(tr, market="futures", seed=True)
+        elif len(res) > 1 and isinstance(res[1], list):
+            for tr in res[1]:
                 self._ingest_agg_trade(tr, market="futures", seed=True)
         if len(res) > 1 and isinstance(res[1], list):
             for tr in res[1]:
@@ -712,7 +823,10 @@ class BinanceFeedManager:
             params["endTime"] = int(end_time_ms)
         try:
             if market == "futures":
-                rows = await self._get_fapi_json("/fapi/v1/klines", params)
+                try:
+                    rows = await self._get_fapi_json("/fapi/v1/klines", params)
+                except Exception:
+                    rows = await self._get_spot_json("/api/v3/klines", params)
             else:
                 rows = await self._get_spot_json("/api/v3/klines", params)
             if isinstance(rows, list):
@@ -1051,10 +1165,21 @@ class BinanceFeedManager:
                                     is_fut=False,
                                     is_snapshot=True,
                                 )
+                                if self._fapi_geo_blocked and (not self.fut_ws_connected or not self._fut_bid_map):
+                                    self._apply_book_levels(
+                                        data.get("bids") or [],
+                                        data.get("asks") or [],
+                                        is_fut=True,
+                                        is_snapshot=True,
+                                    )
                             elif stream.endswith("@aggTrade"):
                                 self._ingest_agg_trade(data, market="spot", seed=False)
+                                if self._fapi_geo_blocked and self.fut_ticker["price"] <= 0:
+                                    self._ingest_agg_trade(data, market="futures", seed=False)
                             elif stream.endswith("@ticker"):
                                 self._apply_spot_ticker_rest(data)
+                                if self._fapi_geo_blocked and not self.fut_ws_connected:
+                                    self._apply_fut_ticker_rest(data)
                         elif msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
                             break
             except asyncio.CancelledError:
