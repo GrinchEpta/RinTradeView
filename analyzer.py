@@ -2336,7 +2336,7 @@ class MarketAnalyzer:
             if is_h:
                 p_highs.append((i, oi, rsi_full[i], macd_h[i], max(highs[max(0, i - 1) : i + 2])))
 
-        # 9. RinSignal Pro v79: Fast Early-Entry 4-Pillar Reliable Engine (exact JS parity)
+        # 9. RinSignal Pro v80: Fast Early-Entry 4-Pillar Reliable Engine (exact JS parity)
         last_long_bar = -999
         last_short_bar = -999
         last_any_bar = -999
@@ -2355,6 +2355,7 @@ class MarketAnalyzer:
 
             rng = max(c_high - c_low, 1e-12)
             close_pos = (c_close - c_low) / rng
+            body_ratio = abs(c_close - c_open) / rng
 
             min_osc6 = min(osc[i - 6 : i + 1])
             max_osc6 = max(osc[i - 6 : i + 1])
@@ -2394,9 +2395,12 @@ class MarketAnalyzer:
             hl_l = (c_low > min_low3_prev) or (close_pos >= 0.68 and c_close > highs[i - 1] and (c_close - c_low) <= a_i * 1.9)
             hl_s = (c_high < max_high3_prev) or (close_pos <= 0.32 and c_close < lows[i - 1] and (c_high - c_close) <= a_i * 1.9)
 
+            cp_ok_l = (close_pos >= 0.56) or (close_pos >= 0.505 and body_ratio >= 0.48)
+            cp_ok_s = (close_pos <= 0.44) or (close_pos <= 0.495 and body_ratio >= 0.48)
+
             bos_l = (
                 c_close > c_open
-                and close_pos >= 0.56
+                and cp_ok_l
                 and bar_delta[i] > 0
                 and c_close > ema5[i]
                 and c_close > prev_body_hi
@@ -2407,7 +2411,7 @@ class MarketAnalyzer:
             )
             bos_s = (
                 c_close < c_open
-                and close_pos <= 0.44
+                and cp_ok_s
                 and bar_delta[i] < 0
                 and c_close < ema5[i]
                 and c_close < prev_body_lo
