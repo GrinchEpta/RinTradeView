@@ -2511,8 +2511,8 @@
         if (sy === null || sy < -14 || sy > plotH + 14) continue;
 
         const col = isLong ? (theme.rinsigLong || "#22c55e") : (theme.rinsigShort || "#ef4444");
-        const r = compactSig ? 2.2 : 2.6;
-        const offset = compactSig ? 6 : 8;
+        const r = compactSig ? 3.0 : 3.6;
+        const offset = compactSig ? 7 : 9;
         const cy = isLong
           ? Math.min(plotH - r - 2, sy + offset)
           : Math.max(r + 2, sy - offset);
@@ -2521,6 +2521,11 @@
         overlayCtx.arc(sx, cy, r, 0, Math.PI * 2);
         overlayCtx.fillStyle = col;
         overlayCtx.fill();
+        overlayCtx.lineWidth = 1;
+        overlayCtx.strokeStyle = document.documentElement.classList.contains("theme-light")
+          ? "rgba(255,255,255,0.9)"
+          : "rgba(10,14,22,0.85)";
+        overlayCtx.stroke();
       }
       overlayCtx.restore();
     }
@@ -3351,9 +3356,14 @@
       const col = isLong ? rsLongCol : rsShortCol;
 
       rinsigOverlayCtx.beginPath();
-      rinsigOverlayCtx.arc(sx, sy, 3.2, 0, Math.PI * 2);
+      rinsigOverlayCtx.arc(sx, sy, 3.8, 0, Math.PI * 2);
       rinsigOverlayCtx.fillStyle = col;
       rinsigOverlayCtx.fill();
+      rinsigOverlayCtx.lineWidth = 1;
+      rinsigOverlayCtx.strokeStyle = document.documentElement.classList.contains("theme-light")
+        ? "rgba(255,255,255,0.9)"
+        : "rgba(10,14,22,0.85)";
+      rinsigOverlayCtx.stroke();
     }
 
     rinsigOverlayCtx.restore();
@@ -8473,13 +8483,13 @@
       series.push({ time: candles[i].time, value: Number(osc[i].toFixed(2)) });
     }
 
-    // 7. Confirmed structural pivot lows & highs strictly on CLOSED candles (zero repainting!)
+    // 7. Confirmed structural pivot lows & highs strictly on CLOSED candles (v76: 3/2 window catches tight swing bottoms)
     const closedN = n - 1;
     const pLows = [];
     const pHighs = [];
     for (let i = startOffset + 4; i < closedN - 2; i++) {
       let isL = true, isH = true;
-      for (let j = i - 4; j <= i + 2; j++) {
+      for (let j = i - 3; j <= i + 2; j++) {
         if (j === i) continue;
         if (osc[j] <= osc[i]) isL = false;
         if (osc[j] >= osc[i]) isH = false;
@@ -8494,19 +8504,23 @@
       }
     }
 
-    // 8. Silky MFI+Stoch Extreme-Zone Divergence + Deep Climax + ADX Trend Guard v72 (exact analyzer.py parity!)
+    // 8. RinSignal Pro v76: Early Extreme-Zone Divergence + Stretched Climax + ADX/EMA50 Guard (exact analyzer.py parity!)
     const modeVal = Number(theme.rinsigMode ?? 1);
-    const divLo = modeVal === 2 ? 27 : modeVal === 0 ? 34 : 30;
-    const divHi = modeVal === 2 ? 73 : modeVal === 0 ? 66 : 70;
-    const climaxLo = modeVal === 2 ? 18 : modeVal === 0 ? 24 : 20;
-    const climaxHi = modeVal === 2 ? 82 : modeVal === 0 ? 76 : 80;
-    const entryLo = modeVal === 2 ? 31 : modeVal === 0 ? 38 : 34;
-    const entryHi = modeVal === 2 ? 69 : modeVal === 0 ? 62 : 66;
-    const oscJump = modeVal === 2 ? 0.8 : modeVal === 0 ? 0.4 : 0.5;
-    const divDiff = modeVal === 2 ? 2.0 : modeVal === 0 ? 1.4 : 1.6;
-    const rsiLo = modeVal === 2 ? 38 : modeVal === 0 ? 48 : 43;
-    const rsiHi = modeVal === 2 ? 62 : modeVal === 0 ? 52 : 57;
-    const minGap = modeVal === 2 ? 26 : modeVal === 0 ? 16 : 22;
+    const divLo = modeVal === 2 ? 28 : modeVal === 0 ? 33 : 30;
+    const divHi = modeVal === 2 ? 72 : modeVal === 0 ? 67 : 70;
+    const climaxLo = modeVal === 2 ? 16 : modeVal === 0 ? 21 : 18;
+    const climaxHi = modeVal === 2 ? 84 : modeVal === 0 ? 79 : 82;
+    const entryLo = modeVal === 2 ? 32 : modeVal === 0 ? 37 : 34;
+    const entryHi = modeVal === 2 ? 68 : modeVal === 0 ? 63 : 66;
+    const oscJump = modeVal === 2 ? 0.35 : modeVal === 0 ? 0.12 : 0.20;
+    const divDiff = modeVal === 2 ? 3.0 : modeVal === 0 ? 1.8 : 2.4;
+    const minDivGap = modeVal === 2 ? 7 : modeVal === 0 ? 5 : 6;
+    const rsiExtLo = modeVal === 2 ? 35 : modeVal === 0 ? 41 : 38;
+    const rsiExtHi = modeVal === 2 ? 65 : modeVal === 0 ? 59 : 62;
+    const rsiCapLo = modeVal === 2 ? 44 : modeVal === 0 ? 49 : 46;
+    const rsiCapHi = modeVal === 2 ? 56 : modeVal === 0 ? 51 : 54;
+    const minStretch = modeVal === 2 ? 1.45 : modeVal === 0 ? 0.85 : 1.2;
+    const minGap = modeVal === 2 ? 22 : modeVal === 0 ? 14 : 18;
 
     const signals = [];
     let lastLongBar = -999;
@@ -8517,17 +8531,19 @@
       const c = candles[i];
       const cOpen = opens[i], cHigh = highs[i], cLow = lows[i], cClose = closes[i];
       const rng = Math.max(cHigh - cLow, 1e-12);
+      const closePos = (cClose - cLow) / rng;
       const lowerWick = (Math.min(cOpen, cClose) - cLow) / rng;
       const upperWick = (cHigh - Math.max(cOpen, cClose)) / rng;
 
       // Micro-chop guard
-      const atrPct = atr[i] / Math.max(cClose, 1e-9);
+      const aI = Math.max(atr[i], 1e-9);
+      const atrPct = aI / Math.max(cClose, 1e-9);
       let hi20 = -Infinity, lo20 = Infinity;
       for (let k = Math.max(0, i - 20); k <= i; k++) {
         if (highs[k] > hi20) hi20 = highs[k];
         if (lows[k] < lo20) lo20 = lows[k];
       }
-      if (atrPct < 0.0005 || (hi20 - lo20) < atr[i] * 3.0) continue;
+      if (atrPct < 0.0005 || (hi20 - lo20) < aI * 3.0) continue;
 
       let wLo50 = Infinity, wHi50 = -Infinity;
       for (let k = Math.max(0, i - 50); k <= i; k++) {
@@ -8535,22 +8551,38 @@
         if (highs[k] > wHi50) wHi50 = highs[k];
       }
       const pos50 = wHi50 > wLo50 ? (cClose - wLo50) / (wHi50 - wLo50) : 0.5;
+      const distEma50L = (ema50[i] - cClose) / aI;
+      const distEma50S = (cClose - ema50[i]) / aI;
 
-      // ---- HIGH-CONVICTION LONG (Silky Extreme Divergence OR Deep Climax + RSI/ADX Guard) ----
-      let minOsc6 = 100;
-      for (let k = i - 6; k <= i; k++) if (osc[k] < minOsc6) minOsc6 = osc[k];
-      const oscUp = osc[i] > osc[i - 1] && (osc[i] - minOsc6 >= oscJump);
+      // ---- HIGH-CONVICTION LONG (Early Extreme Divergence OR Deep Stretched Climax) ----
+      let minOsc6 = 100, minRsi6 = 100, minLow4 = Infinity;
+      for (let k = i - 6; k <= i; k++) {
+        if (osc[k] < minOsc6) minOsc6 = osc[k];
+        if (rsiFull[k] < minRsi6) minRsi6 = rsiFull[k];
+      }
+      for (let k = i - 3; k <= i; k++) if (lows[k] < minLow4) minLow4 = lows[k];
+
+      const oscUp =
+        (osc[i] > osc[i - 1] && (osc[i] - minOsc6 >= oscJump)) ||
+        (osc[i] >= osc[i - 1] - 0.35 && cClose > cOpen && closePos >= 0.72 && (cClose > highs[i - 1] || cClose > opens[i - 1]));
       const macdUp = macdH[i] > macdH[i - 1];
-      const stochUp = stochK[i] > stochD[i] || (stochK[i] > stochK[i - 1] && stochK[i - 1] <= 25);
-      const bullConfirm = (cClose > cOpen) && (cClose > ema8[i] || cClose > highs[i - 1]) && barDelta[i] > 0;
+      const stochUp = stochK[i] > stochD[i] || (stochK[i] > stochK[i - 1] && stochK[i - 1] <= 30);
+      const bullConfirm =
+        (cClose > cOpen) &&
+        closePos >= 0.62 &&
+        (cClose > ema8[i] || cClose > highs[i - 1] || cClose > opens[i - 1] || lowerWick >= 0.40) &&
+        barDelta[i] > 0;
+      const notChasingL = (cClose - minLow4) <= aI * 2.4;
 
       if (
         osc[i] <= entryLo &&
-        rsiFull[i] <= rsiLo &&
+        minRsi6 <= rsiExtLo &&
+        rsiFull[i] <= rsiCapLo &&
         oscUp &&
         macdUp &&
         stochUp &&
         bullConfirm &&
+        notChasingL &&
         (i - lastLongBar) >= minGap &&
         (i - lastAnyBar) >= 8
       ) {
@@ -8565,7 +8597,7 @@
         for (let p = pLows.length - 1; p >= 0; p--) {
           const pv = pLows[p];
           const gap = i - pv.i;
-          if (gap < 10) continue;
+          if (gap < minDivGap) continue;
           if (gap > 85) break;
           if (
             curLow <= pv.price * 1.003 &&
@@ -8582,20 +8614,20 @@
         for (let k = i - 4; k <= i; k++) if (volRatio[k] > maxVol5) maxVol5 = volRatio[k];
         const isClimax =
           minOsc6 <= climaxLo &&
-          pos50 <= 0.30 &&
-          (cClose > ema8[i] || (minOsc6 <= climaxLo - 3 && cClose > highs[i - 1])) &&
-          (cClose > highs[i - 1] || lowerWick >= 0.38) &&
-          maxVol5 >= 1.12;
+          pos50 <= 0.25 &&
+          distEma50L >= (minStretch + 0.2) &&
+          (cClose > ema8[i] || cClose > highs[i - 1]) &&
+          maxVol5 >= 1.35;
         const isDivEntry =
           Boolean(divPrev) &&
-          pos50 <= 0.42 &&
-          minOsc6 <= (divLo + 4) &&
-          (cClose > ema8[i] || cClose > highs[i - 1] || lowerWick >= 0.35);
+          pos50 <= 0.40 &&
+          minOsc6 <= (divLo + 2.5) &&
+          distEma50L >= minStretch;
         const adxAgainst = adxArr[i] > 28 && dimArr[i] > dipArr[i] + 5;
         const adxOk =
           !adxAgainst ||
-          (minOsc6 <= climaxLo - 1 && maxVol5 >= 1.25) ||
-          (Boolean(divPrev) && divPrev.v <= divLo - 3 && curOscL <= divLo && curOscL >= divPrev.v + 3.0);
+          (isClimax && minOsc6 <= climaxLo - 1) ||
+          (Boolean(divPrev) && curOscL >= divPrev.v + 3.5 && (divPrev.v <= divLo - 2 || curOscL <= divLo - 1));
 
         if ((isDivEntry || isClimax) && adxOk) {
           lastLongBar = i;
@@ -8616,21 +8648,35 @@
         }
       }
 
-      // ---- HIGH-CONVICTION SHORT (Silky Extreme Divergence OR Deep Climax + RSI/ADX Guard) ----
-      let maxOsc6 = 0;
-      for (let k = i - 6; k <= i; k++) if (osc[k] > maxOsc6) maxOsc6 = osc[k];
-      const oscDn = osc[i] < osc[i - 1] && (maxOsc6 - osc[i] >= oscJump);
+      // ---- HIGH-CONVICTION SHORT (Early Extreme Divergence OR Deep Stretched Climax) ----
+      let maxOsc6 = 0, maxRsi6 = 0, maxHigh4 = -Infinity;
+      for (let k = i - 6; k <= i; k++) {
+        if (osc[k] > maxOsc6) maxOsc6 = osc[k];
+        if (rsiFull[k] > maxRsi6) maxRsi6 = rsiFull[k];
+      }
+      for (let k = i - 3; k <= i; k++) if (highs[k] > maxHigh4) maxHigh4 = highs[k];
+
+      const oscDn =
+        (osc[i] < osc[i - 1] && (maxOsc6 - osc[i] >= oscJump)) ||
+        (osc[i] <= osc[i - 1] + 0.35 && cClose < cOpen && closePos <= 0.28 && (cClose < lows[i - 1] || cClose < opens[i - 1]));
       const macdDn = macdH[i] < macdH[i - 1];
-      const stochDn = stochK[i] < stochD[i] || (stochK[i] < stochK[i - 1] && stochK[i - 1] >= 75);
-      const bearConfirm = (cClose < cOpen) && (cClose < ema8[i] || cClose < lows[i - 1]) && barDelta[i] < 0;
+      const stochDn = stochK[i] < stochD[i] || (stochK[i] < stochK[i - 1] && stochK[i - 1] >= 70);
+      const bearConfirm =
+        (cClose < cOpen) &&
+        closePos <= 0.38 &&
+        (cClose < ema8[i] || cClose < lows[i - 1] || cClose < opens[i - 1] || upperWick >= 0.40) &&
+        barDelta[i] < 0;
+      const notChasingS = (maxHigh4 - cClose) <= aI * 2.4;
 
       if (
         osc[i] >= entryHi &&
-        rsiFull[i] >= rsiHi &&
+        maxRsi6 >= rsiExtHi &&
+        rsiFull[i] >= rsiCapHi &&
         oscDn &&
         macdDn &&
         stochDn &&
         bearConfirm &&
+        notChasingS &&
         (i - lastShortBar) >= minGap &&
         (i - lastAnyBar) >= 8
       ) {
@@ -8645,7 +8691,7 @@
         for (let p = pHighs.length - 1; p >= 0; p--) {
           const pv = pHighs[p];
           const gap = i - pv.i;
-          if (gap < 10) continue;
+          if (gap < minDivGap) continue;
           if (gap > 85) break;
           if (
             curHigh >= pv.price * 0.997 &&
@@ -8662,20 +8708,20 @@
         for (let k = i - 4; k <= i; k++) if (volRatio[k] > maxVol5) maxVol5 = volRatio[k];
         const isClimax =
           maxOsc6 >= climaxHi &&
-          pos50 >= 0.70 &&
-          (cClose < ema8[i] || (maxOsc6 >= climaxHi + 3 && cClose < lows[i - 1])) &&
-          (cClose < lows[i - 1] || upperWick >= 0.38) &&
-          maxVol5 >= 1.12;
+          pos50 >= 0.75 &&
+          distEma50S >= (minStretch + 0.2) &&
+          (cClose < ema8[i] || cClose < lows[i - 1]) &&
+          maxVol5 >= 1.35;
         const isDivEntry =
           Boolean(divPrev) &&
-          pos50 >= 0.58 &&
-          maxOsc6 >= (divHi - 4) &&
-          (cClose < ema8[i] || cClose < lows[i - 1] || upperWick >= 0.35);
+          pos50 >= 0.60 &&
+          maxOsc6 >= (divHi - 2.5) &&
+          distEma50S >= minStretch;
         const adxAgainst = adxArr[i] > 28 && dipArr[i] > dimArr[i] + 5;
         const adxOk =
           !adxAgainst ||
-          (maxOsc6 >= climaxHi + 1 && maxVol5 >= 1.25) ||
-          (Boolean(divPrev) && divPrev.v >= divHi + 3 && curOscH >= divHi && curOscH <= divPrev.v - 3.0);
+          (isClimax && maxOsc6 >= climaxHi + 1) ||
+          (Boolean(divPrev) && curOscH <= divPrev.v - 3.5 && (divPrev.v >= divHi + 2 || curOscH >= divHi + 1));
 
         if ((isDivEntry || isClimax) && adxOk) {
           lastShortBar = i;
