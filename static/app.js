@@ -8315,7 +8315,7 @@
     return { bands, cloud };
   }
 
-  // Fast Early-Entry 4-Pillar Reliable Turning-Point Engine (RinSignal Pro v79)
+  // Fast Early-Entry 4-Pillar Reliable Turning-Point Engine (RinSignal Pro v80)
   // Trigger: Fast EMA5 reclaim + prev-body break + instant RSI & MACD turn + 0-lag bottom/top engulfing
   // Pillar 1 (TREND): Strict EMA50/EMA200 pullback + CCI(20) + StochRSI
   // Pillar 2 (EXT): Quadruple-Exhaustion (Wave + RSI + CCI + BB Z-score) + Crash Guard
@@ -8521,7 +8521,7 @@
       }
     }
 
-    // 9. RinSignal Pro v79: Fast Early-Entry 4-Pillar Reliable Engine (exact analyzer.py parity)
+    // 9. RinSignal Pro v80: Fast Early-Entry 4-Pillar Reliable Engine (exact analyzer.py parity)
     const signals = [];
     let lastLongBar = -999;
     let lastShortBar = -999;
@@ -8542,6 +8542,7 @@
 
       const rng = Math.max(cHigh - cLow, 1e-12);
       const closePos = (cClose - cLow) / rng;
+      const bodyRatio = Math.abs(cClose - cOpen) / rng;
 
       let minOsc6 = 100, maxOsc6 = 0, minRsi6 = 100, maxRsi6 = 0;
       for (let k = i - 6; k <= i; k++) {
@@ -8594,9 +8595,12 @@
       const hlL = cLow > minLow3Prev || (closePos >= 0.68 && cClose > highs[i - 1] && (cClose - cLow) <= aI * 1.9);
       const hlS = cHigh < maxHigh3Prev || (closePos <= 0.32 && cClose < lows[i - 1] && (cHigh - cClose) <= aI * 1.9);
 
+      const cpOkL = closePos >= 0.56 || (closePos >= 0.505 && bodyRatio >= 0.48);
+      const cpOkS = closePos <= 0.44 || (closePos <= 0.495 && bodyRatio >= 0.48);
+
       const bosL =
         cClose > cOpen &&
-        closePos >= 0.56 &&
+        cpOkL &&
         barDelta[i] > 0 &&
         cClose > ema5[i] &&
         cClose > prevBodyHi &&
@@ -8607,7 +8611,7 @@
 
       const bosS =
         cClose < cOpen &&
-        closePos <= 0.44 &&
+        cpOkS &&
         barDelta[i] < 0 &&
         cClose < ema5[i] &&
         cClose < prevBodyLo &&
