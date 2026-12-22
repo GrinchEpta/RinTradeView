@@ -2304,9 +2304,9 @@ class MarketAnalyzer:
         blend_wave = [max(1.5, min(98.5, 0.50 * mfi[i] + 0.50 * p_stoch_s[i])) for i in range(n)]
         osc = _ema(blend_wave, 5)
 
-        # 7. Confirmed structural pivot lows & highs for TRUE extreme-zone divergences (v76: 3/2 window catches tight swing bottoms)
-        p_lows: list[tuple[int, float, float, float]] = []
-        p_highs: list[tuple[int, float, float, float]] = []
+        # 7. Confirmed structural pivot lows & highs for Multi-Oscillator Divergences (Osc + RSI(14) + MACD)
+        p_lows: list[tuple[int, float, float, float, float]] = []
+        p_highs: list[tuple[int, float, float, float, float]] = []
         for i in range(38, n - 2):
             oi = osc[i]
             is_l = True
@@ -2319,25 +2319,22 @@ class MarketAnalyzer:
                 if osc[j] >= oi:
                     is_h = False
             if is_l:
-                p_lows.append((i, oi, macd_h[i], min(lows[max(0, i - 1) : i + 2])))
+                p_lows.append((i, oi, rsi_full[i], macd_h[i], min(lows[max(0, i - 1) : i + 2])))
             if is_h:
-                p_highs.append((i, oi, macd_h[i], max(highs[max(0, i - 1) : i + 2])))
+                p_highs.append((i, oi, rsi_full[i], macd_h[i], max(highs[max(0, i - 1) : i + 2])))
 
         # ATR(14) for timeframe-agnostic micro-chop & stretch guards
         atr = [0.0] * n
         for i in range(1, n):
             atr[i] = tr_l[i] if i <= 14 else (atr[i - 1] * 13.0 + tr_l[i]) / 14.0
 
-        # 8. RinSignal Pro v76: Early Extreme-Zone Divergence + Stretched Climax + ADX/EMA50 Guard (exact JS parity)
-        div_lo, div_hi = 30.0, 70.0
-        climax_lo, climax_hi = 18.0, 82.0
-        entry_lo, entry_hi = 34.0, 66.0
-        osc_jump = 0.20
-        div_diff = 2.4
-        min_div_gap = 6
-        rsi_ext_lo, rsi_ext_hi = 38.0, 62.0
-        rsi_cap_lo, rsi_cap_hi = 46.0, 54.0
-        min_gap = 18
+        # 8. RinSignal Pro v77: Dual-Engine Turning Point Detector (exact JS parity)
+        #    Engine 1: Multi-Oscillator Extreme Divergence (MFI+Stoch Wave + RSI(14) + MACD + StochRSI + ADX Guard)
+        #    Engine 2: Institutional Stop-Hunt Volume Sweep (>=2.0x Vol) + EMA8 Reclaim + MACD/Osc Turn
+        div_lo, div_hi = 31.0, 69.0
+        div_diff = 2.2
+        sweep_vol = 2.0
+        min_gap = 15
 
         last_long_bar = -999
         last_short_bar = -999
@@ -2367,79 +2364,75 @@ class MarketAnalyzer:
             dist_ema50_l = (ema50[i] - c_close) / a_i
             dist_ema50_s = (c_close - ema50[i]) / a_i
 
-            # ---- HIGH-CONVICTION LONG (Early Extreme Divergence OR Deep Stretched Climax) ----
+            # ---- HIGH-CONVICTION LONG (Multi-Osc Divergence OR Institutional Volume Sweep Reclaim) ----
             min_osc6 = min(osc[i - 6 : i + 1])
             min_rsi6 = min(rsi_full[i - 6 : i + 1])
-            osc_up = (osc[i] > osc[i - 1] and (osc[i] - min_osc6 >= osc_jump)) or (
-                osc[i] >= osc[i - 1] - 0.35
-                and c_close > c_open
-                and close_pos >= 0.72
-                and (c_close > highs[i - 1] or c_close > opens[i - 1])
-            )
+            max_vol4 = max(vol_ratio[i - 3 : i + 1])
             macd_up = macd_h[i] > macd_h[i - 1]
             stoch_up = stoch_k[i] > stoch_d[i] or (stoch_k[i] > stoch_k[i - 1] and stoch_k[i - 1] <= 30.0)
-            bull_confirm = (
-                (c_close > c_open)
-                and close_pos >= 0.62
-                and (c_close > ema8[i] or c_close > highs[i - 1] or c_close > opens[i - 1] or lower_wick >= 0.40)
-                and bar_delta[i] > 0
-            )
-            not_chasing_l = (c_close - min(lows[i - 3 : i + 1])) <= a_i * 2.4
 
-            if (
-                osc[i] <= entry_lo
-                and min_rsi6 <= rsi_ext_lo
-                and rsi_full[i] <= rsi_cap_lo
-                and osc_up
-                and macd_up
-                and stoch_up
-                and bull_confirm
-                and not_chasing_l
-                and (i - last_long_bar) >= min_gap
-                and (i - last_any_bar) >= 8
-            ):
+            if c_close > c_open and macd_up and (i - last_long_bar) >= min_gap and (i - last_any_bar) >= 7:
+                osc_up = (osc[i] > osc[i - 1] and (osc[i] - min_osc6 >= 0.20)) or (
+                    osc[i] >= osc[i - 1] - 0.35
+                    and close_pos >= 0.72
+                    and (c_close > highs[i - 1] or c_close > opens[i - 1])
+                )
                 cur_low = min(lows[i - 5 : i + 1])
                 cur_osc_l = min(osc[i - 5 : i + 1])
+                cur_rsi_l = min(rsi_full[i - 5 : i + 1])
                 cur_macd_l = min(macd_h[i - 5 : i + 1])
 
                 div_pv = None
-                for pi, pv, pm, p_price in reversed(p_lows):
+                for pi, pv, prsi, pm, p_price in reversed(p_lows):
                     gap = i - pi
-                    if gap < min_div_gap:
+                    if gap < 6:
                         continue
                     if gap > 85:
                         break
-                    if (
-                        cur_low <= p_price * 1.003
-                        and cur_osc_l >= pv + div_diff
-                        and cur_macd_l > pm
-                        and (pv <= div_lo or cur_osc_l <= div_lo)
-                    ):
+                    osc_div = cur_osc_l >= pv + div_diff
+                    rsi_div = cur_rsi_l >= prsi + 2.5 and cur_osc_l >= pv + 0.8
+                    if cur_low <= p_price * 1.003 and (osc_div or rsi_div) and cur_macd_l > pm and (pv <= div_lo or cur_osc_l <= 30.5):
                         div_pv = pv
                         break
 
-                has_div = div_pv is not None
-                max_vol5 = max(vol_ratio[i - 4 : i + 1])
-                is_climax = (
-                    min_osc6 <= climax_lo
-                    and pos50 <= 0.25
-                    and dist_ema50_l >= 1.4
-                    and (c_close > ema8[i] or c_close > highs[i - 1])
-                    and max_vol5 >= 1.35
-                )
-                is_div_entry = (
-                    has_div
+                is_div = (
+                    div_pv is not None
+                    and close_pos >= 0.58
+                    and bar_delta[i] > 0
+                    and osc[i] <= 35.0
+                    and min_rsi6 <= 39.0
+                    and rsi_full[i] <= 47.0
+                    and osc_up
+                    and stoch_up
                     and pos50 <= 0.40
-                    and min_osc6 <= (div_lo + 2.5)
-                    and dist_ema50_l >= 1.2
+                    and dist_ema50_l >= 1.1
+                    and (c_close > ema8[i] or c_close > highs[i - 1] or c_close > opens[i - 1] or lower_wick >= 0.40)
+                    and (c_close - min(lows[i - 3 : i + 1])) <= a_i * 2.5
                 )
-                adx_against = adx_arr[i] > 28.0 and dim_arr[i] > dip_arr[i] + 5.0
-                adx_ok = (not adx_against) or (
-                    (is_climax and min_osc6 <= climax_lo - 1.0)
-                    or (has_div and cur_osc_l >= div_pv + 3.5 and (div_pv <= div_lo - 2.0 or cur_osc_l <= div_lo - 1.0))
+                crash_l = adx_arr[i] > 35.0 and adx_arr[i] > adx_arr[i - 1] and dim_arr[i] > dip_arr[i] + 10.0
+                adx_ag_l = adx_arr[i] > 28.0 and dim_arr[i] > dip_arr[i] + 5.0
+                div_adx_ok = (not crash_l) and (
+                    (not adx_ag_l)
+                    or (div_pv is not None and cur_osc_l >= div_pv + 3.2 and (div_pv <= 28.5 or cur_osc_l <= 29.5))
                 )
 
-                if (is_div_entry or is_climax) and adx_ok:
+                swept_low = min(lows[i - 2 : i + 1]) <= min(lows[i - 14 : i - 2]) * 1.002
+                pos_lim_l = 0.48 if max_vol4 >= 2.5 else 0.42
+                is_sweep_l = (
+                    (not crash_l)
+                    and swept_low
+                    and max_vol4 >= sweep_vol
+                    and min_rsi6 <= 38.0
+                    and min_osc6 <= 42.0
+                    and osc[i] > osc[i - 1]
+                    and c_close > ema8[i]
+                    and (c_close > highs[i - 1] or c_close > opens[i - 1])
+                    and close_pos >= 0.46
+                    and pos50 <= pos_lim_l
+                    and (c_close - min(lows[i - 2 : i + 1])) <= a_i * 3.6
+                )
+
+                if (is_div and div_adx_ok) or is_sweep_l:
                     last_long_bar = i
                     last_any_bar = i
                     latest_sig = {
@@ -2449,82 +2442,80 @@ class MarketAnalyzer:
                         "time": int(c["time"]),
                         "price": c_close,
                         "osc_val": round(osc[i], 1),
-                        "is_div": has_div,
+                        "is_div": bool(is_div and div_adx_ok),
                     }
 
-            # ---- HIGH-CONVICTION SHORT (Early Extreme Divergence OR Deep Stretched Climax) ----
+            # ---- HIGH-CONVICTION SHORT (Multi-Osc Divergence OR Institutional Volume Sweep Breakdown) ----
             max_osc6 = max(osc[i - 6 : i + 1])
             max_rsi6 = max(rsi_full[i - 6 : i + 1])
-            osc_dn = (osc[i] < osc[i - 1] and (max_osc6 - osc[i] >= osc_jump)) or (
-                osc[i] <= osc[i - 1] + 0.35
-                and c_close < c_open
-                and close_pos <= 0.28
-                and (c_close < lows[i - 1] or c_close < opens[i - 1])
-            )
+            max_vol4 = max(vol_ratio[i - 3 : i + 1])
             macd_dn = macd_h[i] < macd_h[i - 1]
             stoch_dn = stoch_k[i] < stoch_d[i] or (stoch_k[i] < stoch_k[i - 1] and stoch_k[i - 1] >= 70.0)
-            bear_confirm = (
-                (c_close < c_open)
-                and close_pos <= 0.38
-                and (c_close < ema8[i] or c_close < lows[i - 1] or c_close < opens[i - 1] or upper_wick >= 0.40)
-                and bar_delta[i] < 0
-            )
-            not_chasing_s = (max(highs[i - 3 : i + 1]) - c_close) <= a_i * 2.4
 
-            if (
-                osc[i] >= entry_hi
-                and max_rsi6 >= rsi_ext_hi
-                and rsi_full[i] >= rsi_cap_hi
-                and osc_dn
-                and macd_dn
-                and stoch_dn
-                and bear_confirm
-                and not_chasing_s
-                and (i - last_short_bar) >= min_gap
-                and (i - last_any_bar) >= 8
-            ):
+            if c_close < c_open and macd_dn and (i - last_short_bar) >= min_gap and (i - last_any_bar) >= 7:
+                osc_dn = (osc[i] < osc[i - 1] and (max_osc6 - osc[i] >= 0.40)) or (
+                    osc[i] <= osc[i - 1] + 0.15
+                    and close_pos <= 0.25
+                    and c_close < lows[i - 1]
+                    and c_close < ema8[i]
+                )
                 cur_high = max(highs[i - 5 : i + 1])
                 cur_osc_h = max(osc[i - 5 : i + 1])
+                cur_rsi_h = max(rsi_full[i - 5 : i + 1])
                 cur_macd_h = max(macd_h[i - 5 : i + 1])
 
                 div_pv = None
-                for pi, pv, pm, p_price in reversed(p_highs):
+                for pi, pv, prsi, pm, p_price in reversed(p_highs):
                     gap = i - pi
-                    if gap < min_div_gap:
+                    if gap < 6:
                         continue
                     if gap > 85:
                         break
-                    if (
-                        cur_high >= p_price * 0.997
-                        and cur_osc_h <= pv - div_diff
-                        and cur_macd_h < pm
-                        and (pv >= div_hi or cur_osc_h >= div_hi)
-                    ):
+                    osc_div = cur_osc_h <= pv - div_diff
+                    rsi_div = cur_rsi_h <= prsi - 2.5 and cur_osc_h <= pv - 0.8
+                    if cur_high >= p_price * 0.997 and (osc_div or rsi_div) and cur_macd_h < pm and (pv >= div_hi or cur_osc_h >= 69.5):
                         div_pv = pv
                         break
 
-                has_div = div_pv is not None
-                max_vol5 = max(vol_ratio[i - 4 : i + 1])
-                is_climax = (
-                    max_osc6 >= climax_hi
-                    and pos50 >= 0.75
-                    and dist_ema50_s >= 1.4
-                    and (c_close < ema8[i] or c_close < lows[i - 1])
-                    and max_vol5 >= 1.35
-                )
-                is_div_entry = (
-                    has_div
+                is_div = (
+                    div_pv is not None
+                    and close_pos <= 0.42
+                    and bar_delta[i] < 0
+                    and osc[i] >= 65.0
+                    and max_rsi6 >= 61.0
+                    and rsi_full[i] >= 53.0
+                    and osc_dn
+                    and stoch_dn
                     and pos50 >= 0.60
-                    and max_osc6 >= (div_hi - 2.5)
-                    and dist_ema50_s >= 1.2
+                    and dist_ema50_s >= 1.1
+                    and (c_close < ema8[i] or c_close < lows[i - 1] or c_close < opens[i - 1] or upper_wick >= 0.40)
+                    and (max(highs[i - 3 : i + 1]) - c_close) <= a_i * 2.5
                 )
-                adx_against = adx_arr[i] > 28.0 and dip_arr[i] > dim_arr[i] + 5.0
-                adx_ok = (not adx_against) or (
-                    (is_climax and max_osc6 >= climax_hi + 1.0)
-                    or (has_div and cur_osc_h <= div_pv - 3.5 and (div_pv >= div_hi + 2.0 or cur_osc_h >= div_hi + 1.0))
+                crash_s = adx_arr[i] > 35.0 and adx_arr[i] > adx_arr[i - 1] and dip_arr[i] > dim_arr[i] + 10.0
+                adx_ag_s = adx_arr[i] > 28.0 and dip_arr[i] > dim_arr[i] + 5.0
+                div_adx_ok = (not crash_s) and (
+                    (not adx_ag_s)
+                    or (div_pv is not None and cur_osc_h <= div_pv - 3.2 and (div_pv >= 71.5 or cur_osc_h >= 70.5))
                 )
 
-                if (is_div_entry or is_climax) and adx_ok:
+                swept_hi = max(highs[i - 2 : i + 1]) >= max(highs[i - 14 : i - 2]) * 0.998
+                pos_lim_s = 0.52 if max_vol4 >= 2.5 else 0.58
+                is_sweep_s = (
+                    (not crash_s)
+                    and swept_hi
+                    and max_vol4 >= sweep_vol
+                    and max_rsi6 >= 62.0
+                    and max_osc6 >= 68.0
+                    and osc[i] < osc[i - 1]
+                    and (max_osc6 - osc[i]) >= 1.0
+                    and c_close < ema8[i]
+                    and (c_close < lows[i - 1] or c_close < opens[i - 1])
+                    and close_pos <= 0.50
+                    and pos50 >= pos_lim_s
+                    and (max(highs[i - 2 : i + 1]) - c_close) <= a_i * 3.6
+                )
+
+                if (is_div and div_adx_ok) or is_sweep_s:
                     last_short_bar = i
                     last_any_bar = i
                     latest_sig = {
@@ -2534,7 +2525,7 @@ class MarketAnalyzer:
                         "time": int(c["time"]),
                         "price": c_close,
                         "osc_val": round(osc[i], 1),
-                        "is_div": has_div,
+                        "is_div": bool(is_div and div_adx_ok),
                     }
 
         return {
