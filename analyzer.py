@@ -2161,12 +2161,14 @@ class MarketAnalyzer:
 
     def compute_rinsignal_pro(self, candles: list[dict[str, Any]]) -> dict[str, Any]:
         """
-        Server-side exact port of RinSignal Pro v78 (Final Single-Mode 3-Pillar Reliable Engine):
-          - Pillar 1 (TREND): Strict EMA50/EMA200 macro trend pullback + CCI(20) + StochRSI + Micro-BOS
-          - Pillar 2 (EXT): Quadruple-Exhaustion (MFI+Stoch Wave + RSI + CCI + BB Z-score) + Crash Guard + Micro-BOS
-          - Pillar 3 (DIV): Multi-Oscillator Extreme Divergence (Wave + MACD) + BB Stretch + Crash Guard + Micro-BOS
-        Evaluates ONLY confirmed closed candles (`candles[:-1]`) so Web Push notifications
-        NEVER repaint or fire false mid-candle alerts.
+        Server-side exact port of RinSignal Pro v79 (Fast Early-Entry 4-Pillar Reliable Engine):
+          - Trigger: Fast EMA5 reclaim + prev-body break + instant RSI & MACD turn (1-3 bars earlier than EMA8/Wave)
+                     + 0-lag bottom/top strong engulfing candle detection
+          - Pillar 1 (TREND): Strict EMA50/EMA200 macro trend pullback + CCI(20) + StochRSI
+          - Pillar 2 (EXT): Quadruple-Exhaustion (Wave + RSI + CCI + BB Z-score) + Crash Guard
+          - Pillar 3 (DIV): Multi-Oscillator Extreme Divergence (Wave + MACD) + BB Stretch + Crash Guard
+          - Pillar 4 (E21PB): Early Stacked-Trend Pullback right off EMA21 (EMA21>EMA50>EMA200 + StochRSI turn)
+        Evaluates ONLY confirmed closed candles (`candles[:-1]`) — zero repainting.
         """
         if not candles or len(candles) < 65:
             return {"latest_closed_ts": 0, "osc_last": None, "signal": None}
@@ -2186,6 +2188,7 @@ class MarketAnalyzer:
                 out[idx] = vals[idx] * k + out[idx - 1] * (1.0 - k)
             return out
 
+        ema5 = _ema(closes, 5)
         ema8 = _ema(closes, 8)
         ema21 = _ema(closes, 21)
         ema50 = _ema(closes, 50)
@@ -2333,7 +2336,7 @@ class MarketAnalyzer:
             if is_h:
                 p_highs.append((i, oi, rsi_full[i], macd_h[i], max(highs[max(0, i - 1) : i + 2])))
 
-        # 9. RinSignal Pro v78: Single-Mode Final 3-Pillar Reliable Engine (exact JS parity)
+        # 9. RinSignal Pro v79: Fast Early-Entry 4-Pillar Reliable Engine (exact JS parity)
         last_long_bar = -999
         last_short_bar = -999
         last_any_bar = -999
@@ -2361,87 +2364,124 @@ class MarketAnalyzer:
             max_cci5 = max(cci[i - 4 : i + 1])
             min_z5 = min(bb_z[i - 4 : i + 1])
             max_z5 = max(bb_z[i - 4 : i + 1])
+            min_stk4 = min(stoch_k[i - 3 : i + 1])
+            max_stk4 = max(stoch_k[i - 3 : i + 1])
 
             w_lo50 = min(lows[i - 50 : i + 1])
             w_hi50 = max(highs[i - 50 : i + 1])
             pos50 = ((c_close - w_lo50) / (w_hi50 - w_lo50)) if (w_hi50 > w_lo50) else 0.5
 
-            # Strict Macro Trend Regime (EMA50 + EMA200)
+            # Strict Macro & Stacked Trend Regimes (EMA21 / EMA50 / EMA200)
             up_macro = (ema50[i] > ema200[i]) and (ema50[i] > ema50[i - 8]) and (c_close > ema200[i])
             dn_macro = (ema50[i] < ema200[i]) and (ema50[i] < ema50[i - 8]) and (c_close < ema200[i])
+            up_stack = up_macro and (ema21[i] > ema50[i]) and (ema21[i] > ema21[i - 5]) and (adx_arr[i] >= 16.0)
+            dn_stack = dn_macro and (ema21[i] < ema50[i]) and (ema21[i] < ema21[i - 5]) and (adx_arr[i] >= 16.0)
 
             # Vertical Crash / Vertical Pump Velocity Guard (eliminates falling knives)
             ema_gap_l = (ema21[i] - ema8[i]) / a_i
             ema_gap_s = (ema8[i] - ema21[i]) / a_i
-            crash_l = (adx_arr[i] > 30.0 and adx_arr[i] > adx_arr[i - 1] and dim_arr[i] > dip_arr[i] + 7.0) or (ema_gap_l > 2.4)
-            crash_s = (adx_arr[i] > 30.0 and adx_arr[i] > adx_arr[i - 1] and dip_arr[i] > dim_arr[i] + 7.0) or (ema_gap_s > 2.4)
+            crash_l = (adx_arr[i] > 30.0 and adx_arr[i] > adx_arr[i - 1] and dim_arr[i] > dip_arr[i] + 7.0) or (ema_gap_l > 2.3)
+            crash_s = (adx_arr[i] > 30.0 and adx_arr[i] > adx_arr[i - 1] and dip_arr[i] > dim_arr[i] + 7.0) or (ema_gap_s > 2.3)
 
-            # Confirmed Micro-BOS Reversal Candle (Higher Low / Lower High + EMA8 reclaim + prev-bar break + anti-chase)
+            # Fast Early-Entry Trigger (EMA5 reclaim + prev-body break + instant RSI/MACD turn + 0-lag strong engulfing)
             min_low3_prev = min(lows[i - 3 : i])
             min_low4 = min(min_low3_prev, c_low)
             max_high3_prev = max(highs[i - 3 : i])
             max_high4 = max(max_high3_prev, c_high)
 
+            prev_body_hi = max(opens[i - 1], closes[i - 1])
+            prev_body_lo = min(opens[i - 1], closes[i - 1])
+            hl_l = (c_low > min_low3_prev) or (close_pos >= 0.68 and c_close > highs[i - 1] and (c_close - c_low) <= a_i * 1.9)
+            hl_s = (c_high < max_high3_prev) or (close_pos <= 0.32 and c_close < lows[i - 1] and (c_high - c_close) <= a_i * 1.9)
+
             bos_l = (
                 c_close > c_open
-                and close_pos >= 0.58
+                and close_pos >= 0.56
                 and bar_delta[i] > 0
-                and c_close > ema8[i]
-                and c_close > highs[i - 1]
-                and c_low > min_low3_prev
-                and (c_close - min_low4) <= a_i * 2.5
+                and c_close > ema5[i]
+                and c_close > prev_body_hi
+                and hl_l
+                and rsi_full[i] > rsi_full[i - 1]
+                and macd_h[i] > macd_h[i - 1]
+                and (c_close - min_low4) <= a_i * 2.25
             )
             bos_s = (
                 c_close < c_open
-                and close_pos <= 0.42
+                and close_pos <= 0.44
                 and bar_delta[i] < 0
-                and c_close < ema8[i]
-                and c_close < lows[i - 1]
-                and c_high < max_high3_prev
-                and (max_high4 - c_close) <= a_i * 2.5
+                and c_close < ema5[i]
+                and c_close < prev_body_lo
+                and hl_s
+                and rsi_full[i] < rsi_full[i - 1]
+                and macd_h[i] < macd_h[i - 1]
+                and (max_high4 - c_close) <= a_i * 2.25
             )
 
-            # ---- RELIABLE LONG ----
-            if bos_l and osc[i] > osc[i - 1] and macd_h[i] > macd_h[i - 1] and (i - last_long_bar) >= 16 and (i - last_any_bar) >= 8:
-                p1_trend = (
-                    up_macro
-                    and min_osc6 <= 34.0
-                    and osc[i] <= 46.0
-                    and min_cci5 <= -100.0
-                    and (stoch_k[i] > stoch_d[i] or stoch_k[i] > stoch_k[i - 1])
-                )
-                p2_ext = (
-                    (not crash_l)
-                    and min_osc6 <= 28.0
-                    and min_rsi6 <= 34.0
-                    and min_cci5 <= -145.0
-                    and min_z5 <= -1.80
+            # ---- RELIABLE EARLY LONG ----
+            if (i - last_long_bar) >= 12 and (i - last_any_bar) >= 6:
+                p1_trend = False
+                p2_ext = False
+                p3_div = False
+                if bos_l:
+                    p1_trend = (
+                        up_macro
+                        and min_osc6 <= 36.0
+                        and osc[i] <= 48.0
+                        and min_cci5 <= -95.0
+                        and (stoch_k[i] > stoch_d[i] or stoch_k[i] > stoch_k[i - 1])
+                    )
+                    p2_ext = (
+                        (not crash_l)
+                        and min_osc6 <= 28.0
+                        and min_rsi6 <= 34.0
+                        and min_cci5 <= -145.0
+                        and min_z5 <= -1.80
+                    )
+
+                    cur_low = min(lows[i - 5 : i + 1])
+                    cur_osc_l = min(osc[i - 5 : i + 1])
+                    cur_macd_l = min(macd_h[i - 5 : i + 1])
+                    div_pv = None
+                    for pi, pv, _prsi, pm, p_price in reversed(p_lows):
+                        gap = i - pi
+                        if gap < 6:
+                            continue
+                        if gap > 85:
+                            break
+                        if cur_low <= p_price * 1.003 and cur_osc_l >= pv + 2.5 and cur_macd_l > pm and (pv <= 30.0 or cur_osc_l <= 30.0):
+                            div_pv = pv
+                            break
+
+                    p3_div = (
+                        (not crash_l)
+                        and (div_pv is not None)
+                        and min_osc6 <= 30.0
+                        and min_rsi6 <= 37.0
+                        and min_z5 <= -1.35
+                        and pos50 <= 0.38
+                    )
+
+                # Pillar 4: Early Stacked-Trend Pullback right off EMA21 (0-lag entry!)
+                p4_e21 = (
+                    (not (p1_trend or p2_ext or p3_div))
+                    and up_stack
+                    and pos50 <= 0.78
+                    and min(lows[i - 2 : i + 1]) <= ema21[i] * 1.003
+                    and c_close > ema21[i]
+                    and c_close > ema5[i]
+                    and c_close > c_open
+                    and close_pos >= 0.60
+                    and bar_delta[i] > 0
+                    and c_close > prev_body_hi
+                    and min_stk4 <= 25.0
+                    and stoch_k[i] > stoch_k[i - 1]
+                    and rsi_full[i] > rsi_full[i - 1]
+                    and macd_h[i] > macd_h[i - 1]
+                    and min_osc6 <= 46.0
+                    and (c_close - min_low4) <= a_i * 1.85
                 )
 
-                cur_low = min(lows[i - 5 : i + 1])
-                cur_osc_l = min(osc[i - 5 : i + 1])
-                cur_macd_l = min(macd_h[i - 5 : i + 1])
-                div_pv = None
-                for pi, pv, _prsi, pm, p_price in reversed(p_lows):
-                    gap = i - pi
-                    if gap < 6:
-                        continue
-                    if gap > 85:
-                        break
-                    if cur_low <= p_price * 1.003 and cur_osc_l >= pv + 2.5 and cur_macd_l > pm and (pv <= 30.0 or cur_osc_l <= 30.0):
-                        div_pv = pv
-                        break
-
-                p3_div = (
-                    (not crash_l)
-                    and (div_pv is not None)
-                    and min_osc6 <= 30.0
-                    and min_rsi6 <= 37.0
-                    and min_z5 <= -1.40
-                    and pos50 <= 0.38
-                )
-
-                if p1_trend or p2_ext or p3_div:
+                if p1_trend or p2_ext or p3_div or p4_e21:
                     last_long_bar = i
                     last_any_bar = i
                     latest_sig = {
@@ -2453,48 +2493,72 @@ class MarketAnalyzer:
                         "osc_val": round(osc[i], 1),
                         "is_div": bool(p3_div),
                     }
+                    continue
 
-            # ---- RELIABLE SHORT ----
-            if bos_s and osc[i] < osc[i - 1] and macd_h[i] < macd_h[i - 1] and (i - last_short_bar) >= 16 and (i - last_any_bar) >= 8:
-                p1_trend = (
-                    dn_macro
-                    and max_osc6 >= 66.0
-                    and osc[i] >= 54.0
-                    and max_cci5 >= 100.0
-                    and (stoch_k[i] < stoch_d[i] or stoch_k[i] < stoch_k[i - 1])
+            # ---- RELIABLE EARLY SHORT ----
+            if (i - last_short_bar) >= 12 and (i - last_any_bar) >= 6:
+                p1_trend = False
+                p2_ext = False
+                p3_div = False
+                if bos_s:
+                    p1_trend = (
+                        dn_macro
+                        and max_osc6 >= 64.0
+                        and osc[i] >= 52.0
+                        and max_cci5 >= 95.0
+                        and (stoch_k[i] < stoch_d[i] or stoch_k[i] < stoch_k[i - 1])
+                    )
+                    p2_ext = (
+                        (not crash_s)
+                        and max_osc6 >= 72.0
+                        and max_rsi6 >= 66.0
+                        and max_cci5 >= 145.0
+                        and max_z5 >= 1.80
+                    )
+
+                    cur_high = max(highs[i - 5 : i + 1])
+                    cur_osc_h = max(osc[i - 5 : i + 1])
+                    cur_macd_h = max(macd_h[i - 5 : i + 1])
+                    div_pv = None
+                    for pi, pv, _prsi, pm, p_price in reversed(p_highs):
+                        gap = i - pi
+                        if gap < 6:
+                            continue
+                        if gap > 85:
+                            break
+                        if cur_high >= p_price * 0.997 and cur_osc_h <= pv - 2.5 and cur_macd_h < pm and (pv >= 70.0 or cur_osc_h >= 70.0):
+                            div_pv = pv
+                            break
+
+                    p3_div = (
+                        (not crash_s)
+                        and (div_pv is not None)
+                        and max_osc6 >= 70.0
+                        and max_rsi6 >= 63.0
+                        and max_z5 >= 1.35
+                        and pos50 >= 0.62
+                    )
+
+                p4_e21 = (
+                    (not (p1_trend or p2_ext or p3_div))
+                    and dn_stack
+                    and pos50 >= 0.22
+                    and max(highs[i - 2 : i + 1]) >= ema21[i] * 0.997
+                    and c_close < ema21[i]
+                    and c_close < ema5[i]
+                    and c_close < c_open
+                    and close_pos <= 0.40
+                    and bar_delta[i] < 0
+                    and c_close < prev_body_lo
+                    and max_stk4 >= 75.0
+                    and stoch_k[i] < stoch_k[i - 1]
+                    and rsi_full[i] < rsi_full[i - 1]
+                    and macd_h[i] < macd_h[i - 1]
+                    and max_osc6 >= 54.0
+                    and (max_high4 - c_close) <= a_i * 1.85
                 )
-                p2_ext = (
-                    (not crash_s)
-                    and max_osc6 >= 72.0
-                    and max_rsi6 >= 66.0
-                    and max_cci5 >= 145.0
-                    and max_z5 >= 1.80
-                )
 
-                cur_high = max(highs[i - 5 : i + 1])
-                cur_osc_h = max(osc[i - 5 : i + 1])
-                cur_macd_h = max(macd_h[i - 5 : i + 1])
-                div_pv = None
-                for pi, pv, _prsi, pm, p_price in reversed(p_highs):
-                    gap = i - pi
-                    if gap < 6:
-                        continue
-                    if gap > 85:
-                        break
-                    if cur_high >= p_price * 0.997 and cur_osc_h <= pv - 2.5 and cur_macd_h < pm and (pv >= 70.0 or cur_osc_h >= 70.0):
-                        div_pv = pv
-                        break
-
-                p3_div = (
-                    (not crash_s)
-                    and (div_pv is not None)
-                    and max_osc6 >= 70.0
-                    and max_rsi6 >= 63.0
-                    and max_z5 >= 1.40
-                    and pos50 >= 0.62
-                )
-
-                if p1_trend or p2_ext or p3_div:
+                if p1_trend or p2_ext or p3_div or p4_e21:
                     last_short_bar = i
                     last_any_bar = i
                     latest_sig = {
