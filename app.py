@@ -527,7 +527,19 @@ class RadarServer:
         if send_heatmap:
             liq_tick["heatmap"] = liq_data["heatmap"]
 
-        return {
+        # Only resend heavy structure (zones, MSB, VP) when recomputed or every >=4.0s
+        s_key = (eff_market, tf)
+        s_ts = (eng.structure_cache.get(s_key) or {}).get("ts", 0.0)
+        sent_s_map = getattr(eng, "_last_sent_struct_ts", None)
+        if sent_s_map is None:
+            sent_s_map = {}
+            setattr(eng, "_last_sent_struct_ts", sent_s_map)
+        prev_s_ts = sent_s_map.get(s_key, 0.0)
+        send_structure = (s_ts != prev_s_ts) or ((now - prev_s_ts) >= 4.0)
+        if send_structure:
+            sent_s_map[s_key] = s_ts if s_ts > 0 else now
+
+        tick_payload: dict[str, Any] = {
             "type": "tick",
             "server_ts": int(time.time()),
             "exchange": eng.exchange,
@@ -553,11 +565,13 @@ class RadarServer:
                 "oi_last_btc": oi_c["oi_last_btc"],
             },
             "liq_tick": liq_tick,
-            "structure": structure,
             "liquidity": liquidity,
             "dominance": dominance,
             "chart_markers": list(eng.analyzer.chart_markers)[-30:],
         }
+        if send_structure:
+            tick_payload["structure"] = structure
+        return tick_payload
 
     async def build_lite_snapshot(
         self,
@@ -672,7 +686,7 @@ class RadarServer:
                 break
             except Exception as exc:
                 logger.warning("Broadcast tick error: %s", exc)
-            await asyncio.sleep(0.25)
+            await asyncio.sleep(0.40)
 
     async def _prune_loop(self) -> None:
         while True:
@@ -1176,7 +1190,7 @@ class RadarServer:
         return web.Response(text=fast_dumps(res), content_type="application/json")
 
     async def handle_ws(self, request: web.Request) -> web.WebSocketResponse:
-        ws = web.WebSocketResponse(heartbeat=20.0, compress=False)
+        ws = web.WebSocketResponse(heartbeat=20.0, compress=True)
         await ws.prepare(request)
 
         ex = normalize_exchange(request.query.get("exchange"))
