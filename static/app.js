@@ -4503,10 +4503,10 @@
 
     state.snapshot.status = tick.status;
     state.snapshot.tickers = tick.tickers;
-    state.snapshot.structure = tick.structure;
-    state.snapshot.liquidity = tick.liquidity;
-    state.snapshot.dominance = tick.dominance;
-    state.snapshot.chart_markers = tick.chart_markers;
+    if (tick.structure !== undefined) state.snapshot.structure = tick.structure;
+    if (tick.liquidity !== undefined) state.snapshot.liquidity = tick.liquidity;
+    if (tick.dominance !== undefined) state.snapshot.dominance = tick.dominance;
+    if (tick.chart_markers !== undefined) state.snapshot.chart_markers = tick.chart_markers;
 
     const bar = tick.last_candle;
     if (bar && bar.time) {
