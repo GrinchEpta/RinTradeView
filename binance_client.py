@@ -1187,7 +1187,7 @@ class BinanceFeedManager:
         try:
             rows = await self._get_fapi_json(
                 "/futures/data/openInterestHist",
-                {"symbol": self.bn_fut, "period": period, "limit": 200},
+                {"symbol": self.bn_fut, "period": period, "limit": 500},
             )
             if isinstance(rows, list):
                 for row in rows:

@@ -2159,22 +2159,26 @@ class MarketAnalyzer:
             "cvd_history": list(self.cvd_history)[-90:],
         }
 
-    def compute_rinsignal_pro(self, candles: list[dict[str, Any]]) -> dict[str, Any]:
+    def compute_rinsignal_pro(
+        self,
+        candles: list[dict[str, Any]],
+        oi_series: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
         """
-        Server-side exact port of RinSignal Pro v79 (Fast Early-Entry 4-Pillar Reliable Engine):
-          - Trigger: Fast EMA5 reclaim + prev-body break + instant RSI & MACD turn (1-3 bars earlier than EMA8/Wave)
-                     + 0-lag bottom/top strong engulfing candle detection
-          - Pillar 1 (TREND): Strict EMA50/EMA200 macro trend pullback + CCI(20) + StochRSI
-          - Pillar 2 (EXT): Quadruple-Exhaustion (Wave + RSI + CCI + BB Z-score) + Crash Guard
-          - Pillar 3 (DIV): Multi-Oscillator Extreme Divergence (Wave + MACD) + BB Stretch + Crash Guard
-          - Pillar 4 (E21PB): Early Stacked-Trend Pullback right off EMA21 (EMA21>EMA50>EMA200 + StochRSI turn)
+        Server-side exact port of RinSignal Pro v82 (Fast 5-Factor Unified Turning-Point Engine):
+          1. Primary Trigger: Price x Open Interest (OI) normalized crossover (48-bar rolling scale)
+          2. ADX (DI+ / DI-): Max spread peak + start of narrowing AND DI+/DI- crossover / rapid snap
+          3. Squeeze Momentum (20, 2.0, 1.5): Real-time buy/sell momentum & zero-line flip
+          4. Stochastic RSI (14, 3, 3): Fast reversal confirmation
+          5. RSI (14): Auxiliary rating/strength booster ONLY (never blocks entry; adds ★ rank & score %)
         Evaluates ONLY confirmed closed candles (`candles[:-1]`) — zero repainting.
         """
-        if not candles or len(candles) < 65:
+        if not candles or len(candles) < 40:
             return {"latest_closed_ts": 0, "osc_last": None, "signal": None}
 
         closed = candles[:-1]
         n = len(closed)
+        times = [int(c["time"]) for c in closed]
         opens = [float(c["open"]) for c in closed]
         highs = [float(c["high"]) for c in closed]
         lows = [float(c["low"]) for c in closed]
@@ -2188,69 +2192,46 @@ class MarketAnalyzer:
                 out[idx] = vals[idx] * k + out[idx - 1] * (1.0 - k)
             return out
 
-        ema5 = _ema(closes, 5)
-        ema8 = _ema(closes, 8)
-        ema21 = _ema(closes, 21)
-        ema50 = _ema(closes, 50)
-        ema200 = _ema(closes, 200)
+        # 1. Align Open Interest (OI) history to closed candles & build 48-bar normalized Price vs OI diff
+        oi_map: dict[int, float] = {}
+        if oi_series:
+            for item in oi_series:
+                try:
+                    ot = int(item["time"])
+                    ov = float(item["oi"])
+                    if ov > 0:
+                        oi_map[ot] = ov
+                except Exception:
+                    continue
 
-        # 1. RSI(14)
-        rsi_full = [50.0] * n
-        ag = 0.0
-        al = 0.0
-        for i in range(1, 15):
-            d = closes[i] - closes[i - 1]
-            if d > 0:
-                ag += d
-            else:
-                al -= d
-        ag /= 14.0
-        al /= 14.0
-        for i in range(14, n):
-            if i > 14:
-                d = closes[i] - closes[i - 1]
-                ag = (ag * 13.0 + (d if d > 0 else 0.0)) / 14.0
-                al = (al * 13.0 + (-d if d < 0 else 0.0)) / 14.0
-            rsi_full[i] = (100.0 if ag > 0 else 50.0) if al <= 1e-12 else (100.0 - 100.0 / (1.0 + ag / al))
+        oi_aligned: list[float | None] = [None] * n
+        last_oi: float | None = None
+        for i in range(n):
+            val = oi_map.get(times[i])
+            if val is not None:
+                last_oi = val
+                oi_aligned[i] = val
+            elif last_oi is not None:
+                oi_aligned[i] = last_oi
 
-        # 2. Fast Stochastic RSI (14, 3, 3)
-        raw_stoch = [50.0] * n
-        for i in range(27, n):
-            r_win = rsi_full[i - 13 : i + 1]
-            r_min = min(r_win)
-            r_max = max(r_win)
-            raw_stoch[i] = 50.0 if (r_max - r_min) < 1e-9 else ((rsi_full[i] - r_min) / (r_max - r_min) * 100.0)
-        stoch_k = [50.0] * n
-        stoch_d = [50.0] * n
-        for i in range(29, n):
-            stoch_k[i] = (raw_stoch[i] + raw_stoch[i - 1] + raw_stoch[i - 2]) / 3.0
-        for i in range(31, n):
-            stoch_d[i] = (stoch_k[i] + stoch_k[i - 1] + stoch_k[i - 2]) / 3.0
+        p_oi_diff: list[float | None] = [None] * n
+        oi_win = 48
+        for i in range(n):
+            if oi_aligned[i] is None:
+                continue
+            start = max(0, i - oi_win + 1)
+            win_oi = [oi_aligned[k] for k in range(start, i + 1) if oi_aligned[k] is not None]
+            if len(win_oi) < 12:
+                continue
+            valid_start = i - len(win_oi) + 1
+            win_p = closes[valid_start : i + 1]
+            p_lo, p_hi = min(win_p), max(win_p)
+            o_lo, o_hi = min(win_oi), max(win_oi)
+            pn = ((closes[i] - p_lo) / (p_hi - p_lo)) if (p_hi - p_lo) > 1e-12 else 0.5
+            on = ((oi_aligned[i] - o_lo) / (o_hi - o_lo)) if (o_hi - o_lo) > 1e-12 else 0.5
+            p_oi_diff[i] = pn - on
 
-        # 3. MACD(12, 26, 9) histogram
-        e_f = _ema(closes, 12)
-        e_s = _ema(closes, 26)
-        macd_l = [e_f[i] - e_s[i] for i in range(n)]
-        sig_l = _ema(macd_l, 9)
-        macd_h = [macd_l[i] - sig_l[i] for i in range(n)]
-
-        # 4. CCI(20) + 20-bar Bollinger Z-Score
-        tp = [(highs[i] + lows[i] + closes[i]) / 3.0 for i in range(n)]
-        cci = [0.0] * n
-        for i in range(19, n):
-            w_tp = tp[i - 19 : i + 1]
-            mu_tp = sum(w_tp) / 20.0
-            md_tp = sum(abs(x - mu_tp) for x in w_tp) / 20.0
-            cci[i] = (tp[i] - mu_tp) / (0.015 * md_tp) if md_tp > 1e-12 else 0.0
-
-        bb_z = [0.0] * n
-        for i in range(20, n):
-            w_c = closes[i - 19 : i + 1]
-            mu_c = sum(w_c) / 20.0
-            sd_c = math.sqrt(sum((x - mu_c) ** 2 for x in w_c) / 20.0)
-            bb_z[i] = (closes[i] - mu_c) / sd_c if sd_c > 1e-12 else 0.0
-
-        # 5. ATR(14) + Wilder ADX(14) + DI+/DI-
+        # 2. Wilder ATR(14) + ADX(14) + DI+ / DI-
         atr = [0.0] * n
         adx_arr = [0.0] * n
         dip_arr = [0.0] * n
@@ -2279,304 +2260,281 @@ class MarketAnalyzer:
             dip_arr[i] = dip
             dim_arr[i] = dim
             dx_l[i] = (100.0 * abs(dip - dim) / (dip + dim)) if (dip + dim) > 1e-12 else 0.0
-        adx_v = sum(dx_l[14:28]) / 14.0
         if n > 27:
+            adx_v = sum(dx_l[14:28]) / 14.0
             adx_arr[27] = adx_v
             for i in range(28, n):
                 adx_v = (adx_v * 13.0 + dx_l[i]) / 14.0
                 adx_arr[i] = adx_v
 
-        # 6. Candle Volume Delta proxy
-        bar_delta = [0.0] * n
-        for i in range(n):
-            rng = max(highs[i] - lows[i], 1e-12)
-            bar_delta[i] = ((2.0 * closes[i] - highs[i] - lows[i]) / rng) * vols[i]
+        # 3. Squeeze Momentum (len=20, multBB=2.0, multKC=1.5 — exact calcSqueezeMomentum parity)
+        sqz_mom = [0.0] * n
+        for i in range(20, n):
+            w_c = closes[i - 19 : i + 1]
+            sma = sum(w_c) / 20.0
+            hi20 = max(highs[i - 19 : i + 1])
+            lo20 = min(lows[i - 19 : i + 1])
+            mid = ((hi20 + lo20) * 0.5 + sma) * 0.5
+            sqz_mom[i] = closes[i] - mid
 
-        # 7. Silky Money-Flow + Stochastic Wave: EMA(0.50*MFI(14) + 0.50*EMA(Stoch(14),5), 5)
-        rmf = [tp[i] * vols[i] for i in range(n)]
-        mfi = [50.0] * n
-        for i in range(14, n):
-            pos_mf = 0.0
-            neg_mf = 0.0
-            for k in range(i - 13, i + 1):
-                if tp[k] > tp[k - 1]:
-                    pos_mf += rmf[k]
-                elif tp[k] < tp[k - 1]:
-                    neg_mf += rmf[k]
-            if neg_mf <= 1e-12:
-                mfi[i] = 100.0 if pos_mf > 0.0 else 50.0
+        # 4. RSI(14) + Fast Stochastic RSI (14, 3, 3)
+        rsi_full = [50.0] * n
+        ag = 0.0
+        al = 0.0
+        for i in range(1, 15):
+            d = closes[i] - closes[i - 1]
+            if d > 0:
+                ag += d
             else:
-                mfi[i] = 100.0 - 100.0 / (1.0 + pos_mf / neg_mf)
+                al -= d
+        ag /= 14.0
+        al /= 14.0
+        for i in range(14, n):
+            if i > 14:
+                d = closes[i] - closes[i - 1]
+                ag = (ag * 13.0 + (d if d > 0 else 0.0)) / 14.0
+                al = (al * 13.0 + (-d if d < 0 else 0.0)) / 14.0
+            rsi_full[i] = (100.0 if ag > 0 else 50.0) if al <= 1e-12 else (100.0 - 100.0 / (1.0 + ag / al))
 
-        raw_p_stoch = [50.0] * n
-        for i in range(13, n):
-            lo14 = min(lows[i - 13 : i + 1])
-            hi14 = max(highs[i - 13 : i + 1])
-            raw_p_stoch[i] = 50.0 if (hi14 - lo14) < 1e-12 else ((closes[i] - lo14) / (hi14 - lo14) * 100.0)
-        p_stoch_s = _ema(raw_p_stoch, 5)
-        blend_wave = [max(1.5, min(98.5, 0.50 * mfi[i] + 0.50 * p_stoch_s[i])) for i in range(n)]
-        osc = _ema(blend_wave, 5)
+        raw_stoch = [50.0] * n
+        for i in range(27, n):
+            r_win = rsi_full[i - 13 : i + 1]
+            r_min = min(r_win)
+            r_max = max(r_win)
+            raw_stoch[i] = 50.0 if (r_max - r_min) < 1e-9 else ((rsi_full[i] - r_min) / (r_max - r_min) * 100.0)
+        stoch_k = [50.0] * n
+        stoch_d = [50.0] * n
+        for i in range(29, n):
+            stoch_k[i] = (raw_stoch[i] + raw_stoch[i - 1] + raw_stoch[i - 2]) / 3.0
+        for i in range(31, n):
+            stoch_d[i] = (stoch_k[i] + stoch_k[i - 1] + stoch_k[i - 2]) / 3.0
 
-        # 8. Confirmed structural pivot lows & highs for Multi-Oscillator Divergences
-        p_lows: list[tuple[int, float, float, float, float]] = []
-        p_highs: list[tuple[int, float, float, float, float]] = []
-        for i in range(38, n - 2):
-            oi = osc[i]
-            is_l = True
-            is_h = True
-            for j in range(i - 3, i + 3):
-                if j == i:
-                    continue
-                if osc[j] <= oi:
-                    is_l = False
-                if osc[j] >= oi:
-                    is_h = False
-            if is_l:
-                p_lows.append((i, oi, rsi_full[i], macd_h[i], min(lows[max(0, i - 1) : i + 2])))
-            if is_h:
-                p_highs.append((i, oi, rsi_full[i], macd_h[i], max(highs[max(0, i - 1) : i + 2])))
+        # Candle volume delta proxy
+        bar_delta = [
+            ((2.0 * closes[i] - highs[i] - lows[i]) / max(highs[i] - lows[i], 1e-12)) * vols[i]
+            for i in range(n)
+        ]
 
-        # 9. RinSignal Pro v80: Fast Early-Entry 4-Pillar Reliable Engine (exact JS parity)
+        # 5. Fast Composite 0..100 Oscillator Wave (StochRSI + Squeeze Momentum + ADX DI±, EMA3)
+        raw_wave = [50.0] * n
+        for i in range(31, n):
+            a_i = max(atr[i], 1e-9)
+            norm_sqz = max(2.0, min(98.0, 50.0 + (sqz_mom[i] / (a_i * 2.2)) * 28.0))
+            norm_di = max(2.0, min(98.0, 50.0 + (dip_arr[i] - dim_arr[i]) * 1.15))
+            raw_wave[i] = max(1.5, min(98.5, 0.40 * stoch_k[i] + 0.35 * norm_sqz + 0.25 * norm_di))
+        osc = _ema(raw_wave, 3)
+
+        # 6. RinSignal Pro v82: Unified 5-Factor Signal Engine (exact JS parity)
         last_long_bar = -999
         last_short_bar = -999
         last_any_bar = -999
         latest_sig: dict[str, Any] | None = None
 
-        for i in range(60, n):
+        for i in range(35, n):
             c = closed[i]
             c_open, c_high, c_low, c_close = opens[i], highs[i], lows[i], closes[i]
             a_i = max(atr[i], 1e-9)
-            if (a_i / max(c_close, 1e-9)) < 0.0005:
+            if (a_i / max(c_close, 1e-9)) < 0.0004:
                 continue
-            hi20 = max(highs[i - 20 : i + 1])
-            lo20 = min(lows[i - 20 : i + 1])
-            if (hi20 - lo20) < a_i * 3.0:
+            hi16 = max(highs[i - 16 : i + 1])
+            lo16 = min(lows[i - 16 : i + 1])
+            if (hi16 - lo16) < a_i * 2.4:
                 continue
 
-            rng = max(c_high - c_low, 1e-12)
-            close_pos = (c_close - c_low) / rng
-            body_ratio = abs(c_close - c_open) / rng
+            # Factor 1: Price x OI Crossover
+            has_oi = (p_oi_diff[i] is not None) and (p_oi_diff[i - 1] is not None)
+            oi_cross_up = False
+            oi_cross_dn = False
+            oi_near_up = False
+            oi_near_dn = False
+            if has_oi:
+                d_cur = p_oi_diff[i]
+                d_prev = p_oi_diff[i - 1]
+                assert d_cur is not None and d_prev is not None
+                for k in range(max(1, i - 3), i + 1):
+                    dk = p_oi_diff[k]
+                    dkp = p_oi_diff[k - 1]
+                    if dk is not None and dkp is not None:
+                        if dk > 0.0 and dkp <= 0.0 and d_cur > d_prev:
+                            oi_cross_up = True
+                        if dk < 0.0 and dkp >= 0.0 and d_cur < d_prev:
+                            oi_cross_dn = True
+                if d_cur > d_prev and d_prev <= 0.12 and d_cur >= -0.06 and (d_cur - d_prev) >= 0.06:
+                    oi_near_up = True
+                if d_cur < d_prev and d_prev >= -0.12 and d_cur <= 0.06 and (d_prev - d_cur) >= 0.06:
+                    oi_near_dn = True
 
-            min_osc6 = min(osc[i - 6 : i + 1])
-            max_osc6 = max(osc[i - 6 : i + 1])
-            min_rsi6 = min(rsi_full[i - 6 : i + 1])
-            max_rsi6 = max(rsi_full[i - 6 : i + 1])
-            min_cci5 = min(cci[i - 4 : i + 1])
-            max_cci5 = max(cci[i - 4 : i + 1])
-            min_z5 = min(bb_z[i - 4 : i + 1])
-            max_z5 = max(bb_z[i - 4 : i + 1])
+            # Factor 2: ADX (DI+ / DI-) Peak-Narrowing + Crossover + Rapid Snap
+            sp = [dip_arr[k] - dim_arr[k] for k in range(i - 12, i + 1)]
+            cur_sp = sp[-1]
+            prev_sp = sp[-2]
+
+            max_pos_sp = max(sp[:-1])
+            peak_pos_idx = max(k for k in range(len(sp) - 1) if sp[k] == max_pos_sp)
+            adx_narrow_s = (
+                max_pos_sp >= 14.0
+                and peak_pos_idx >= len(sp) - 4
+                and cur_sp < prev_sp
+                and (max_pos_sp - cur_sp) >= 1.2
+            )
+
+            min_neg_sp = min(sp[:-1])
+            peak_neg_idx = max(k for k in range(len(sp) - 1) if sp[k] == min_neg_sp)
+            adx_narrow_l = (
+                (-min_neg_sp) >= 14.0
+                and peak_neg_idx >= len(sp) - 4
+                and cur_sp > prev_sp
+                and (cur_sp - min_neg_sp) >= 1.2
+            )
+
+            adx_cross_l = any((dip_arr[k] - dim_arr[k]) > 0.0 and (dip_arr[k - 1] - dim_arr[k - 1]) <= 0.0 for k in range(i - 2, i + 1)) and cur_sp > prev_sp
+            adx_cross_s = any((dip_arr[k] - dim_arr[k]) < 0.0 and (dip_arr[k - 1] - dim_arr[k - 1]) >= 0.0 for k in range(i - 2, i + 1)) and cur_sp < prev_sp
+
+            adx_snap_l = (prev_sp <= -4.0 and cur_sp >= -3.5 and (cur_sp - prev_sp) >= 5.0)
+            adx_snap_s = (prev_sp >= 4.0 and cur_sp <= 3.5 and (prev_sp - cur_sp) >= 5.0)
+
+            adx_ok_l = adx_narrow_l or adx_cross_l or adx_snap_l
+            adx_ok_s = adx_narrow_s or adx_cross_s or adx_snap_s
+
+            # Factor 3: Squeeze Momentum
+            sqz_up = sqz_mom[i] > sqz_mom[i - 1]
+            sqz_dn = sqz_mom[i] < sqz_mom[i - 1]
+            sqz_flip_up = sqz_mom[i] > 0.0 and sqz_mom[i - 1] <= 0.0
+            sqz_flip_dn = sqz_mom[i] < 0.0 and sqz_mom[i - 1] >= 0.0
+            sqz_strong_up = sqz_up and (sqz_flip_up or sqz_mom[i] > 0.0 or sqz_mom[i - 1] > sqz_mom[i - 2] or (sqz_mom[i] - sqz_mom[i - 1]) > a_i * 0.12)
+            sqz_strong_dn = sqz_dn and (sqz_flip_dn or sqz_mom[i] < 0.0 or sqz_mom[i - 1] < sqz_mom[i - 2] or (sqz_mom[i - 1] - sqz_mom[i]) > a_i * 0.12)
+
+            # Factor 4: Stochastic RSI reversal filter
             min_stk4 = min(stoch_k[i - 3 : i + 1])
             max_stk4 = max(stoch_k[i - 3 : i + 1])
+            stoch_l = (stoch_k[i] > stoch_k[i - 1]) and (stoch_k[i] > stoch_d[i] or min_stk4 <= 35.0)
+            stoch_s = (stoch_k[i] < stoch_k[i - 1]) and (stoch_k[i] < stoch_d[i] or max_stk4 >= 65.0)
 
-            w_lo50 = min(lows[i - 50 : i + 1])
-            w_hi50 = max(highs[i - 50 : i + 1])
-            pos50 = ((c_close - w_lo50) / (w_hi50 - w_lo50)) if (w_hi50 > w_lo50) else 0.5
+            # Factor 5: RSI(14) Auxiliary Rating Booster ONLY (never blocks!)
+            min_rsi4 = min(rsi_full[i - 4 : i + 1])
+            max_rsi4 = max(rsi_full[i - 4 : i + 1])
+            rsi_boost_l = 18 if min_rsi4 <= 34.0 else (12 if min_rsi4 <= 42.0 else (6 if rsi_full[i] > rsi_full[i - 1] and rsi_full[i] <= 55.0 else 0))
+            rsi_boost_s = 18 if max_rsi4 >= 66.0 else (12 if max_rsi4 >= 58.0 else (6 if rsi_full[i] < rsi_full[i - 1] and rsi_full[i] >= 45.0 else 0))
 
-            # Strict Macro & Stacked Trend Regimes (EMA21 / EMA50 / EMA200)
-            up_macro = (ema50[i] > ema200[i]) and (ema50[i] > ema50[i - 8]) and (c_close > ema200[i])
-            dn_macro = (ema50[i] < ema200[i]) and (ema50[i] < ema50[i - 8]) and (c_close < ema200[i])
-            up_stack = up_macro and (ema21[i] > ema50[i]) and (ema21[i] > ema21[i - 5]) and (adx_arr[i] >= 16.0)
-            dn_stack = dn_macro and (ema21[i] < ema50[i]) and (ema21[i] < ema21[i - 5]) and (adx_arr[i] >= 16.0)
+            # Fast zero-lag candle check
+            rng = max(c_high - c_low, 1e-12)
+            close_pos = (c_close - c_low) / rng
+            bull_bar = c_close > c_open and close_pos >= 0.48 and bar_delta[i] >= 0.0
+            bear_bar = c_close < c_open and close_pos <= 0.52 and bar_delta[i] <= 0.0
 
-            # Vertical Crash / Vertical Pump Velocity Guard (eliminates falling knives)
-            ema_gap_l = (ema21[i] - ema8[i]) / a_i
-            ema_gap_s = (ema8[i] - ema21[i]) / a_i
-            crash_l = (adx_arr[i] > 30.0 and adx_arr[i] > adx_arr[i - 1] and dim_arr[i] > dip_arr[i] + 7.0) or (ema_gap_l > 2.3)
-            crash_s = (adx_arr[i] > 30.0 and adx_arr[i] > adx_arr[i - 1] and dip_arr[i] > dim_arr[i] + 7.0) or (ema_gap_s > 2.3)
-
-            # Fast Early-Entry Trigger (EMA5 reclaim + prev-body break + instant RSI/MACD turn + 0-lag strong engulfing)
-            min_low3_prev = min(lows[i - 3 : i])
-            min_low4 = min(min_low3_prev, c_low)
-            max_high3_prev = max(highs[i - 3 : i])
-            max_high4 = max(max_high3_prev, c_high)
-
-            prev_body_hi = max(opens[i - 1], closes[i - 1])
-            prev_body_lo = min(opens[i - 1], closes[i - 1])
-            hl_l = (c_low > min_low3_prev) or (close_pos >= 0.68 and c_close > highs[i - 1] and (c_close - c_low) <= a_i * 1.9)
-            hl_s = (c_high < max_high3_prev) or (close_pos <= 0.32 and c_close < lows[i - 1] and (c_high - c_close) <= a_i * 1.9)
-
-            cp_ok_l = (close_pos >= 0.56) or (close_pos >= 0.505 and body_ratio >= 0.48)
-            cp_ok_s = (close_pos <= 0.44) or (close_pos <= 0.495 and body_ratio >= 0.48)
-
-            bos_l = (
-                c_close > c_open
-                and cp_ok_l
-                and bar_delta[i] > 0
-                and c_close > ema5[i]
-                and c_close > prev_body_hi
-                and hl_l
-                and rsi_full[i] > rsi_full[i - 1]
-                and macd_h[i] > macd_h[i - 1]
-                and (c_close - min_low4) <= a_i * 2.25
-            )
-            bos_s = (
-                c_close < c_open
-                and cp_ok_s
-                and bar_delta[i] < 0
-                and c_close < ema5[i]
-                and c_close < prev_body_lo
-                and hl_s
-                and rsi_full[i] < rsi_full[i - 1]
-                and macd_h[i] < macd_h[i - 1]
-                and (max_high4 - c_close) <= a_i * 2.25
-            )
-
-            # ---- RELIABLE EARLY LONG ----
-            if (i - last_long_bar) >= 12 and (i - last_any_bar) >= 6:
-                p1_trend = False
-                p2_ext = False
-                p3_div = False
-                if bos_l:
-                    p1_trend = (
-                        up_macro
-                        and min_osc6 <= 36.0
-                        and osc[i] <= 48.0
-                        and min_cci5 <= -95.0
-                        and (stoch_k[i] > stoch_d[i] or stoch_k[i] > stoch_k[i - 1])
-                    )
-                    p2_ext = (
-                        (not crash_l)
-                        and min_osc6 <= 28.0
-                        and min_rsi6 <= 34.0
-                        and min_cci5 <= -145.0
-                        and min_z5 <= -1.80
-                    )
-
-                    cur_low = min(lows[i - 5 : i + 1])
-                    cur_osc_l = min(osc[i - 5 : i + 1])
-                    cur_macd_l = min(macd_h[i - 5 : i + 1])
-                    div_pv = None
-                    for pi, pv, _prsi, pm, p_price in reversed(p_lows):
-                        gap = i - pi
-                        if gap < 6:
-                            continue
-                        if gap > 85:
-                            break
-                        if cur_low <= p_price * 1.003 and cur_osc_l >= pv + 2.5 and cur_macd_l > pm and (pv <= 30.0 or cur_osc_l <= 30.0):
-                            div_pv = pv
-                            break
-
-                    p3_div = (
-                        (not crash_l)
-                        and (div_pv is not None)
-                        and min_osc6 <= 30.0
-                        and min_rsi6 <= 37.0
-                        and min_z5 <= -1.35
-                        and pos50 <= 0.38
-                    )
-
-                # Pillar 4: Early Stacked-Trend Pullback right off EMA21 (0-lag entry!)
-                p4_e21 = (
-                    (not (p1_trend or p2_ext or p3_div))
-                    and up_stack
-                    and pos50 <= 0.78
-                    and min(lows[i - 2 : i + 1]) <= ema21[i] * 1.003
-                    and c_close > ema21[i]
-                    and c_close > ema5[i]
-                    and c_close > c_open
-                    and close_pos >= 0.60
-                    and bar_delta[i] > 0
-                    and c_close > prev_body_hi
-                    and min_stk4 <= 25.0
-                    and stoch_k[i] > stoch_k[i - 1]
-                    and rsi_full[i] > rsi_full[i - 1]
-                    and macd_h[i] > macd_h[i - 1]
-                    and min_osc6 <= 46.0
-                    and (c_close - min_low4) <= a_i * 1.85
+            # ---- LONG ----
+            if bull_bar and sqz_up and stoch_l and (i - last_long_bar) >= 9 and (i - last_any_bar) >= 4:
+                oi_ok_l = oi_cross_up or oi_near_up
+                oi_rising = (not has_oi) or (p_oi_diff[i] > p_oi_diff[i - 1])  # type: ignore[operator]
+                fire_l = (
+                    (oi_ok_l and adx_ok_l)
+                    or (oi_cross_up and sqz_strong_up and cur_sp > prev_sp)
+                    or (adx_ok_l and (sqz_flip_up or (sqz_strong_up and oi_rising)))
                 )
-
-                if p1_trend or p2_ext or p3_div or p4_e21:
+                if fire_l:
+                    score = 0
+                    tags: list[str] = []
+                    if oi_cross_up:
+                        score += 34
+                        tags.append("OI×")
+                    elif oi_near_up:
+                        score += 22
+                        tags.append("OI~")
+                    if adx_cross_l:
+                        score += 28
+                        tags.append("DI×")
+                    elif adx_snap_l:
+                        score += 26
+                        tags.append("DI→×")
+                    elif adx_narrow_l:
+                        score += 26
+                        tags.append("DI-Peak")
+                    if sqz_flip_up:
+                        score += 22
+                        tags.append("SQZ0↑")
+                    elif sqz_strong_up:
+                        score += 18
+                        tags.append("SQZ+")
+                    else:
+                        score += 12
+                    score += 16  # StochRSI
+                    rsi_boosted = rsi_boost_l >= 12
+                    final_score = min(99, max(58, score + rsi_boost_l))
+                    if rsi_boosted:
+                        tags.append("RSI★")
                     last_long_bar = i
                     last_any_bar = i
                     latest_sig = {
                         "side": "long",
                         "bar_idx": i,
                         "bar_age": (n - 1) - i,
-                        "time": int(c["time"]),
+                        "time": times[i],
                         "price": c_close,
                         "osc_val": round(osc[i], 1),
-                        "is_div": bool(p3_div),
+                        "is_div": rsi_boosted,
+                        "rsi_boosted": rsi_boosted,
+                        "score": final_score,
+                        "reasons": "+".join(tags),
                     }
                     continue
 
-            # ---- RELIABLE EARLY SHORT ----
-            if (i - last_short_bar) >= 12 and (i - last_any_bar) >= 6:
-                p1_trend = False
-                p2_ext = False
-                p3_div = False
-                if bos_s:
-                    p1_trend = (
-                        dn_macro
-                        and max_osc6 >= 64.0
-                        and osc[i] >= 52.0
-                        and max_cci5 >= 95.0
-                        and (stoch_k[i] < stoch_d[i] or stoch_k[i] < stoch_k[i - 1])
-                    )
-                    p2_ext = (
-                        (not crash_s)
-                        and max_osc6 >= 72.0
-                        and max_rsi6 >= 66.0
-                        and max_cci5 >= 145.0
-                        and max_z5 >= 1.80
-                    )
-
-                    cur_high = max(highs[i - 5 : i + 1])
-                    cur_osc_h = max(osc[i - 5 : i + 1])
-                    cur_macd_h = max(macd_h[i - 5 : i + 1])
-                    div_pv = None
-                    for pi, pv, _prsi, pm, p_price in reversed(p_highs):
-                        gap = i - pi
-                        if gap < 6:
-                            continue
-                        if gap > 85:
-                            break
-                        if cur_high >= p_price * 0.997 and cur_osc_h <= pv - 2.5 and cur_macd_h < pm and (pv >= 70.0 or cur_osc_h >= 70.0):
-                            div_pv = pv
-                            break
-
-                    p3_div = (
-                        (not crash_s)
-                        and (div_pv is not None)
-                        and max_osc6 >= 70.0
-                        and max_rsi6 >= 63.0
-                        and max_z5 >= 1.35
-                        and pos50 >= 0.62
-                    )
-
-                p4_e21 = (
-                    (not (p1_trend or p2_ext or p3_div))
-                    and dn_stack
-                    and pos50 >= 0.22
-                    and max(highs[i - 2 : i + 1]) >= ema21[i] * 0.997
-                    and c_close < ema21[i]
-                    and c_close < ema5[i]
-                    and c_close < c_open
-                    and close_pos <= 0.40
-                    and bar_delta[i] < 0
-                    and c_close < prev_body_lo
-                    and max_stk4 >= 75.0
-                    and stoch_k[i] < stoch_k[i - 1]
-                    and rsi_full[i] < rsi_full[i - 1]
-                    and macd_h[i] < macd_h[i - 1]
-                    and max_osc6 >= 54.0
-                    and (max_high4 - c_close) <= a_i * 1.85
+            # ---- SHORT ----
+            if bear_bar and sqz_dn and stoch_s and (i - last_short_bar) >= 9 and (i - last_any_bar) >= 4:
+                oi_ok_s = oi_cross_dn or oi_near_dn
+                oi_falling = (not has_oi) or (p_oi_diff[i] < p_oi_diff[i - 1])  # type: ignore[operator]
+                fire_s = (
+                    (oi_ok_s and adx_ok_s)
+                    or (oi_cross_dn and sqz_strong_dn and cur_sp < prev_sp)
+                    or (adx_ok_s and (sqz_flip_dn or (sqz_strong_dn and oi_falling)))
                 )
-
-                if p1_trend or p2_ext or p3_div or p4_e21:
+                if fire_s:
+                    score = 0
+                    tags = []
+                    if oi_cross_dn:
+                        score += 34
+                        tags.append("OI×")
+                    elif oi_near_dn:
+                        score += 22
+                        tags.append("OI~")
+                    if adx_cross_s:
+                        score += 28
+                        tags.append("DI×")
+                    elif adx_snap_s:
+                        score += 26
+                        tags.append("DI→×")
+                    elif adx_narrow_s:
+                        score += 26
+                        tags.append("DI-Peak")
+                    if sqz_flip_dn:
+                        score += 22
+                        tags.append("SQZ0↓")
+                    elif sqz_strong_dn:
+                        score += 18
+                        tags.append("SQZ-")
+                    else:
+                        score += 12
+                    score += 16  # StochRSI
+                    rsi_boosted = rsi_boost_s >= 12
+                    final_score = min(99, max(58, score + rsi_boost_s))
+                    if rsi_boosted:
+                        tags.append("RSI★")
                     last_short_bar = i
                     last_any_bar = i
                     latest_sig = {
                         "side": "short",
                         "bar_idx": i,
                         "bar_age": (n - 1) - i,
-                        "time": int(c["time"]),
+                        "time": times[i],
                         "price": c_close,
                         "osc_val": round(osc[i], 1),
-                        "is_div": bool(p3_div),
+                        "is_div": rsi_boosted,
+                        "rsi_boosted": rsi_boosted,
+                        "score": final_score,
+                        "reasons": "+".join(tags),
                     }
 
         return {
-            "latest_closed_ts": int(closed[-1]["time"]),
+            "latest_closed_ts": times[-1],
             "osc_last": round(osc[-1], 1),
             "signal": latest_sig,
         }

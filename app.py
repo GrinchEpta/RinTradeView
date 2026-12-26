@@ -812,14 +812,17 @@ class RadarServer:
                                 continue
                             eng = await self.get_engine(sym, exchange=ex)
                             candles = await eng.feed.ensure_klines("futures", tf)
-                            if not candles or len(candles) < 62:
+                            if not candles or len(candles) < 40:
                                 continue
                             closed_ts = int(candles[-2]["time"])
                             cached = eng.rinsig_alert_cache.get(tf)
                             if cached and cached[1] == closed_ts:
                                 rinsig_by_target[(ex, sym, tf)] = cached[2]
                             else:
-                                rs_res = await asyncio.to_thread(eng.analyzer.compute_rinsignal_pro, list(candles))
+                                oi_series_rs = await eng.feed.ensure_oi_history(tf)
+                                rs_res = await asyncio.to_thread(
+                                    eng.analyzer.compute_rinsignal_pro, list(candles), list(oi_series_rs or [])
+                                )
                                 eng.rinsig_alert_cache[tf] = (now_rs, closed_ts, rs_res)
                                 rinsig_by_target[(ex, sym, tf)] = rs_res
 
@@ -846,7 +849,7 @@ class RadarServer:
                                     closed_candles = candles[:-1]
                                     ref_px = float(closed_candles[-1]["close"])
                                     oi_chart = eng.analyzer.compute_oi_chart(closed_candles, oi_series, ref_px)
-                                    rinsig = eng.analyzer.compute_rinsignal_pro(candles)
+                                    rinsig = eng.analyzer.compute_rinsignal_pro(candles, oi_series)
                                     try:
                                         news_payload = (
                                             await asyncio.wait_for(
@@ -1080,7 +1083,7 @@ class RadarServer:
 
         fut_price = float(eng.feed.fut_ticker.get("price") or candles[-1]["close"])
         oi_chart = eng.analyzer.compute_oi_chart(candles, oi_series, fut_price)
-        rinsig = eng.analyzer.compute_rinsignal_pro(candles)
+        rinsig = eng.analyzer.compute_rinsignal_pro(candles, oi_series)
         try:
             news_payload = (
                 await asyncio.wait_for(self.news.get_news_bundle(self._http_session, symbol=eng.symbol), timeout=4.0)

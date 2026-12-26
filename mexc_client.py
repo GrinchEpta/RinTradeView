@@ -1108,7 +1108,7 @@ class MexcFeedManager:
         async def fetch_binance() -> dict[int, float]:
             rows = await self._get_json(
                 "https://fapi.binance.com/futures/data/openInterestHist",
-                {"symbol": self.ext_symbol, "period": bin_tf, "limit": 200},
+                {"symbol": self.ext_symbol, "period": bin_tf, "limit": 500},
             )
             out: dict[int, float] = {}
             for r in rows or []:
