@@ -990,17 +990,23 @@ class MarketAnalyzer:
         if not combined:
             return {"min_price": _round_px(min_p, cur_p), "max_price": _round_px(max_p, cur_p), "max_usd": 0.0, "levels": []}
 
-        max_score = max(x["score"] for x in combined) or 1.0
+        # Normalize EACH side (below price & above price) independently so lower magnets aren't crushed by a huge ATH peak!
+        max_ask_score = max((x["score"] for x in ask_mags), default=1.0) or 1.0
+        max_bid_score = max((x["score"] for x in bid_mags), default=1.0) or 1.0
+        max_score = max(max_ask_score, max_bid_score, 1.0)
         target_top_usd = max(oi_usd * 0.015, 12_000_000.0) if oi_usd > 0 else 10_000_000.0
 
-        # Mark ONLY the #1/#2 strongest magnets on each side as primary golden targets (`is_primary`)
+        # Mark top 2 magnets on EACH side as primary golden targets
         top_ask_px = {x["price"] for x in ask_mags[:2]}
         top_bid_px = {x["price"] for x in bid_mags[:2]}
 
         levels: list[dict[str, Any]] = []
         for m in sorted(combined, key=lambda x: x["price"]):
-            inten = _clamp((m["score"] / max_score) ** 0.65, 0.25, 1.0)
-            est_usd = (m["score"] / max_score) * target_top_usd
+            side_max = max_bid_score if m["side"] == "bid" else max_ask_score
+            # Blend 70% side-relative + 30% global-relative so BOTH sides stay clearly visible while preserving true dominance!
+            rel = 0.70 * (m["score"] / side_max) + 0.30 * (m["score"] / max_score)
+            inten = _clamp(rel ** 0.60, 0.35, 1.0)
+            est_usd = (0.55 * (m["score"] / side_max) + 0.45 * (m["score"] / max_score)) * target_top_usd
             is_primary = (m["price"] in top_ask_px) or (m["price"] in top_bid_px)
             levels.append({
                 "price": _round_px(m["price"], cur_p),
@@ -1008,7 +1014,7 @@ class MarketAnalyzer:
                 "usd": round(est_usd, 0),
                 "usd_fmt": _format_usd(est_usd),
                 "intensity": round(inten, 3),
-                "is_wall": is_primary or inten >= 0.58,
+                "is_wall": is_primary or inten >= 0.52,
                 "is_primary": is_primary,
                 "unswept": bool(m["unswept"]),
             })
