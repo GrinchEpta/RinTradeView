@@ -56,11 +56,15 @@ BINANCE_SPOT_BASES = (
     "https://data-api.binance.vision",
     "https://api.binance.com",
 )
-BINANCE_FWS_URLS = (
-    "wss://fstream.binance.com/stream",
-    "wss://fstream3.binance.com/stream",
+BINANCE_FWS_PUBLIC_URLS = (
+    "wss://fstream.binance.com/public/stream",
+    "wss://fstream3.binance.com/public/stream",
 )
-BINANCE_FWS = BINANCE_FWS_URLS[0]
+BINANCE_FWS_MARKET_URLS = (
+    "wss://fstream.binance.com/market/stream",
+    "wss://fstream3.binance.com/market/stream",
+)
+BINANCE_FWS = BINANCE_FWS_PUBLIC_URLS[0]
 BINANCE_SWS = "wss://stream.binance.com:9443/stream"
 BINANCE_WS_API = "wss://ws-api.binance.com:443/ws-api/v3"
 BINANCE_WS_FAPI = "wss://ws-fapi.binance.com/ws-fapi/v1"
@@ -403,6 +407,8 @@ class BinanceFeedManager:
         self._tasks: list[asyncio.Task] = []
 
         self.fut_ws_connected = False
+        self._fut_depth_ws_ok = False
+        self._fut_market_ws_ok = False
         self.spot_ws_connected = False
         self.last_fut_update: float = 0.0
         self.last_spot_update: float = 0.0
@@ -511,7 +517,8 @@ class BinanceFeedManager:
         await self._bootstrap(initial_tf=initial_tf)
 
         self._tasks = [
-            asyncio.create_task(self._fut_ws_loop(), name=f"bn_fws_{self.base}"),
+            asyncio.create_task(self._fut_ws_loop(), name=f"bn_fws_pub_{self.base}"),
+            asyncio.create_task(self._fut_market_ws_loop(), name=f"bn_fws_mkt_{self.base}"),
             asyncio.create_task(self._reconcile_rest_loop(), name=f"bn_rec_{self.base}"),
         ]
         if self.has_spot:
@@ -679,6 +686,7 @@ class BinanceFeedManager:
         self.spot_ticker["low_24h"] = float(t.get("lowPrice") or t.get("l") or p)
         self.spot_ticker["volume_24h_usd"] = round(float(t.get("quoteVolume") or t.get("q") or 0.0), 0)
         self.last_spot_update = time.time()
+        self._update_live_candle("spot", p, 0.0)
         self.state_version += 1
 
     async def _fetch_funding_and_oi(self) -> None:
@@ -867,6 +875,7 @@ class BinanceFeedManager:
             else:
                 self.spot_ticker["price"] = p
                 self.last_spot_update = now
+                self._update_live_candle("spot", p, usd)
             self.state_version += 1
             if ev and self.on_event:
                 self.on_event(ev)
@@ -1317,21 +1326,16 @@ class BinanceFeedManager:
         self.liquidations.append({"ts": ts, "side": side, "price": price, "usd": round(usd, 0), "src": "BINANCE"})
 
     # ------------------------------------------------------------------
-    # Live Binance Futures & Spot WebSocket Loops + Self-Healing Reconcile
+    # Live Binance Futures (/public + /market) & Spot WebSocket Loops + Self-Healing Reconcile
     # ------------------------------------------------------------------
     async def _fut_ws_loop(self) -> None:
+        """Binance USDS-M Futures /public stream: real-time @depth@100ms order book diffs."""
         backoff = 1.0
         s_lo = self.bn_fut.lower()
-        streams = "/".join([
-            f"{s_lo}@depth@100ms",
-            f"{s_lo}@aggTrade",
-            f"{s_lo}@markPrice@1s",
-            f"{s_lo}@ticker",
-            f"{s_lo}@forceOrder",
-        ])
+        streams = f"{s_lo}@depth@100ms"
         ws_idx = 0
         while self._running:
-            url = f"{BINANCE_FWS_URLS[ws_idx % len(BINANCE_FWS_URLS)]}?streams={streams}"
+            url = f"{BINANCE_FWS_PUBLIC_URLS[ws_idx % len(BINANCE_FWS_PUBLIC_URLS)]}?streams={streams}"
             try:
                 assert self.session is not None
                 async with self.session.ws_connect(
@@ -1340,6 +1344,7 @@ class BinanceFeedManager:
                     compress=0,
                     max_msg_size=8 * 1024 * 1024,
                 ) as ws:
+                    self._fut_depth_ws_ok = True
                     self.fut_ws_connected = True
                     self.last_error = ""
                     backoff = 1.0
@@ -1361,7 +1366,56 @@ class BinanceFeedManager:
                                     is_fut=True,
                                     is_snapshot=False,
                                 )
-                            elif stream.endswith("@aggTrade"):
+                        elif msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
+                            break
+            except asyncio.CancelledError:
+                break
+            except Exception as exc:
+                ws_idx += 1
+                self.last_error = f"Binance FUT Public WS: {exc}"
+                logger.warning("Binance FUT Public WS (%s) reconnecting: %s", self.bn_fut, exc)
+            finally:
+                self._fut_depth_ws_ok = False
+                self.fut_ws_connected = self._fut_depth_ws_ok or self._fut_market_ws_ok
+            if self._running:
+                await asyncio.sleep(backoff)
+                backoff = min(backoff * 1.8, 15.0)
+
+    async def _fut_market_ws_loop(self) -> None:
+        """Binance USDS-M Futures /market stream: live @aggTrade, @ticker, @markPrice@1s & @forceOrder."""
+        backoff = 1.0
+        s_lo = self.bn_fut.lower()
+        streams = "/".join([
+            f"{s_lo}@aggTrade",
+            f"{s_lo}@markPrice@1s",
+            f"{s_lo}@ticker",
+            f"{s_lo}@forceOrder",
+        ])
+        ws_idx = 0
+        while self._running:
+            url = f"{BINANCE_FWS_MARKET_URLS[ws_idx % len(BINANCE_FWS_MARKET_URLS)]}?streams={streams}"
+            try:
+                assert self.session is not None
+                async with self.session.ws_connect(
+                    url,
+                    heartbeat=18.0,
+                    compress=0,
+                    max_msg_size=4 * 1024 * 1024,
+                ) as ws:
+                    self._fut_market_ws_ok = True
+                    self.fut_ws_connected = True
+                    self.last_error = ""
+                    backoff = 1.0
+
+                    while self._running:
+                        msg = await asyncio.wait_for(ws.receive(), timeout=35.0)
+                        if msg.type == aiohttp.WSMsgType.TEXT:
+                            payload = _loads(msg.data)
+                            stream = str(payload.get("stream") or "")
+                            data = payload.get("data")
+                            if not data or not isinstance(data, dict):
+                                continue
+                            if stream.endswith("@aggTrade"):
                                 self._ingest_agg_trade(data, market="futures", seed=False)
                             elif stream.endswith("@markPrice@1s"):
                                 fr = data.get("r")
@@ -1384,10 +1438,11 @@ class BinanceFeedManager:
                 break
             except Exception as exc:
                 ws_idx += 1
-                self.last_error = f"Binance FUT WS: {exc}"
-                logger.warning("Binance FUT WS (%s) reconnecting: %s", self.bn_fut, exc)
+                self.last_error = f"Binance FUT Market WS: {exc}"
+                logger.warning("Binance FUT Market WS (%s) reconnecting: %s", self.bn_fut, exc)
             finally:
-                self.fut_ws_connected = False
+                self._fut_market_ws_ok = False
+                self.fut_ws_connected = self._fut_depth_ws_ok or self._fut_market_ws_ok
             if self._running:
                 await asyncio.sleep(backoff)
                 backoff = min(backoff * 1.8, 15.0)
@@ -1467,7 +1522,7 @@ class BinanceFeedManager:
                 await self._fetch_depth_rest(preserve_ws_inner=bool(self.fut_ws_connected and self._fut_bid_map))
                 if tick_n % 2 == 0:
                     await self._fetch_funding_and_oi()
-                if not self.fut_ws_connected:
+                if not self._fut_market_ws_ok:
                     await self._fetch_tickers()
             except asyncio.CancelledError:
                 break
