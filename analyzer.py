@@ -776,8 +776,8 @@ class MarketAnalyzer:
         bid_buckets: dict[float, dict[str, float]] = {}
         ask_buckets: dict[float, dict[str, float]] = {}
 
-        # Scan full +/- 8.5% so we capture big limit walls sitting inside deeper S/R zones
-        max_range = current_price * 0.085
+        # Scan deep +/- 65% so we capture far-out resting whale limit walls as well as inner liquidity
+        max_range = current_price * 0.65
         near_range = current_price * 0.025
 
         near_bid_total = 0.0
@@ -857,17 +857,17 @@ class MarketAnalyzer:
             max((c for c in all_clusters if c["side"] == "ask"), key=lambda x: x["total_usd"], default=None)
         )
 
-        # Keep top near-price clusters + top deep clusters across +/-8.5%
+        # Keep top near-price clusters + top deep clusters across +/-65%
         deep_bids = sorted(
             [c for c in all_clusters if c["side"] == "bid" and abs(c["dist_pct"]) > 2.6],
             key=lambda x: x["total_usd"],
             reverse=True,
-        )[:25]
+        )[:45]
         deep_asks = sorted(
             [c for c in all_clusters if c["side"] == "ask" and abs(c["dist_pct"]) > 2.6],
             key=lambda x: x["total_usd"],
             reverse=True,
-        )[:25]
+        )[:45]
 
         selected = sorted(
             near_bids[:18] + near_asks[:18] + deep_bids + deep_asks,
@@ -886,6 +886,138 @@ class MarketAnalyzer:
             "bid_total_fmt": _format_usd(near_bid_total),
             "ask_total_fmt": _format_usd(near_ask_total),
             "step": step,
+        }
+
+    # ------------------------------------------------------------------
+    # Full-Range Macro Liquidity Density Profile (e.g. $28,000 .. $110,000+ on BTC)
+    # Combines 2.5+ years of daily Volume Nodes + Rejection Wicks + Swing Liquidity Pools
+    # ------------------------------------------------------------------
+    def compute_macro_liquidity_profile(
+        self,
+        daily_candles: list[dict[str, Any]],
+        current_price: float,
+        oi_usd: float = 0.0,
+    ) -> dict[str, Any]:
+        if not daily_candles or len(daily_candles) < 20:
+            return {"min_price": 0.0, "max_price": 0.0, "max_usd": 0.0, "levels": []}
+
+        cur_p = float(current_price or daily_candles[-1].get("close") or 0.0)
+        if cur_p <= 0:
+            return {"min_price": 0.0, "max_price": 0.0, "max_usd": 0.0, "levels": []}
+
+        lows = [float(c["low"]) for c in daily_candles if float(c.get("low") or 0) > 0]
+        highs = [float(c["high"]) for c in daily_candles if float(c.get("high") or 0) > 0]
+        if not lows or not highs:
+            return {"min_price": 0.0, "max_price": 0.0, "max_usd": 0.0, "levels": []}
+
+        raw_lo = min(lows)
+        raw_hi = max(highs)
+        # Always cover the entire multi-year historical range AND at least 0.45x .. 2.30x around live price (e.g. $22k..$115k on BTC!)
+        min_p = max(cur_p * 0.15, min(raw_lo * 0.94, cur_p * 0.45))
+        max_p = max(raw_hi * 1.06, cur_p * 2.30)
+        span = max(max_p - min_p, cur_p * 0.25)
+
+        n_bins = 160
+        step = span / n_bins
+        vol_bins = np.zeros(n_bins, dtype=np.float64)
+        wick_bins = np.zeros(n_bins, dtype=np.float64)
+        n_bars = len(daily_candles)
+
+        for idx, c in enumerate(daily_candles):
+            o = float(c["open"])
+            h = float(c["high"])
+            l = float(c["low"])
+            cl = float(c["close"])
+            v = max(float(c.get("volume") or 0.0), 0.0)
+            if h <= 0 or l <= 0 or v <= 0:
+                continue
+            rec_w = 0.45 + 0.55 * (idx / max(1, n_bars - 1))
+            b_lo = max(0, min(n_bins - 1, int((l - min_p) / step)))
+            b_hi = max(0, min(n_bins - 1, int((h - min_p) / step)))
+            cnt = max(1, b_hi - b_lo + 1)
+            vol_bins[b_lo : b_hi + 1] += (v * rec_w) / cnt
+
+            # Extra weight on rejection wicks (resting institutional limit walls absorbing aggressive market flow)
+            body_hi = max(o, cl)
+            body_lo = min(o, cl)
+            rng = max(h - l, 1e-12)
+            up_wick = (h - body_hi) / rng
+            dn_wick = (body_lo - l) / rng
+            if up_wick >= 0.22:
+                w_idx = max(0, min(n_bins - 1, int(((h + body_hi) * 0.5 - min_p) / step)))
+                wick_bins[w_idx] += v * rec_w * (0.45 + up_wick)
+            if dn_wick >= 0.22:
+                w_idx = max(0, min(n_bins - 1, int(((l + body_lo) * 0.5 - min_p) / step)))
+                wick_bins[w_idx] += v * rec_w * (0.45 + dn_wick)
+
+            # Local 14-day swing highs & lows (resting stop-loss / institutional liquidity magnets)
+            if 6 <= idx < n_bars - 6:
+                win_h = max(float(daily_candles[k]["high"]) for k in range(idx - 6, idx + 7))
+                win_l = min(float(daily_candles[k]["low"]) for k in range(idx - 6, idx + 7))
+                if h >= win_h:
+                    s_idx = max(0, min(n_bins - 1, int((h - min_p) / step)))
+                    wick_bins[s_idx] += v * rec_w * 0.95
+                if l <= win_l:
+                    s_idx = max(0, min(n_bins - 1, int((l - min_p) / step)))
+                    wick_bins[s_idx] += v * rec_w * 0.95
+
+        # Add macro psychological round-number liquidity nodes across [min_p .. max_p] (e.g. $28k, $30k, $40k, ..., $100k, $110k)
+        pos_vols = vol_bins[vol_bins > 0]
+        med_v = float(np.median(pos_vols)) if pos_vols.size else max(oi_usd * 0.05, 1_000_000.0)
+        major_step = _nice_step(span / 18.0)
+        if major_step > 0:
+            rp = math.ceil(min_p / major_step) * major_step
+            while rp <= max_p:
+                r_idx = int((rp - min_p) / step)
+                if 0 <= r_idx < n_bins:
+                    is_super_round = abs((rp / (major_step * 2.0)) - round(rp / (major_step * 2.0))) < 0.02
+                    wick_bins[r_idx] += med_v * (0.90 if is_super_round else 0.44)
+                rp += major_step
+
+        combined = vol_bins * 0.62 + wick_bins * 1.15
+        smooth = np.copy(combined)
+        for i in range(1, n_bins - 1):
+            smooth[i] = combined[i - 1] * 0.16 + combined[i] * 0.68 + combined[i + 1] * 0.16
+
+        pos_s = smooth[smooth > 0]
+        if pos_s.size == 0:
+            return {"min_price": _round_px(min_p, cur_p), "max_price": _round_px(max_p, cur_p), "max_usd": 0.0, "levels": []}
+
+        p96 = float(np.percentile(pos_s, 96.0))
+        max_raw = max(p96, float(np.max(smooth)) * 0.80, 1.0)
+        target_top_usd = max(oi_usd * 0.014, 10_000_000.0) if oi_usd > 0 else max(med_v * 0.04, 2_000_000.0)
+        usd_scale = target_top_usd / max_raw
+
+        levels: list[dict[str, Any]] = []
+        for i in range(n_bins):
+            val = float(smooth[i])
+            if val <= 0:
+                continue
+            inten = _clamp((val / max_raw) ** 0.76, 0.05, 1.0)
+            if inten < 0.10:
+                continue
+            px = min_p + (i + 0.5) * step
+            est_usd = val * usd_scale
+            is_local_peak = (
+                (i == 0 or smooth[i] >= smooth[i - 1])
+                and (i == n_bins - 1 or smooth[i] >= smooth[i + 1])
+            )
+            is_wall = inten >= 0.50 or (is_local_peak and inten >= 0.34)
+            levels.append({
+                "price": _round_px(px, cur_p),
+                "side": "bid" if px < cur_p else "ask",
+                "usd": round(est_usd, 0),
+                "usd_fmt": _format_usd(est_usd),
+                "intensity": round(inten, 3),
+                "is_wall": is_wall,
+            })
+
+        return {
+            "min_price": _round_px(min_p, cur_p),
+            "max_price": _round_px(max_p, cur_p),
+            "max_usd": round(target_top_usd, 0),
+            "max_usd_fmt": _format_usd(target_top_usd),
+            "levels": levels,
         }
 
     def build_live_dom(

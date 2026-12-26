@@ -818,11 +818,11 @@ class BinanceFeedManager:
             elif p > 0:
                 ask_map[p] = p * sz
 
-        # Prune ONLY extreme far-out levels (>10% from live price) or tiny outer dust — NEVER chop real deep walls!
+        # Prune ONLY extreme far-out levels (>60% below / >120% above live price) or tiny outer dust — NEVER chop real deep walls!
         ref_p = self.fut_ticker["price"] if is_fut else (self.spot_ticker["price"] or self.fut_ticker["price"])
         if ref_p and ref_p > 0:
-            lo_bound = ref_p * 0.90
-            hi_bound = ref_p * 1.10
+            lo_bound = ref_p * 0.40
+            hi_bound = ref_p * 2.25
             if len(bid_map) > 2400:
                 for k in [p for p in bid_map.keys() if p < lo_bound]:
                     bid_map.pop(k, None)

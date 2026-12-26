@@ -138,6 +138,7 @@ class SymbolEngine:
         )
         self.structure_cache: dict[tuple[str, str], dict[str, Any]] = {}
         self.liq_cache: dict[tuple[str, str, str], dict[str, Any]] = {}
+        self.macro_liq_cache: dict[str, Any] = {"ts": 0.0, "data": None}
         self.depth_view_cache: dict[str, Any] = {"ts": 0.0, "price": 0.0, "data": None}
         self.rinsig_alert_cache: dict[str, tuple[float, int, dict[str, Any]]] = {}
         self.ai_bot_alert_cache: dict[str, tuple[float, int, dict[str, Any]]] = {}
@@ -1034,6 +1035,32 @@ class RadarServer:
             content_type="application/json",
         )
 
+    async def handle_macro_liquidity(self, request: web.Request) -> web.Response:
+        """Return full-range multi-year macro liquidity density levels (e.g. $28k..$110k+ on BTC) for Orderbook HeatMap."""
+        ex = normalize_exchange(request.query.get("exchange"))
+        symbol = request.query.get("symbol", DEFAULT_SYMBOL)
+        eng = await self.get_engine(symbol, initial_tf="1h", exchange=ex)
+        now = time.time()
+        cached = eng.macro_liq_cache
+        if cached.get("data") is not None and (now - float(cached.get("ts") or 0.0)) < 600.0:
+            return web.Response(text=fast_dumps(cached["data"]), content_type="application/json")
+        daily_candles = await eng.feed.ensure_klines("futures", "1d")
+        cur_p = float(eng.feed.fut_ticker.get("price") or (daily_candles[-1]["close"] if daily_candles else 0.0))
+        oi_usd = float(eng.feed.fut_ticker.get("oi_usd") or 0.0)
+        profile = await asyncio.to_thread(
+            eng.analyzer.compute_macro_liquidity_profile,
+            list(daily_candles or []),
+            cur_p,
+            oi_usd,
+        )
+        payload = {
+            "exchange": eng.exchange,
+            "symbol": eng.symbol,
+            **profile,
+        }
+        eng.macro_liq_cache = {"ts": now, "data": payload}
+        return web.Response(text=fast_dumps(payload), content_type="application/json")
+
     async def handle_funding(self, request: web.Request) -> web.Response:
         """Return Coinglass-style Funding Rate (%) + Price history for 1m..8h for the chosen coin & exchange."""
         ex = normalize_exchange(request.query.get("exchange"))
@@ -1369,6 +1396,7 @@ def create_app() -> web.Application:
     app.router.add_get("/api/symbols", radar.handle_symbols)
     app.router.add_get("/api/state", radar.handle_state)
     app.router.add_get("/api/history", radar.handle_history)
+    app.router.add_get("/api/macro_liquidity", radar.handle_macro_liquidity)
     app.router.add_get("/api/funding", radar.handle_funding)
     app.router.add_get("/api/news", radar.handle_news)
     app.router.add_get("/api/ai/status", radar.handle_ai_status)
