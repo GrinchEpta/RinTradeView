@@ -2319,7 +2319,9 @@ class MarketAnalyzer:
             avg_v = sum(vols[i - 20 : i]) / 20.0
             vol_ratio[i] = (vols[i] / avg_v) if avg_v > 1e-12 else 1.0
 
-        # 5. Fast Composite 0..100 Oscillator Wave (StochRSI + Squeeze Momentum + ADX DI±, EMA3)
+        # 5. Fast Composite 0..100 Oscillator Wave + EMA21/EMA50 Trend Ribbon state
+        ema21 = _ema(closes, 21)
+        ema50 = _ema(closes, 50)
         raw_wave = [50.0] * n
         for i in range(31, n):
             a_i = max(atr[i], 1e-9)
@@ -2328,7 +2330,7 @@ class MarketAnalyzer:
             raw_wave[i] = max(1.5, min(98.5, 0.40 * stoch_k[i] + 0.35 * norm_sqz + 0.25 * norm_di))
         osc = _ema(raw_wave, 3)
 
-        # 6. RinSignal Pro v83: Clean Anti-Noise 5-Factor Reversal & Volume-Spike Engine (exact JS parity)
+        # 6. RinSignal Pro v84: High-Precision Anti-Doubt 5-Factor Engine (exact JS parity)
         last_long_bar = -999
         last_short_bar = -999
         last_any_bar = -999
@@ -2356,6 +2358,11 @@ class MarketAnalyzer:
             pos40 = ((c_close - w_lo40) / (w_hi40 - w_lo40)) if (w_hi40 > w_lo40) else 0.5
             dist_l = (c_close - min(lows[i - 4 : i + 1])) / a_i
             dist_s = (max(highs[i - 4 : i + 1]) - c_close) / a_i
+
+            min_osc5 = min(osc[i - 4 : i + 1])
+            max_osc5 = max(osc[i - 4 : i + 1])
+            bull_ribbon = ema21[i] > ema50[i] and c_close > ema50[i] and ema21[i] > ema21[i - 3]
+            bear_ribbon = ema21[i] < ema50[i] and c_close < ema50[i] and ema21[i] < ema21[i - 3]
 
             # Factor 1: Price x OI Crossover
             has_oi = (p_oi_diff[i] is not None) and (p_oi_diff[i - 1] is not None)
@@ -2399,7 +2406,7 @@ class MarketAnalyzer:
                 and both_turn_s
                 and (drop_s >= 3.6 or (drop_s / max(max_pos_sp, 1.0)) >= 0.14)
                 and (step_s >= 2.2 or (prev2_sp - cur_sp) >= 4.2)
-                and pos40 >= 0.56
+                and pos40 >= 0.58
             )
 
             min_neg_sp = min(sp_win[:-1])
@@ -2416,7 +2423,7 @@ class MarketAnalyzer:
                 and both_turn_l
                 and (drop_l >= 3.6 or (drop_l / max(peak_neg_val, 1.0)) >= 0.14)
                 and (step_l >= 2.2 or (cur_sp - prev2_sp) >= 4.2)
-                and pos40 <= 0.44
+                and pos40 <= 0.42
             )
 
             adx_cross_l = any((dip_arr[k] - dim_arr[k]) > 0.0 and (dip_arr[k - 1] - dim_arr[k - 1]) <= 0.0 for k in range(i - 1, i + 1)) and cur_sp > prev_sp and (cur_sp - prev_sp) >= 2.5
@@ -2453,13 +2460,14 @@ class MarketAnalyzer:
             bull_bar = c_close > c_open and (close_pos >= 0.54 or (close_pos >= 0.46 and body_r >= 0.45)) and (bar_delta[i] > 0.0 or (body_r >= 0.50 and vol_ratio[i] >= 2.0))
             bear_bar = c_close < c_open and (close_pos <= 0.46 or (close_pos <= 0.54 and body_r >= 0.45)) and (bar_delta[i] < 0.0 or (body_r >= 0.50 and vol_ratio[i] >= 2.0))
 
-            # ---- LONG ----
-            if bull_bar and sqz_up and (i - last_long_bar) >= 12 and (i - last_any_bar) >= 6:
+            # ---- LONG (Anti-Doubt Zone Guard: never LONG when osc is overbought!) ----
+            zone_ok_l = osc[i] <= 55.0 and min_osc5 <= 42.0
+            if bull_bar and sqz_up and zone_ok_l and (i - last_long_bar) >= 12 and (i - last_any_bar) >= 6:
                 oi_ok_l = oi_cross_up or oi_near_up
                 oi_rising = (not has_oi) or (p_oi_diff[i] > p_oi_diff[i - 1] - 0.02)  # type: ignore[operator]
                 p_peak_l = adx_peak_l and (vol_buy_spike or oi_ok_l or (sqz_surge_up and max_vr2 >= 1.15)) and (stoch_l or stoch_climax_l)
-                p_oi_l = oi_ok_l and stoch_l and pos40 <= 0.72 and dist_l <= 2.4 and (adx_peak_l or adx_cross_l or adx_snap_l or (cur_sp > prev_sp + 2.0 and sqz_surge_up)) and (max_vr3 >= 1.30 or sqz_flip_up)
-                p_cross_l = (adx_cross_l or adx_snap_l) and stoch_l and sqz_surge_up and max_vr2 >= 1.30 and pos40 <= 0.70 and dist_l <= 2.3 and oi_rising
+                p_oi_l = oi_ok_l and stoch_l and pos40 <= 0.68 and dist_l <= 2.3 and (adx_peak_l or adx_cross_l or adx_snap_l or (cur_sp > prev_sp + 2.0 and sqz_surge_up)) and (max_vr3 >= 1.30 or sqz_flip_up) and ((not bear_ribbon) or min_osc5 <= 34.0)
+                p_cross_l = (adx_cross_l or adx_snap_l) and adx_arr[i] >= 22.0 and (not bear_ribbon) and stoch_l and sqz_surge_up and max_vr2 >= 1.35 and pos40 <= 0.66 and dist_l <= 2.2 and oi_rising
 
                 if p_peak_l or p_oi_l or p_cross_l:
                     score = 0
@@ -2495,29 +2503,31 @@ class MarketAnalyzer:
                     final_score = min(99, max(62, score + rsi_boost_l))
                     if rsi_boosted:
                         tags.append("RSI★")
-                    last_long_bar = i
-                    last_any_bar = i
-                    latest_sig = {
-                        "side": "long",
-                        "bar_idx": i,
-                        "bar_age": (n - 1) - i,
-                        "time": times[i],
-                        "price": c_close,
-                        "osc_val": round(osc[i], 1),
-                        "is_div": rsi_boosted,
-                        "rsi_boosted": rsi_boosted,
-                        "score": final_score,
-                        "reasons": "+".join(tags),
-                    }
-                    continue
+                    if final_score >= 76:
+                        last_long_bar = i
+                        last_any_bar = i
+                        latest_sig = {
+                            "side": "long",
+                            "bar_idx": i,
+                            "bar_age": (n - 1) - i,
+                            "time": times[i],
+                            "price": c_close,
+                            "osc_val": round(osc[i], 1),
+                            "is_div": rsi_boosted,
+                            "rsi_boosted": rsi_boosted,
+                            "score": final_score,
+                            "reasons": "+".join(tags),
+                        }
+                        continue
 
-            # ---- SHORT ----
-            if bear_bar and sqz_dn and (i - last_short_bar) >= 12 and (i - last_any_bar) >= 6:
+            # ---- SHORT (Anti-Doubt Zone Guard: never SHORT when osc is oversold!) ----
+            zone_ok_s = osc[i] >= 45.0 and max_osc5 >= 58.0
+            if bear_bar and sqz_dn and zone_ok_s and (i - last_short_bar) >= 12 and (i - last_any_bar) >= 6:
                 oi_ok_s = oi_cross_dn or oi_near_dn
                 oi_falling = (not has_oi) or (p_oi_diff[i] < p_oi_diff[i - 1] + 0.02)  # type: ignore[operator]
                 p_peak_s = adx_peak_s and (vol_sell_spike or oi_ok_s or (sqz_surge_dn and max_vr2 >= 1.15)) and (stoch_s or stoch_climax_s)
-                p_oi_s = oi_ok_s and stoch_s and pos40 >= 0.28 and dist_s <= 2.4 and (adx_peak_s or adx_cross_s or adx_snap_s or (cur_sp < prev_sp - 2.0 and sqz_surge_dn)) and (max_vr3 >= 1.30 or sqz_flip_dn)
-                p_cross_s = (adx_cross_s or adx_snap_s) and stoch_s and sqz_surge_dn and max_vr2 >= 1.30 and pos40 >= 0.30 and dist_s <= 2.3 and oi_falling
+                p_oi_s = oi_ok_s and stoch_s and pos40 >= 0.32 and dist_s <= 2.3 and (adx_peak_s or adx_cross_s or adx_snap_s or (cur_sp < prev_sp - 2.0 and sqz_surge_dn)) and (max_vr3 >= 1.30 or sqz_flip_dn) and ((not bull_ribbon) or max_osc5 >= 66.0)
+                p_cross_s = (adx_cross_s or adx_snap_s) and adx_arr[i] >= 22.0 and (not bull_ribbon) and stoch_s and sqz_surge_dn and max_vr2 >= 1.35 and pos40 >= 0.34 and dist_s <= 2.2 and oi_falling
 
                 if p_peak_s or p_oi_s or p_cross_s:
                     score = 0
@@ -2553,20 +2563,21 @@ class MarketAnalyzer:
                     final_score = min(99, max(62, score + rsi_boost_s))
                     if rsi_boosted:
                         tags.append("RSI★")
-                    last_short_bar = i
-                    last_any_bar = i
-                    latest_sig = {
-                        "side": "short",
-                        "bar_idx": i,
-                        "bar_age": (n - 1) - i,
-                        "time": times[i],
-                        "price": c_close,
-                        "osc_val": round(osc[i], 1),
-                        "is_div": rsi_boosted,
-                        "rsi_boosted": rsi_boosted,
-                        "score": final_score,
-                        "reasons": "+".join(tags),
-                    }
+                    if final_score >= 76:
+                        last_short_bar = i
+                        last_any_bar = i
+                        latest_sig = {
+                            "side": "short",
+                            "bar_idx": i,
+                            "bar_age": (n - 1) - i,
+                            "time": times[i],
+                            "price": c_close,
+                            "osc_val": round(osc[i], 1),
+                            "is_div": rsi_boosted,
+                            "rsi_boosted": rsi_boosted,
+                            "score": final_score,
+                            "reasons": "+".join(tags),
+                        }
 
         return {
             "latest_closed_ts": times[-1],
