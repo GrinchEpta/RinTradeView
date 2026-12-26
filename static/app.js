@@ -1423,6 +1423,9 @@
     if (!range || syncingRange || performance.now() < syncUnlockAt) return;
     if (!isUserDrivingChart(oiChart)) return;
     if (state.candles.length >= 10 && oiPoints.length === state.candles.length && oiPoints[0].time === state.candles[0].time) {
+      if (range.from < 25 && !state.loadingHistory && state.hasMoreHistory && state.candles.length >= 20) {
+        loadOlderHistory();
+      }
       syncAllSubRanges(range, oiChart);
     } else {
       const tr = oiChart.timeScale().getVisibleRange();
@@ -1616,6 +1619,90 @@
     return { rsi, cci };
   }
 
+  function mergeOlderOiPoints(olderOi) {
+    if (!Array.isArray(olderOi) || !olderOi.length) return;
+    const validOlder = olderOi
+      .map((p) => ({ time: Number(p.time), oi: Number(p.oi), price: Number(p.price || 0) }))
+      .filter((p) => p.time > 0 && p.oi > 0)
+      .sort((a, b) => a.time - b.time);
+    if (!validOlder.length) return;
+
+    if (!state.oiRawPoints.length) {
+      state.oiRawPoints = validOlder;
+      return;
+    }
+
+    const earliestCur = state.oiRawPoints[0];
+    // Seam-scale older batch to earliest existing OI point so cross-exchange history has zero vertical step
+    const seamOlder = validOlder[validOlder.length - 1];
+    let ratio = 1;
+    if (earliestCur.oi > 0 && seamOlder.oi > 0) {
+      const r = earliestCur.oi / seamOlder.oi;
+      if (r < 0.82 || r > 1.22) ratio = r;
+    }
+
+    const byTime = new Map();
+    for (const p of validOlder) {
+      if (p.time < earliestCur.time) {
+        byTime.set(p.time, { time: p.time, oi: Number((p.oi * ratio).toFixed(2)), price: p.price });
+      }
+    }
+    for (const p of state.oiRawPoints) {
+      byTime.set(p.time, p);
+    }
+    state.oiRawPoints = Array.from(byTime.values()).sort((a, b) => a.time - b.time).slice(-6000);
+  }
+
+  function renderAlignedOiChart() {
+    const candles = state.candles;
+    if (!candles || !candles.length) {
+      oiPoints = [];
+      oiAreaSeries.setData([]);
+      oiPriceSeries.setData([]);
+      return;
+    }
+    if (!state.oiRawPoints.length) {
+      oiPoints = candles.map((c) => ({ time: c.time }));
+      oiAreaSeries.setData(oiPoints);
+      oiPriceSeries.setData(oiPoints);
+      return;
+    }
+    const oiMap = new Map();
+    let firstOiT = Infinity;
+    for (const p of state.oiRawPoints) {
+      if (p && p.time > 0 && p.oi > 0) {
+        oiMap.set(p.time, p.oi);
+        if (p.time < firstOiT) firstOiT = p.time;
+      }
+    }
+    if (!oiMap.size) {
+      oiPoints = candles.map((c) => ({ time: c.time }));
+      oiAreaSeries.setData(oiPoints);
+      oiPriceSeries.setData(oiPoints);
+      return;
+    }
+    const areaData = new Array(candles.length);
+    const pxData = new Array(candles.length);
+    let lastVal = null;
+    for (let i = 0; i < candles.length; i++) {
+      const c = candles[i];
+      const t = c.time;
+      if (oiMap.has(t)) {
+        lastVal = oiMap.get(t);
+      }
+      if (lastVal !== null && t >= firstOiT) {
+        areaData[i] = { time: t, value: lastVal };
+        pxData[i] = { time: t, value: c.close };
+      } else {
+        areaData[i] = { time: t };
+        pxData[i] = { time: t };
+      }
+    }
+    oiAreaSeries.setData(areaData);
+    oiPriceSeries.setData(pxData);
+    oiPoints = candles.map((c) => ({ time: c.time }));
+  }
+
   async function loadOlderHistory() {
     if (state.loadingHistory || !state.hasMoreHistory || !state.candles.length) return;
     const reqKey = `${state.exchange}-${state.symbol}-${state.market}-${state.tf}`;
@@ -1655,6 +1742,9 @@
       const prevRange = chart.timeScale().getVisibleLogicalRange();
       state.candles = [...uniqueOlder, ...state.candles];
       state.hasMoreHistory = Boolean(data.has_more);
+      if (Array.isArray(data.oi_points) && data.oi_points.length) {
+        mergeOlderOiPoints(data.oi_points);
+      }
 
       withRangeSyncPaused(() => {
         candleSeries.setData(
@@ -1683,6 +1773,8 @@
           cciSeries.setData(padSeriesToCandles(state.candles, oscFull.cci));
         }
         state.oscTimes = state.candles.map((c) => c.time);
+        // Keep Price vs OI 100% 1:1 aligned across ALL extended historical candles!
+        renderAlignedOiChart();
         recomputeAllIndicators(true);
       });
 
@@ -4897,30 +4989,17 @@
         state.oscTimes = candles.map((c) => c.time);
         updateOscBadges(osc.rsi_last, osc.cci_last);
 
-        // Minimalist Price vs Open Interest Divergence chart (aligned 1:1 with candles when timestamps match)
+        // Minimalist Price vs Open Interest Divergence chart (ALWAYS 1:1 aligned to full candle timeline!)
         const oic = snap.oi_chart || {};
         if (Array.isArray(oic.points) && oic.points.length) {
-          state.oiRawPoints = oic.points.map((p) => ({ time: Number(p.time), oi: Number(p.oi), price: Number(p.price) }));
-          const candleSet = new Set(candles.map((c) => c.time));
-          const oiMatchesCandles = oic.points.length >= 2 && oic.points.every((p) => candleSet.has(p.time));
-          if (oiMatchesCandles) {
-            const oiAreaPts = oic.points.map((p) => ({ time: p.time, value: p.oi }));
-            const oiPxPts = oic.points.map((p) => ({ time: p.time, value: p.price }));
-            oiAreaSeries.setData(padSeriesToCandles(candles, oiAreaPts));
-            oiPriceSeries.setData(padSeriesToCandles(candles, oiPxPts));
-            oiPoints = candles.map((c) => ({ time: c.time }));
-          } else {
-            oiPoints = oic.points.slice();
-            oiAreaSeries.setData(oic.points.map((p) => ({ time: p.time, value: p.oi })));
-            oiPriceSeries.setData(oic.points.map((p) => ({ time: p.time, value: p.price })));
-            oiChart.timeScale().fitContent();
-          }
+          state.oiRawPoints = oic.points
+            .map((p) => ({ time: Number(p.time), oi: Number(p.oi), price: Number(p.price) }))
+            .filter((p) => p.time > 0 && p.oi > 0)
+            .sort((a, b) => a.time - b.time);
         } else {
           state.oiRawPoints = [];
-          oiPoints = [];
-          oiAreaSeries.setData([]);
-          oiPriceSeries.setData([]);
         }
+        renderAlignedOiChart();
         updateOiBadge(oic.status, oic.label);
 
         // Compute all active overlays & subchart indicators BEFORE setting the final visible range!
@@ -5040,17 +5119,18 @@
       updateOscBadges(tick.osc_tick.rsi?.value, tick.osc_tick.cci?.value);
     }
 
-    // Incremental Price vs OI update
+    // Incremental Price vs OI update (keeps 1:1 bar alignment with main chart on every live tick!)
     if (tick.oi_tick) {
       const pt = tick.oi_tick.point;
-      if (pt && pt.time) {
+      const lastCandle = state.candles.length ? state.candles[state.candles.length - 1] : null;
+      if (pt && pt.time && lastCandle && pt.time >= lastCandle.time) {
         if (state.oiRawPoints.length) {
           const lastRaw = state.oiRawPoints[state.oiRawPoints.length - 1];
           if (pt.time === lastRaw.time) {
             state.oiRawPoints[state.oiRawPoints.length - 1] = { time: pt.time, oi: Number(pt.oi), price: Number(pt.price) };
           } else if (pt.time > lastRaw.time) {
             state.oiRawPoints.push({ time: pt.time, oi: Number(pt.oi), price: Number(pt.price) });
-            if (state.oiRawPoints.length > 600) state.oiRawPoints.shift();
+            if (state.oiRawPoints.length > 6000) state.oiRawPoints.shift();
           }
         } else {
           state.oiRawPoints = [{ time: pt.time, oi: Number(pt.oi), price: Number(pt.price) }];
@@ -5058,17 +5138,31 @@
         if (oiPoints.length) {
           const lastOi = oiPoints[oiPoints.length - 1];
           if (pt.time === lastOi.time) {
-            oiPoints[oiPoints.length - 1] = { ...lastOi, oi: pt.oi, price: pt.price };
+            oiPoints[oiPoints.length - 1] = { time: pt.time };
           } else if (pt.time > lastOi.time) {
-            oiPoints.push({ time: pt.time, oi: pt.oi, price: pt.price });
+            oiPoints.push({ time: pt.time });
+            if (oiPoints.length > 6000) oiPoints.shift();
           }
         }
         try {
-          oiAreaSeries.update({ time: pt.time, value: pt.oi });
-          oiPriceSeries.update({ time: pt.time, value: pt.price });
+          oiAreaSeries.update({ time: pt.time, value: Number(pt.oi) });
+          oiPriceSeries.update({ time: pt.time, value: Number(pt.price) });
         } catch (_) {}
       }
       updateOiBadge(tick.oi_tick.status, tick.oi_tick.label);
+    } else if (bar && bar.time && oiPoints.length && bar.time > oiPoints[oiPoints.length - 1].time) {
+      const lastKnownOi = state.oiRawPoints.length ? state.oiRawPoints[state.oiRawPoints.length - 1].oi : null;
+      oiPoints.push({ time: bar.time });
+      if (oiPoints.length > 6000) oiPoints.shift();
+      try {
+        if (lastKnownOi) {
+          oiAreaSeries.update({ time: bar.time, value: lastKnownOi });
+          oiPriceSeries.update({ time: bar.time, value: bar.close });
+        } else {
+          oiAreaSeries.update({ time: bar.time });
+          oiPriceSeries.update({ time: bar.time });
+        }
+      } catch (_) {}
     }
 
     // Incremental Liquidations update
