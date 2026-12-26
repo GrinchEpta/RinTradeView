@@ -781,19 +781,20 @@ class BinanceFeedManager:
                 ref_p = self.fut_ticker["price"] or 0.0
                 inner_lo = ref_p * 0.9988 if ref_p > 0 else 0.0
                 inner_hi = ref_p * 1.0012 if ref_p > 0 else float("inf")
-                for p in [k for k in bid_map.keys() if k < inner_lo]:
+                # Only reconcile inside the exact price span returned by REST depth — NEVER wipe deeper live WS walls (e.g. +3..8%)!
+                parsed_bids = [(float(lvl[0]), float(lvl[1])) for lvl in raw_bids if float(lvl[0]) > 0]
+                parsed_asks = [(float(lvl[0]), float(lvl[1])) for lvl in raw_asks if float(lvl[0]) > 0]
+                rest_min_bid = min((p for p, _ in parsed_bids), default=inner_lo)
+                rest_max_ask = max((p for p, _ in parsed_asks), default=inner_hi)
+                for p in [k for k in bid_map.keys() if rest_min_bid <= k < inner_lo]:
                     bid_map.pop(p, None)
-                for p in [k for k in ask_map.keys() if k > inner_hi]:
+                for p in [k for k in ask_map.keys() if inner_hi < k <= rest_max_ask]:
                     ask_map.pop(p, None)
-                for lvl in raw_bids:
-                    p = float(lvl[0])
-                    sz = float(lvl[1])
-                    if p > 0 and p < inner_lo and sz > 0:
+                for p, sz in parsed_bids:
+                    if p < inner_lo and sz > 0:
                         bid_map[p] = p * sz
-                for lvl in raw_asks:
-                    p = float(lvl[0])
-                    sz = float(lvl[1])
-                    if p > 0 and p > inner_hi and sz > 0:
+                for p, sz in parsed_asks:
+                    if p > inner_hi and sz > 0:
                         ask_map[p] = p * sz
                 self._fut_book_dirty = True
                 self.last_fut_update = time.time()
@@ -817,13 +818,35 @@ class BinanceFeedManager:
             elif p > 0:
                 ask_map[p] = p * sz
 
-        # Prune extreme stale diff keys if book grows too large
-        if len(bid_map) > 1600:
-            for k in sorted(bid_map.keys())[:-1200]:
-                bid_map.pop(k, None)
-        if len(ask_map) > 1600:
-            for k in sorted(ask_map.keys())[1200:]:
-                ask_map.pop(k, None)
+        # Prune ONLY extreme far-out levels (>10% from live price) or tiny outer dust — NEVER chop real deep walls!
+        ref_p = self.fut_ticker["price"] if is_fut else (self.spot_ticker["price"] or self.fut_ticker["price"])
+        if ref_p and ref_p > 0:
+            lo_bound = ref_p * 0.90
+            hi_bound = ref_p * 1.10
+            if len(bid_map) > 2400:
+                for k in [p for p in bid_map.keys() if p < lo_bound]:
+                    bid_map.pop(k, None)
+                if len(bid_map) > 5000:
+                    # Drop only smallest dust outside inner +/-2% so whale walls stay 100% intact
+                    inner_b = ref_p * 0.98
+                    dust = sorted(((usd, p) for p, usd in bid_map.items() if p < inner_b))
+                    for _, p in dust[: len(bid_map) - 4200]:
+                        bid_map.pop(p, None)
+            if len(ask_map) > 2400:
+                for k in [p for p in ask_map.keys() if p > hi_bound]:
+                    ask_map.pop(k, None)
+                if len(ask_map) > 5000:
+                    inner_a = ref_p * 1.02
+                    dust = sorted(((usd, p) for p, usd in ask_map.items() if p > inner_a))
+                    for _, p in dust[: len(ask_map) - 4200]:
+                        ask_map.pop(p, None)
+        else:
+            if len(bid_map) > 4000:
+                for k in sorted(bid_map.keys())[:-3000]:
+                    bid_map.pop(k, None)
+            if len(ask_map) > 4000:
+                for k in sorted(ask_map.keys())[3000:]:
+                    ask_map.pop(k, None)
 
         if is_fut:
             self._fut_book_dirty = True
