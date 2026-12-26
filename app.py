@@ -701,8 +701,8 @@ class RadarServer:
             await self._refresh_catalog()
 
     async def _keep_alive_loop(self) -> None:
-        """Send an external public HTTPS keep-alive ping every 9 min on Render so Free tier never idles out."""
-        base_url = (os.environ.get("KEEP_ALIVE_URL") or os.environ.get("RENDER_EXTERNAL_URL") or "").strip().rstrip("/")
+        """Optional keep-alive ping (disabled by default on Render unless KEEP_ALIVE_URL is explicitly set)."""
+        base_url = (os.environ.get("KEEP_ALIVE_URL") or "").strip().rstrip("/")
         if not base_url:
             return
         ping_url = f"{base_url}/api/health?ka=1"
