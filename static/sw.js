@@ -1,5 +1,5 @@
 /* RinTradeView Service Worker — Auto-Updating PWA Shell + Background Web Push Notifications */
-const CACHE_NAME = "rintradeview-shell-v89";
+const CACHE_NAME = "rintradeview-shell-v90";
 
 self.addEventListener("install", (event) => {
   self.skipWaiting();

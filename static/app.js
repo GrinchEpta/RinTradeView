@@ -48,7 +48,6 @@
     drawings: [],
     onlyZoneEvents: false,
     layers: {
-      chartHeatmap: true,
       zones: true,
       compactZones: false,
       poc: true,
@@ -2250,11 +2249,16 @@
   });
 
   // ------------------------------------------------------------------
-  // Real-Time On-Chart 2D HeatMap Engine (Liquidations + Live Orderbook Trail)
-  // Drawn behind candlesticks on #heatmap-underlay-canvas at 60 FPS!
+  // v90: Bookmap-Style Real-Time Orderbook HeatMap Indicator (Horizontal Liquidity Lines)
+  // Standalone overlay indicator (`activeInds.heatmap`) — ZERO duplication of lower Coinglass map!
+  // Draws crisp horizontal density stripes/dashes where thickness, length & glow = real $ liquidity.
   // ------------------------------------------------------------------
+  function isChartHeatmapOn() {
+    return typeof activeInds !== "undefined" && Boolean(activeInds.heatmap);
+  }
+
   function syncChartHeatmapBg() {
-    const active = Boolean(state.layers.chartHeatmap);
+    const active = isChartHeatmapOn();
     try {
       chart.applyOptions({
         layout: {
@@ -2274,295 +2278,125 @@
     if (!candles || !candles.length || !Array.isArray(clusters) || !clusters.length) return;
     const barTime = candles[candles.length - 1].time;
     if (!barTime) return;
-    // Keep top 28 strongest real-time bid/ask levels for this bar
+    // Keep top 36 real-time bid/ask density levels for this candle timestamp
     const top = clusters
       .filter((c) => c && c.price > 0 && c.total_usd > 0)
       .sort((a, b) => b.total_usd - a.total_usd)
-      .slice(0, 28)
-      .map((c) => [Number(c.price), Number(c.total_usd), c.is_wall ? 1 : 0]);
+      .slice(0, 36)
+      .map((c) => [Number(c.price), Number(c.total_usd), c.side === "bid" ? 1 : 0, c.is_wall ? 1 : 0]);
     state.liveBookTrail.set(barTime, top);
-    if (state.liveBookTrail.size > 140) {
+    if (state.liveBookTrail.size > 160) {
       const oldestKey = state.liveBookTrail.keys().next().value;
       if (oldestKey !== undefined) state.liveBookTrail.delete(oldestKey);
     }
   }
 
-  function renderOnChartHeatmapOffscreen(hm) {
-    if (!hm || !hm.cols || !hm.rows || !hm.gridUsd) return;
-    const { cols, rows, gridUsd, maxUsd, isLight } = hm;
-    if (chartHmOffscreen.width !== cols || chartHmOffscreen.height !== rows) {
-      chartHmOffscreen.width = cols;
-      chartHmOffscreen.height = rows;
-    }
-    const img = chartHmOffCtx.createImageData(cols, rows);
-    const px = img.data;
-    const invMax = 1 / Math.max(maxUsd, 1);
-    const maxAlpha = isLight ? 112 : 208;
-    const minCut = isLight ? 20 : 14;
-
-    for (let r = 0; r < rows; r++) {
-      const dstRow = rows - 1 - r;
-      const srcOff = r * cols;
-      const dstOff = dstRow * cols;
-      for (let c = 0; c < cols; c++) {
-        const u = gridUsd[srcOff + c];
-        const pOff = (dstOff + c) * 4;
-        if (u <= 0) {
-          px[pOff + 3] = 0;
-          continue;
-        }
-        const norm = Math.pow(Math.min(1, u * invMax), 0.74);
-        const idx = Math.min(255, Math.max(0, Math.round(norm * 255)));
-        if (idx < minCut) {
-          px[pOff + 3] = 0;
-          continue;
-        }
-        const lutOff = idx * 3;
-        px[pOff] = HEATMAP_LUT[lutOff];
-        px[pOff + 1] = HEATMAP_LUT[lutOff + 1];
-        px[pOff + 2] = HEATMAP_LUT[lutOff + 2];
-        const aFrac = (idx - minCut) / (255 - minCut);
-        px[pOff + 3] = Math.round(Math.pow(aFrac, 0.85) * maxAlpha);
-      }
-    }
-    chartHmOffCtx.putImageData(img, 0, 0);
-    hm.offscreenReady = true;
-  }
-
   function buildOnChartHeatmap() {
     const candles = state.candles;
-    if (!candles || candles.length < 12) {
+    if (!candles || candles.length < 20) {
       state.chartHmGrid = null;
       return null;
     }
-    const maxCols = 420;
-    const startIdx = Math.max(0, candles.length - maxCols);
+    // Extract historical volume-node & wick-rejection liquidity shelves (crisp horizontal lines, NOT 2D liq fog!)
+    const lookback = Math.min(candles.length, 320);
+    const startIdx = candles.length - lookback;
     const endIdx = candles.length - 1;
-    const cols = endIdx - startIdx + 1;
-    const rows = 128;
 
-    let pMin = Infinity;
-    let pMax = -Infinity;
-    let volSum = 0;
-    for (let c = 0; c < cols; c++) {
-      const b = candles[startIdx + c];
-      if (b.low < pMin) pMin = b.low;
-      if (b.high > pMax) pMax = b.high;
-      volSum += Math.max(Number(b.volume) || 0, 1);
+    let sumV = 0;
+    for (let i = startIdx; i <= endIdx; i++) sumV += Math.max(Number(candles[i].volume) || 0, 0);
+    const avgV = Math.max(sumV / lookback, 1);
+
+    const rawShelves = [];
+    for (let i = startIdx + 2; i <= endIdx - 1; i++) {
+      const c = candles[i];
+      const v = Math.max(Number(c.volume) || 0, 0);
+      const vr = v / avgV;
+      if (vr < 1.35) continue;
+
+      const rng = Math.max(c.high - c.low, 1e-12);
+      const bodyTop = Math.max(c.open, c.close);
+      const bodyBot = Math.min(c.open, c.close);
+      const upperWick = (c.high - bodyTop) / rng;
+      const lowerWick = (bodyBot - c.low) / rng;
+
+      // Bid liquidity shelf where aggressive selling was absorbed on lower wick / high volume
+      if (lowerWick >= 0.28 || (c.close > c.open && vr >= 1.75)) {
+        const px = c.low + (bodyBot - c.low) * 0.35;
+        rawShelves.push({ price: px, side: "bid", startIdx: i, usd: v * (0.65 + lowerWick), vr });
+      }
+      // Ask liquidity shelf where aggressive buying hit resting supply on upper wick / high volume
+      if (upperWick >= 0.28 || (c.close < c.open && vr >= 1.75)) {
+        const px = c.high - (c.high - bodyTop) * 0.35;
+        rawShelves.push({ price: px, side: "ask", startIdx: i, usd: v * (0.65 + upperWick), vr });
+      }
     }
+
+    // Merge nearby shelves within 0.22% into clean consolidated horizontal liquidity lines
     const curP = state.lastFutPrice || candles[endIdx].close || 1;
-    const spanRaw = Math.max(pMax - pMin, curP * 0.025);
-    const minP = Math.max(curP * 0.01, Math.min(pMin - spanRaw * 0.11, curP * 0.965));
-    const maxP = Math.max(pMax + spanRaw * 0.11, curP * 1.035);
-    const priceSpan = Math.max(maxP - minP, curP * 0.03);
-    const rowStep = priceSpan / rows;
-
-    const tf = state.tf || "1h";
-    let tiers, decay, poolMult;
-    if (tf === "1m" || tf === "5m") {
-      tiers = [[0.0085, 0.34], [0.0175, 0.36], [0.035, 0.22], [0.072, 0.08]];
-      decay = 0.986;
-      poolMult = 0.09;
-    } else if (tf === "15m" || tf === "30m") {
-      tiers = [[0.0095, 0.30], [0.019, 0.36], [0.038, 0.24], [0.088, 0.10]];
-      decay = 0.988;
-      poolMult = 0.14;
-    } else if (tf === "1h" || tf === "4h") {
-      tiers = [[0.019, 0.24], [0.0385, 0.34], [0.092, 0.28], [0.175, 0.14]];
-      decay = 0.990;
-      poolMult = 0.24;
-    } else {
-      tiers = [[0.04, 0.18], [0.095, 0.32], [0.19, 0.30], [0.31, 0.20]];
-      decay = 0.992;
-      poolMult = 0.45;
-    }
-
-    const oiUsd = Number(state.snapshot?.dominance?.metrics?.oi_usd) || 25_000_000;
-    const poolScale = Math.max(oiUsd * poolMult, 1_000_000);
-    const invVolSum = 1 / Math.max(volSum, 1);
-
-    const activePool = new Float64Array(rows);
-    const preLastPool = new Float64Array(rows);
-    const gridUsd = new Float64Array(rows * cols);
-
-    const deposit = (pool, r, amt) => {
-      if (r < 0 || r >= rows) return;
-      pool[r] += amt * 0.56;
-      if (r > 0) pool[r - 1] += amt * 0.22;
-      if (r + 1 < rows) pool[r + 1] += amt * 0.22;
-    };
-
-    // Warm-up seed from initial bars so left edge starts populated
-    const warmN = Math.min(12, cols);
-    for (let w = 0; w < warmN; w++) {
-      const b = candles[startIdx + w];
-      const ep = (b.high + b.low + b.close) / 3;
-      const vw = Math.max(Number(b.volume) || 0, 1) * invVolSum * poolScale * 0.9;
-      for (let t = 0; t < tiers.length; t++) {
-        const pct = tiers[t][0], tw = tiers[t][1];
-        deposit(activePool, Math.floor((ep * (1 - pct) - minP) / rowStep), vw * tw);
-        deposit(activePool, Math.floor((ep * (1 + pct) - minP) / rowStep), vw * tw);
+    const mergeTol = curP * 0.0022;
+    rawShelves.sort((a, b) => b.usd - a.usd);
+    const merged = [];
+    for (const sh of rawShelves) {
+      let found = null;
+      for (const m of merged) {
+        if (Math.abs(m.price - sh.price) <= mergeTol) { found = m; break; }
+      }
+      if (found) {
+        const tot = found.usd + sh.usd;
+        found.price = (found.price * found.usd + sh.price * sh.usd) / tot;
+        found.usd = tot;
+        found.startIdx = Math.min(found.startIdx, sh.startIdx);
+        found.hits += 1;
+      } else if (merged.length < 42) {
+        merged.push({ ...sh, hits: 1, endIdx, swept: false });
       }
     }
 
-    // Forward simulation across all candles + real-time recorded orderbook wall trails
-    for (let c = 0; c < cols; c++) {
-      if (c === cols - 1) preLastPool.set(activePool);
-      const b = candles[startIdx + c];
-      for (let r = 0; r < rows; r++) activePool[r] *= decay;
-
-      const loR = Math.max(0, Math.min(rows - 1, Math.floor((b.low - minP) / rowStep)));
-      const hiR = Math.max(0, Math.min(rows - 1, Math.ceil((b.high - minP) / rowStep)));
-      for (let r = loR; r <= hiR; r++) activePool[r] *= 0.10;
-
-      const ep = (b.high + b.low + b.close) / 3;
-      const vw = Math.max(Number(b.volume) || 0, 1) * invVolSum * poolScale * 2.25;
-      const isBull = b.close >= b.open;
-      const lW = vw * (isBull ? 0.58 : 0.42);
-      const sW = vw * (isBull ? 0.42 : 0.58);
-
-      for (let t = 0; t < tiers.length; t++) {
-        const pct = tiers[t][0], tw = tiers[t][1];
-        deposit(activePool, Math.floor((ep * (1 - pct) - minP) / rowStep), lW * tw);
-        deposit(activePool, Math.floor((ep * (1 + pct) - minP) / rowStep), sW * tw);
-      }
-
-      // Blend live Bookmap orderbook trail recorded for this exact bar timestamp
-      const bookSnap = state.liveBookTrail.get(b.time);
-      if (bookSnap && bookSnap.length) {
-        for (let k = 0; k < bookSnap.length; k++) {
-          const [bp, busd, isW] = bookSnap[k];
-          const br = Math.floor((bp - minP) / rowStep);
-          if (br >= 0 && br < rows) {
-            const boost = busd * (isW ? 1.85 : 0.95);
-            deposit(activePool, br, boost);
-          }
+    // Walk forward to see where price swept cleanly through each shelf (cuts off line cleanly on break!)
+    for (const m of merged) {
+      let sweepEnd = endIdx;
+      let swept = false;
+      const tol = m.price * 0.0012;
+      for (let j = m.startIdx + 2; j <= endIdx; j++) {
+        const b = candles[j];
+        if (m.side === "bid" && b.close < m.price - tol) {
+          sweepEnd = j;
+          swept = true;
+          break;
+        }
+        if (m.side === "ask" && b.close > m.price + tol) {
+          sweepEnd = j;
+          swept = true;
+          break;
         }
       }
-
-      for (let r = 0; r < rows; r++) gridUsd[r * cols + c] = activePool[r];
+      m.endIdx = sweepEnd;
+      m.swept = swept;
     }
 
-    // Fast 98.5th percentile estimate via sampling so scale never blows out on one outlier
-    const sample = [];
-    const stride = Math.max(1, Math.floor((rows * cols) / 2000));
-    let rawMax = 1;
-    for (let i = 0; i < gridUsd.length; i += stride) {
-      const v = gridUsd[i];
-      if (v > 0) {
-        sample.push(v);
-        if (v > rawMax) rawMax = v;
-      }
+    let maxShelfUsd = 1;
+    for (const m of merged) {
+      if (m.usd > maxShelfUsd) maxShelfUsd = m.usd;
     }
-    sample.sort((a, b) => a - b);
-    const p98 = sample.length ? sample[Math.min(sample.length - 1, Math.floor(sample.length * 0.985))] : 1;
-    const maxUsd = Math.max(p98, rawMax * 0.72, 1);
 
-    const isLight = isLightHex(theme.btcBg || "#0c111b");
     const hm = {
-      key: `${state.exchange}:${state.symbol}:${state.tf}:${candles.length}:${candles[endIdx].time}:${isLight ? 1 : 0}`,
-      startIdx,
-      endIdx,
-      rows,
-      cols,
-      minP,
-      maxP,
-      rowStep,
-      maxUsd,
-      poolScale,
-      invVolSum,
-      tiers,
-      decay,
-      preLastPool,
-      gridUsd,
-      isLight,
-      offscreenReady: false,
+      key: `${state.exchange}:${state.symbol}:${state.tf}:${candles.length}:${candles[endIdx].time}`,
+      shelves: merged,
+      maxShelfUsd,
     };
-    renderOnChartHeatmapOffscreen(hm);
     state.chartHmGrid = hm;
     return hm;
   }
 
   function updateOnChartHeatmapLiveTick() {
-    if (!state.layers.chartHeatmap) return;
-    const hm = state.chartHmGrid;
+    if (!isChartHeatmapOn()) return;
     const candles = state.candles;
-    if (!hm || !candles || !candles.length) {
-      buildOnChartHeatmap();
-      return;
-    }
+    if (!candles || candles.length < 20) return;
     const endIdx = candles.length - 1;
-    const b = candles[endIdx];
-    const isLight = isLightHex(theme.btcBg || "#0c111b");
-    const expectKey = `${state.exchange}:${state.symbol}:${state.tf}:${candles.length}:${b.time}:${isLight ? 1 : 0}`;
-    if (hm.key !== expectKey || b.low < hm.minP || b.high > hm.maxP) {
+    const expectKey = `${state.exchange}:${state.symbol}:${state.tf}:${candles.length}:${candles[endIdx].time}`;
+    if (!state.chartHmGrid || state.chartHmGrid.key !== expectKey) {
       buildOnChartHeatmap();
-      return;
     }
-    // Ultra-fast <0.1ms live rightmost column refresh (sweeps live wicks + blends live orderbook walls!)
-    const { rows, cols, minP, rowStep, decay, tiers, poolScale, invVolSum, preLastPool, gridUsd } = hm;
-    const colPool = new Float64Array(preLastPool);
-    for (let r = 0; r < rows; r++) colPool[r] *= decay;
-
-    const loR = Math.max(0, Math.min(rows - 1, Math.floor((b.low - minP) / rowStep)));
-    const hiR = Math.max(0, Math.min(rows - 1, Math.ceil((b.high - minP) / rowStep)));
-    for (let r = loR; r <= hiR; r++) colPool[r] *= 0.10;
-
-    const deposit = (r, amt) => {
-      if (r < 0 || r >= rows) return;
-      colPool[r] += amt * 0.56;
-      if (r > 0) colPool[r - 1] += amt * 0.22;
-      if (r + 1 < rows) colPool[r + 1] += amt * 0.22;
-    };
-
-    const ep = (b.high + b.low + b.close) / 3;
-    const vw = Math.max(Number(b.volume) || 0, 1) * invVolSum * poolScale * 2.25;
-    const isBull = b.close >= b.open;
-    const lW = vw * (isBull ? 0.58 : 0.42);
-    const sW = vw * (isBull ? 0.42 : 0.58);
-    for (let t = 0; t < tiers.length; t++) {
-      const pct = tiers[t][0], tw = tiers[t][1];
-      deposit(Math.floor((ep * (1 - pct) - minP) / rowStep), lW * tw);
-      deposit(Math.floor((ep * (1 + pct) - minP) / rowStep), sW * tw);
-    }
-
-    const clusters = state.snapshot?.liquidity?.clusters;
-    if (Array.isArray(clusters) && clusters.length) {
-      for (let k = 0; k < clusters.length; k++) {
-        const cl = clusters[k];
-        if (!cl || !cl.price || !cl.total_usd) continue;
-        const br = Math.floor((cl.price - minP) / rowStep);
-        if (br >= 0 && br < rows) {
-          deposit(br, cl.total_usd * (cl.is_wall ? 1.85 : 0.95));
-        }
-      }
-    }
-
-    const lastC = cols - 1;
-    for (let r = 0; r < rows; r++) gridUsd[r * cols + lastC] = colPool[r];
-
-    // Update ONLY the rightmost 1-pixel column of the offscreen canvas
-    const colImg = chartHmOffCtx.createImageData(1, rows);
-    const px = colImg.data;
-    const invMax = 1 / Math.max(hm.maxUsd, 1);
-    const maxAlpha = hm.isLight ? 112 : 208;
-    const minCut = hm.isLight ? 20 : 14;
-    for (let r = 0; r < rows; r++) {
-      const dstRow = rows - 1 - r;
-      const u = colPool[r];
-      const pOff = dstRow * 4;
-      if (u <= 0) { px[pOff + 3] = 0; continue; }
-      const norm = Math.pow(Math.min(1, u * invMax), 0.74);
-      const idx = Math.min(255, Math.max(0, Math.round(norm * 255)));
-      if (idx < minCut) { px[pOff + 3] = 0; continue; }
-      const lutOff = idx * 3;
-      px[pOff] = HEATMAP_LUT[lutOff];
-      px[pOff + 1] = HEATMAP_LUT[lutOff + 1];
-      px[pOff + 2] = HEATMAP_LUT[lutOff + 2];
-      const aFrac = (idx - minCut) / (255 - minCut);
-      px[pOff + 3] = Math.round(Math.pow(aFrac, 0.85) * maxAlpha);
-    }
-    chartHmOffCtx.putImageData(colImg, lastC, 0);
   }
 
   function drawOnChartHeatmap() {
@@ -2572,7 +2406,7 @@
     const fullH = rect.height;
     heatmapUnderlayCtx.clearRect(0, 0, fullW, fullH);
 
-    if (!state.layers.chartHeatmap) return;
+    if (!isChartHeatmapOn()) return;
     const candles = state.candles;
     if (!candles || candles.length < 12) return;
 
@@ -2581,120 +2415,228 @@
     const timeScaleH = chart.timeScale().height() || 28;
     const plotW = Math.max(50, fullW + axisTrim - priceScaleW);
     const plotH = Math.max(50, fullH - timeScaleH);
+    const isCompact = plotW < 520;
+    const isLight = isLightHex(theme.btcBg || "#0c111b");
 
     const endIdx = candles.length - 1;
-    const isLight = isLightHex(theme.btcBg || "#0c111b");
-    const expectKey = `${state.exchange}:${state.symbol}:${state.tf}:${candles.length}:${candles[endIdx].time}:${isLight ? 1 : 0}`;
+    const expectKey = `${state.exchange}:${state.symbol}:${state.tf}:${candles.length}:${candles[endIdx].time}`;
     let hm = state.chartHmGrid;
-    if (!hm || hm.key !== expectKey || !hm.offscreenReady) {
+    if (!hm || hm.key !== expectKey) {
       hm = buildOnChartHeatmap();
     }
-    if (!hm || !hm.offscreenReady) return;
 
     const ts = chart.timeScale();
-    const x0 = ts.logicalToCoordinate(hm.startIdx);
-    const xLast = ts.logicalToCoordinate(hm.endIdx);
-    const yTop = candleSeries.priceToCoordinate(hm.maxP);
-    const yBot = candleSeries.priceToCoordinate(hm.minP);
-    if (x0 === null || xLast === null || yTop === null || yBot === null) return;
-    if (!Number.isFinite(x0) || !Number.isFinite(xLast) || !Number.isFinite(yTop) || !Number.isFinite(yBot)) return;
-
-    const barW = hm.cols > 1 ? (xLast - x0) / (hm.cols - 1) : 6;
-    const drawX = x0 - barW * 0.5;
-    const drawW = (xLast - x0) + barW;
-    const drawH = yBot - yTop;
-    if (drawW <= 1 || Math.abs(drawH) <= 1) return;
+    const xLastRaw = ts.logicalToCoordinate(endIdx);
+    const xPrevRaw = endIdx > 0 ? ts.logicalToCoordinate(endIdx - 1) : null;
+    const barW = (xLastRaw !== null && xPrevRaw !== null && Math.abs(xLastRaw - xPrevRaw) > 0.5)
+      ? Math.abs(xLastRaw - xPrevRaw)
+      : 7;
+    const xLast = xLastRaw !== null && Number.isFinite(xLastRaw) ? xLastRaw : plotW * 0.85;
 
     heatmapUnderlayCtx.save();
     heatmapUnderlayCtx.beginPath();
     heatmapUnderlayCtx.rect(0, 0, plotW, plotH);
     heatmapUnderlayCtx.clip();
 
-    // 1. Main 2D Liquidation + Bookmap Heatmap aligned sub-pixel exact to every candle & price tick!
-    heatmapUnderlayCtx.imageSmoothingEnabled = true;
-    heatmapUnderlayCtx.imageSmoothingQuality = "high";
-    heatmapUnderlayCtx.drawImage(chartHmOffscreen, 0, 0, hm.cols, hm.rows, drawX, yTop, drawW, drawH);
+    // Helper: crisp thermal stripe color & thickness scaled by liquidity intensity (0..1)
+    const getStripeStyle = (norm, isBid, isWall) => {
+      const n = Math.max(0, Math.min(1, norm));
+      // Thickness: thin 1.2px dash for small liquidity -> thick 6.5–8.0px glowing bar for massive whale wall!
+      const thickness = isCompact
+        ? (1.0 + Math.pow(n, 1.15) * (isWall ? 5.2 : 3.4))
+        : (1.2 + Math.pow(n, 1.15) * (isWall ? 6.8 : 4.2));
+      let col;
+      if (n >= 0.72) {
+        // Massive liquidity -> blazing golden-yellow / amber (instant magnet highlight!)
+        col = isBid ? "#fde047" : "#fbbf24";
+      } else if (n >= 0.40) {
+        // Medium-strong liquidity -> vivid cyan-emerald (Bid) / warm orange-coral (Ask)
+        col = isBid ? "#06d6a0" : "#fb7185";
+      } else {
+        // Light resting liquidity -> sleek muted cyan / dusty coral
+        col = isBid ? "#38bdf8" : "#f43f5e";
+      }
+      const alpha = isLight
+        ? (0.14 + n * (isWall ? 0.52 : 0.34))
+        : (0.16 + n * (isWall ? 0.74 : 0.48));
+      return { thickness, col, alpha };
+    };
 
-    // 2. Extend live active heat pools from last candle smoothly to the right price axis
-    const rightStart = drawX + drawW;
-    if (rightStart < plotW) {
-      heatmapUnderlayCtx.save();
-      heatmapUnderlayCtx.globalAlpha = 0.82;
-      heatmapUnderlayCtx.drawImage(
-        chartHmOffscreen,
-        hm.cols - 1, 0, 1, hm.rows,
-        rightStart, yTop, plotW - rightStart, drawH
-      );
-      heatmapUnderlayCtx.restore();
+    // 1. Historical Horizontal Liquidity Shelves (thin -> thick dashes/lines terminating where price broke through!)
+    if (hm && Array.isArray(hm.shelves) && hm.shelves.length) {
+      const invMaxSh = 1 / Math.max(hm.maxShelfUsd, 1);
+      for (const sh of hm.shelves) {
+        const y = candleSeries.priceToCoordinate(sh.price);
+        if (y === null || y < -10 || y > plotH + 10) continue;
+        const x1Raw = ts.logicalToCoordinate(sh.startIdx);
+        const x2Raw = ts.logicalToCoordinate(sh.endIdx);
+        if (x1Raw === null || x2Raw === null) continue;
+        const x1 = Math.max(0, x1Raw);
+        const x2 = sh.swept ? Math.min(plotW, x2Raw) : plotW;
+        if (x2 <= x1 + 4) continue;
+
+        const norm = Math.pow(Math.min(1, sh.usd * invMaxSh), 0.75);
+        const isBid = sh.side === "bid";
+        const { thickness, col, alpha } = getStripeStyle(norm, isBid, !sh.swept && norm >= 0.65);
+        const finalA = sh.swept ? alpha * 0.45 : alpha * 0.68;
+
+        heatmapUnderlayCtx.save();
+        heatmapUnderlayCtx.fillStyle = hexToRgba(col, finalA);
+        if (sh.swept) {
+          // Dashed horizontal segments for already-swept historical liquidity shelves
+          const segW = Math.max(5, Math.min(14, barW * 1.1));
+          const gap = Math.max(3, segW * 0.45);
+          for (let dx = x1; dx < x2; dx += segW + gap) {
+            heatmapUnderlayCtx.fillRect(dx, y - thickness * 0.5, Math.min(segW, x2 - dx), thickness);
+          }
+        } else {
+          // Solid fading horizontal stripe for active untouched liquidity shelf
+          const grad = heatmapUnderlayCtx.createLinearGradient(x1, 0, x2, 0);
+          grad.addColorStop(0, hexToRgba(col, finalA * 0.35));
+          grad.addColorStop(0.5, hexToRgba(col, finalA));
+          grad.addColorStop(1, hexToRgba(col, finalA * 0.85));
+          heatmapUnderlayCtx.fillStyle = grad;
+          heatmapUnderlayCtx.fillRect(x1, y - thickness * 0.5, x2 - x1, thickness);
+        }
+        heatmapUnderlayCtx.restore();
+      }
     }
 
-    // 3. Real-Time Live Orderbook Liquidity Thermal Bands (pulses & updates live every 400ms!)
-    const clusters = state.snapshot?.liquidity?.clusters;
-    if (Array.isArray(clusters) && clusters.length) {
-      const bandStart = Math.max(0, Math.min(plotW - 24, xLast - barW * 1.5));
-      const bandW = plotW - bandStart;
-      if (bandW > 6) {
-        const pxPerRow = Math.max(2, Math.abs(drawH) / hm.rows);
-        const liveAlphaMax = isLight ? 0.36 : 0.62;
-        for (let k = 0; k < clusters.length; k++) {
-          const cl = clusters[k];
-          const cy = candleSeries.priceToCoordinate(cl.price);
-          if (cy === null || cy < -10 || cy > plotH + 10) continue;
-          const inten = Math.max(0.15, Math.min(1, Number(cl.intensity) || 0.2));
-          const lutIdx = Math.min(255, Math.max(70, Math.round((0.35 + inten * 0.65) * 255))) * 3;
-          const rr = HEATMAP_LUT[lutIdx];
-          const gg = HEATMAP_LUT[lutIdx + 1];
-          const bb = HEATMAP_LUT[lutIdx + 2];
-          const hBand = cl.is_wall ? Math.max(3.5, pxPerRow * 1.25) : Math.max(2, pxPerRow * 0.85);
-          const a = (cl.is_wall ? liveAlphaMax : liveAlphaMax * 0.45) * inten;
-          const grad = heatmapUnderlayCtx.createLinearGradient(bandStart, 0, plotW, 0);
-          grad.addColorStop(0, `rgba(${rr},${gg},${bb},${(a * 0.25).toFixed(3)})`);
-          grad.addColorStop(0.55, `rgba(${rr},${gg},${bb},${(a * 0.85).toFixed(3)})`);
-          grad.addColorStop(1, `rgba(${rr},${gg},${bb},${a.toFixed(3)})`);
-          heatmapUnderlayCtx.fillStyle = grad;
-          heatmapUnderlayCtx.fillRect(bandStart, cy - hBand * 0.5, bandW, hBand);
+    // 2. Real-Time Recorded Bookmap Trail Dashes (per-candle horizontal ticks as live orderbook evolves!)
+    if (state.liveBookTrail && state.liveBookTrail.size > 0) {
+      let maxTrailUsd = 1;
+      for (const snapArr of state.liveBookTrail.values()) {
+        for (let k = 0; k < snapArr.length; k++) {
+          if (snapArr[k][1] > maxTrailUsd) maxTrailUsd = snapArr[k][1];
+        }
+      }
+      const invMaxT = 1 / maxTrailUsd;
+      const metaBtc = getTargetMeta("btc");
+      const dashW = Math.max(3, Math.min(18, barW * 0.92));
+      for (const [bTime, snapArr] of state.liveBookTrail.entries()) {
+        const cx = dataTimeToX(metaBtc, bTime);
+        if (cx === null || cx < -dashW || cx > plotW + dashW) continue;
+        for (let k = 0; k < snapArr.length; k++) {
+          const [bp, busd, isBidNum, isWallNum] = snapArr[k];
+          const cy = candleSeries.priceToCoordinate(bp);
+          if (cy === null || cy < -8 || cy > plotH + 8) continue;
+          const norm = Math.pow(Math.min(1, busd * invMaxT), 0.72);
+          const { thickness, col, alpha } = getStripeStyle(norm, isBidNum === 1, isWallNum === 1);
+          heatmapUnderlayCtx.fillStyle = hexToRgba(col, alpha * 0.85);
+          heatmapUnderlayCtx.fillRect(cx - dashW * 0.5, cy - thickness * 0.5, dashW, thickness);
         }
       }
     }
 
-    // 4. Compact Top-Left Live HeatMap Legend (unobtrusive glass pill)
-    const isNarrow = plotW < 520;
+    // 3. LIVE Real-Time Order Book Horizontal Density Lines (Futures + Spot depth — thicker & longer = bigger $!)
+    const clusters = state.snapshot?.liquidity?.clusters;
+    let maxLiveUsd = 0;
+    if (Array.isArray(clusters) && clusters.length) {
+      for (const cl of clusters) {
+        if (cl && cl.total_usd > maxLiveUsd) maxLiveUsd = cl.total_usd;
+      }
+      const invLiveMax = 1 / Math.max(maxLiveUsd, 1);
+      const sortedCl = clusters.slice().sort((a, b) => (a.total_usd || 0) - (b.total_usd || 0));
+      const drawnLabelYs = [];
+
+      for (const cl of sortedCl) {
+        const cy = candleSeries.priceToCoordinate(cl.price);
+        if (cy === null || cy < -12 || cy > plotH + 12) continue;
+        const norm = Math.pow(Math.min(1, (cl.total_usd || 0) * invLiveMax), 0.72);
+        const isBid = cl.side === "bid";
+        const isWall = Boolean(cl.is_wall);
+        const { thickness, col, alpha } = getStripeStyle(norm, isBid, isWall);
+
+        // Bigger liquidity = LONGER horizontal stripe stretching further into the candles!
+        const minSpan = Math.max(plotW - xLast + barW * 2, isCompact ? 34 : 58);
+        const maxSpan = isCompact ? plotW * 0.45 : plotW * 0.58;
+        const stripeLen = Math.min(plotW, minSpan + Math.pow(norm, 1.1) * (maxSpan - minSpan) + (isWall ? 30 : 0));
+        const xStart = Math.max(0, plotW - stripeLen);
+
+        heatmapUnderlayCtx.save();
+        if (isWall && norm >= 0.55) {
+          heatmapUnderlayCtx.shadowColor = hexToRgba(col, isLight ? 0.35 : 0.65);
+          heatmapUnderlayCtx.shadowBlur = isCompact ? 5 : 8;
+        }
+        const grad = heatmapUnderlayCtx.createLinearGradient(xStart, 0, plotW, 0);
+        grad.addColorStop(0, hexToRgba(col, 0.04));
+        grad.addColorStop(0.28, hexToRgba(col, alpha * 0.65));
+        grad.addColorStop(0.82, hexToRgba(col, alpha));
+        grad.addColorStop(1, hexToRgba(col, Math.min(0.95, alpha * 1.15)));
+        heatmapUnderlayCtx.fillStyle = grad;
+        heatmapUnderlayCtx.fillRect(xStart, cy - thickness * 0.5, plotW - xStart, thickness);
+
+        // Crisp bright center core on massive whale walls so they pop like Bookmap!
+        if (isWall && thickness >= 4.2) {
+          heatmapUnderlayCtx.fillStyle = isLight ? "rgba(255,255,255,0.45)" : "rgba(255,255,255,0.38)";
+          heatmapUnderlayCtx.fillRect(Math.max(xStart, plotW - stripeLen * 0.65), cy - 0.6, Math.min(plotW, stripeLen * 0.65), 1.2);
+        }
+        heatmapUnderlayCtx.restore();
+
+        // Compact USD label right on top whale walls (anti-overlap!)
+        if (
+          isWall &&
+          norm >= 0.42 &&
+          cy > 26 &&
+          cy < plotH - 16 &&
+          drawnLabelYs.every((ly) => Math.abs(ly - cy) >= (isCompact ? 18 : 20))
+        ) {
+          drawnLabelYs.push(cy);
+          const lbl = cl.total_fmt || fmtUsdCompact(cl.total_usd);
+          heatmapUnderlayCtx.save();
+          heatmapUnderlayCtx.font = isCompact
+            ? "700 8.5px ui-monospace, Consolas, monospace"
+            : "700 9.5px ui-monospace, Consolas, monospace";
+          const tw = heatmapUnderlayCtx.measureText(lbl).width;
+          const bx = plotW - tw - 10;
+          const by = cy - 7;
+          heatmapUnderlayCtx.fillStyle = isLight ? "rgba(255,255,255,0.86)" : "rgba(8,12,22,0.82)";
+          heatmapUnderlayCtx.fillRect(bx, by, tw + 7, 14);
+          heatmapUnderlayCtx.fillStyle = col;
+          heatmapUnderlayCtx.textAlign = "right";
+          heatmapUnderlayCtx.textBaseline = "middle";
+          heatmapUnderlayCtx.fillText(lbl, plotW - 6, cy);
+          heatmapUnderlayCtx.restore();
+        }
+      }
+    }
+
+    // 4. Compact Top-Left Orderbook HeatMap Micro-Legend (thin -> thick liquidity line guide)
     const lgX = 8;
     const lgY = 8;
-    const barLen = isNarrow ? 44 : 64;
-    const pillW = isNarrow ? 132 : 168;
+    const pillW = isCompact ? 132 : 168;
     const pillH = 20;
-    heatmapUnderlayCtx.fillStyle = isLight ? "rgba(255,255,255,0.82)" : "rgba(8,12,22,0.72)";
+    heatmapUnderlayCtx.fillStyle = isLight ? "rgba(255,255,255,0.84)" : "rgba(8,12,22,0.74)";
     heatmapUnderlayCtx.fillRect(lgX, lgY, pillW, pillH);
     heatmapUnderlayCtx.strokeStyle = isLight ? "rgba(15,23,42,0.14)" : "rgba(255,255,255,0.12)";
     heatmapUnderlayCtx.lineWidth = 1;
     heatmapUnderlayCtx.strokeRect(lgX + 0.5, lgY + 0.5, pillW - 1, pillH - 1);
 
-    // Live pulsing emerald indicator dot
     heatmapUnderlayCtx.beginPath();
-    heatmapUnderlayCtx.arc(lgX + 9, lgY + pillH / 2, 2.8, 0, Math.PI * 2);
-    heatmapUnderlayCtx.fillStyle = "#22c55e";
+    heatmapUnderlayCtx.arc(lgX + 9, lgY + pillH / 2, 2.7, 0, Math.PI * 2);
+    heatmapUnderlayCtx.fillStyle = "#facc15";
     heatmapUnderlayCtx.fill();
 
     heatmapUnderlayCtx.font = "700 9px ui-monospace, Consolas, monospace";
     heatmapUnderlayCtx.fillStyle = isLight ? "#0f172a" : "#e2e8f0";
     heatmapUnderlayCtx.textAlign = "left";
     heatmapUnderlayCtx.textBaseline = "middle";
-    heatmapUnderlayCtx.fillText("HM", lgX + 16, lgY + pillH / 2 + 0.5);
+    heatmapUnderlayCtx.fillText("OB HM", lgX + 16, lgY + pillH / 2 + 0.5);
 
-    const gX = lgX + 35;
-    const gY = lgY + 6;
-    const gGrad = heatmapUnderlayCtx.createLinearGradient(gX, 0, gX + barLen, 0);
-    gGrad.addColorStop(0.0, "#2e155e");
-    gGrad.addColorStop(0.35, "#16908a");
-    gGrad.addColorStop(0.72, "#5ccc62");
-    gGrad.addColorStop(1.0, "#fef48a");
-    heatmapUnderlayCtx.fillStyle = gGrad;
-    heatmapUnderlayCtx.fillRect(gX, gY, barLen, 8);
+    // 3 miniature ascending thickness stripes (thin -> medium -> thick)
+    const sx0 = lgX + 52;
+    heatmapUnderlayCtx.fillStyle = "#38bdf8";
+    heatmapUnderlayCtx.fillRect(sx0, lgY + 9, 10, 1.6);
+    heatmapUnderlayCtx.fillStyle = "#06d6a0";
+    heatmapUnderlayCtx.fillRect(sx0 + 13, lgY + 8, 12, 3.6);
+    heatmapUnderlayCtx.fillStyle = "#facc15";
+    heatmapUnderlayCtx.fillRect(sx0 + 28, lgY + 6.5, 14, 6.5);
 
-    heatmapUnderlayCtx.fillStyle = isLight ? "#334155" : "#cbd5e1";
-    heatmapUnderlayCtx.font = "600 9px ui-monospace, Consolas, monospace";
-    heatmapUnderlayCtx.fillText(fmtUsdCompact(hm.maxUsd), gX + barLen + 5, lgY + pillH / 2 + 0.5);
+    if (maxLiveUsd > 0) {
+      heatmapUnderlayCtx.fillStyle = isLight ? "#334155" : "#cbd5e1";
+      heatmapUnderlayCtx.font = "600 9px ui-monospace, Consolas, monospace";
+      heatmapUnderlayCtx.fillText(fmtUsdCompact(maxLiveUsd), sx0 + 47, lgY + pillH / 2 + 0.5);
+    }
 
     heatmapUnderlayCtx.restore();
   }
@@ -5114,7 +5056,7 @@
     state.lastBookHash = "";
     state.lastMarkersHash = "";
     recordLiveBookSnapshot();
-    if (state.layers.chartHeatmap) buildOnChartHeatmap();
+    if (isChartHeatmapOn()) buildOnChartHeatmap();
     renderTelemetryAndPanels(snap);
   }
 
@@ -7057,25 +6999,14 @@
   }
 
   function syncLayerCheckboxes() {
-    ["chartHeatmap", "zones", "compactZones", "poc", "msb", "liq", "whales", "news"].forEach((k) => {
+    ["zones", "compactZones", "poc", "msb", "liq", "whales", "news"].forEach((k) => {
       const fx = document.querySelector(`#indicators-drawer input[data-layer-ind="${k}"]`);
       if (fx) fx.checked = Boolean(state.layers[k]);
     });
-    const hmBtn = $("btn-chart-heatmap");
-    if (hmBtn) hmBtn.classList.toggle("active-tool", Boolean(state.layers.chartHeatmap));
     if ($("news-on-chart-drawer")) $("news-on-chart-drawer").checked = Boolean(state.layers.news);
     if ($("news-on-chart-tab")) $("news-on-chart-tab").checked = Boolean(state.layers.news);
-    syncChartHeatmapBg();
   }
   syncLayerCheckboxes();
-
-  $("btn-chart-heatmap")?.addEventListener("click", () => {
-    state.layers.chartHeatmap = !state.layers.chartHeatmap;
-    saveLayersState();
-    syncLayerCheckboxes();
-    if (state.layers.chartHeatmap) buildOnChartHeatmap();
-    scheduleOverlayDraw();
-  });
 
   // ------------------------------------------------------------------
   // Live Theme & Color Application Engine (applies to ALL charts, indicators & UI)
@@ -7108,7 +7039,7 @@
     // 1. Main BTC chart & overlay indicator lines
     chart.applyOptions({
       layout: {
-        background: { type: "solid", color: state.layers.chartHeatmap ? "rgba(0, 0, 0, 0)" : theme.btcBg },
+        background: { type: "solid", color: isChartHeatmapOn() ? "rgba(0, 0, 0, 0)" : theme.btcBg },
         textColor: theme.axisText,
       },
       grid: {
@@ -8677,6 +8608,7 @@
     vpvr: false,
     levels: false,
     atrstop: false,
+    heatmap: true,
     smartsl: false,
     rinai: false,
     rinsignal: false,
@@ -10130,6 +10062,8 @@
     for (const rs of ribbonSeriesList) {
       rs.applyOptions({ visible: Boolean(activeInds.ribbon) });
     }
+    syncChartHeatmapBg();
+    if (activeInds.heatmap) buildOnChartHeatmap();
     // CRITICAL: Immediately clear data from any disabled overlay series so hidden timestamps never pollute chart.timeScale()!
     withRangeSyncPaused(() => {
       clearOverlaySeries(false);
@@ -11111,10 +11045,6 @@
         state.lastMarkersHash = "";
         if (state.snapshot) updateMarkers(state.snapshot.chart_markers || []);
       } else {
-        if (lk === "chartHeatmap") {
-          syncChartHeatmapBg();
-          if (state.layers.chartHeatmap) buildOnChartHeatmap();
-        }
         if (lk === "news") {
           if (!state.layers.news && typeof hideChartNewsTooltip === "function") hideChartNewsTooltip();
           if (typeof updateNextEventPill === "function") updateNextEventPill();
@@ -11138,7 +11068,6 @@
     Object.keys(activeInds).forEach((k) => { activeInds[k] = false; });
     if (setName === "empty") {
       // Pure empty TradingView candle chart (zero sub-panes, zero overlays, zero zones/liquidity)
-      state.layers.chartHeatmap = false;
       state.layers.zones = false;
       state.layers.liq = false;
       state.layers.poc = false;

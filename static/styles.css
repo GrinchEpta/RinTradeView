@@ -4972,7 +4972,6 @@ html.theme-light {
 .dd-trigger,
 .btn-coin-select,
 .btn-ind-bar,
-.btn-heatmap-bar,
 .btn-add-alert-bar {
   background: var(--mono-btn-bg) !important;
   color: var(--mono-btn-fg) !important;
@@ -4983,7 +4982,6 @@ html.theme-light {
 .dd-trigger:hover,
 .btn-coin-select:hover,
 .btn-ind-bar:hover,
-.btn-heatmap-bar:hover,
 .btn-add-alert-bar:hover {
   background: var(--mono-btn-hover) !important;
   border-color: var(--mono-btn-border-hi) !important;
