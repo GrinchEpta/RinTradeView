@@ -2309,11 +2309,15 @@ class MarketAnalyzer:
         for i in range(31, n):
             stoch_d[i] = (stoch_k[i] + stoch_k[i - 1] + stoch_k[i - 2]) / 3.0
 
-        # Candle volume delta proxy
+        # Candle volume delta proxy + Relative Volume (SMA20) for buy/sell spike filter
         bar_delta = [
             ((2.0 * closes[i] - highs[i] - lows[i]) / max(highs[i] - lows[i], 1e-12)) * vols[i]
             for i in range(n)
         ]
+        vol_ratio = [1.0] * n
+        for i in range(20, n):
+            avg_v = sum(vols[i - 20 : i]) / 20.0
+            vol_ratio[i] = (vols[i] / avg_v) if avg_v > 1e-12 else 1.0
 
         # 5. Fast Composite 0..100 Oscillator Wave (StochRSI + Squeeze Momentum + ADX DI±, EMA3)
         raw_wave = [50.0] * n
@@ -2324,7 +2328,7 @@ class MarketAnalyzer:
             raw_wave[i] = max(1.5, min(98.5, 0.40 * stoch_k[i] + 0.35 * norm_sqz + 0.25 * norm_di))
         osc = _ema(raw_wave, 3)
 
-        # 6. RinSignal Pro v82: Unified 5-Factor Signal Engine (exact JS parity)
+        # 6. RinSignal Pro v83: Clean Anti-Noise 5-Factor Reversal & Volume-Spike Engine (exact JS parity)
         last_long_bar = -999
         last_short_bar = -999
         last_any_bar = -999
@@ -2338,8 +2342,20 @@ class MarketAnalyzer:
                 continue
             hi16 = max(highs[i - 16 : i + 1])
             lo16 = min(lows[i - 16 : i + 1])
-            if (hi16 - lo16) < a_i * 2.4:
+            if (hi16 - lo16) < a_i * 2.6:
                 continue
+
+            rng = max(c_high - c_low, 1e-12)
+            close_pos = (c_close - c_low) / rng
+            body_r = abs(c_close - c_open) / rng
+            max_vr2 = max(vol_ratio[i], vol_ratio[i - 1])
+            max_vr3 = max(vol_ratio[i], vol_ratio[i - 1], vol_ratio[i - 2])
+
+            w_lo40 = min(lows[max(0, i - 40) : i + 1])
+            w_hi40 = max(highs[max(0, i - 40) : i + 1])
+            pos40 = ((c_close - w_lo40) / (w_hi40 - w_lo40)) if (w_hi40 > w_lo40) else 0.5
+            dist_l = (c_close - min(lows[i - 4 : i + 1])) / a_i
+            dist_s = (max(highs[i - 4 : i + 1]) - c_close) / a_i
 
             # Factor 1: Price x OI Crossover
             has_oi = (p_oi_diff[i] is not None) and (p_oi_diff[i - 1] is not None)
@@ -2359,56 +2375,73 @@ class MarketAnalyzer:
                             oi_cross_up = True
                         if dk < 0.0 and dkp >= 0.0 and d_cur < d_prev:
                             oi_cross_dn = True
-                if d_cur > d_prev and d_prev <= 0.12 and d_cur >= -0.06 and (d_cur - d_prev) >= 0.06:
+                if d_cur > d_prev and d_prev <= 0.12 and d_cur >= -0.06 and (d_cur - d_prev) >= 0.05:
                     oi_near_up = True
-                if d_cur < d_prev and d_prev >= -0.12 and d_cur <= 0.06 and (d_prev - d_cur) >= 0.06:
+                if d_cur < d_prev and d_prev >= -0.12 and d_cur <= 0.06 and (d_prev - d_cur) >= 0.05:
                     oi_near_dn = True
 
-            # Factor 2: ADX (DI+ / DI-) Peak-Narrowing + Crossover + Rapid Snap
-            sp = [dip_arr[k] - dim_arr[k] for k in range(i - 12, i + 1)]
-            cur_sp = sp[-1]
-            prev_sp = sp[-2]
+            # Factor 2: ADX (DI+ / DI-) — TRUE Max Separation (18-bar extreme >= 20) + SHARP Narrowing of BOTH lines
+            sp_win = [dip_arr[k] - dim_arr[k] for k in range(i - 18, i + 1)]
+            cur_sp = sp_win[-1]
+            prev_sp = sp_win[-2]
+            prev2_sp = sp_win[-3]
 
-            max_pos_sp = max(sp[:-1])
-            peak_pos_idx = max(k for k in range(len(sp) - 1) if sp[k] == max_pos_sp)
-            adx_narrow_s = (
-                max_pos_sp >= 14.0
-                and peak_pos_idx >= len(sp) - 4
+            max_pos_sp = max(sp_win[:-1])
+            peak_pos_idx = max(k for k in range(len(sp_win) - 1) if sp_win[k] == max_pos_sp)
+            drop_s = max_pos_sp - cur_sp
+            step_s = prev_sp - cur_sp
+            both_turn_s = dip_arr[i] < dip_arr[i - 1] and dim_arr[i] > dim_arr[i - 1]
+            adx_peak_s = (
+                max_pos_sp >= 20.0
+                and peak_pos_idx >= len(sp_win) - 7
+                and prev_sp >= max_pos_sp * 0.72
                 and cur_sp < prev_sp
-                and (max_pos_sp - cur_sp) >= 1.2
+                and both_turn_s
+                and (drop_s >= 3.6 or (drop_s / max(max_pos_sp, 1.0)) >= 0.14)
+                and (step_s >= 2.2 or (prev2_sp - cur_sp) >= 4.2)
+                and pos40 >= 0.56
             )
 
-            min_neg_sp = min(sp[:-1])
-            peak_neg_idx = max(k for k in range(len(sp) - 1) if sp[k] == min_neg_sp)
-            adx_narrow_l = (
-                (-min_neg_sp) >= 14.0
-                and peak_neg_idx >= len(sp) - 4
+            min_neg_sp = min(sp_win[:-1])
+            peak_neg_val = -min_neg_sp
+            peak_neg_idx = max(k for k in range(len(sp_win) - 1) if sp_win[k] == min_neg_sp)
+            drop_l = cur_sp - min_neg_sp
+            step_l = cur_sp - prev_sp
+            both_turn_l = dim_arr[i] < dim_arr[i - 1] and dip_arr[i] > dip_arr[i - 1]
+            adx_peak_l = (
+                peak_neg_val >= 20.0
+                and peak_neg_idx >= len(sp_win) - 7
+                and (-prev_sp) >= peak_neg_val * 0.72
                 and cur_sp > prev_sp
-                and (cur_sp - min_neg_sp) >= 1.2
+                and both_turn_l
+                and (drop_l >= 3.6 or (drop_l / max(peak_neg_val, 1.0)) >= 0.14)
+                and (step_l >= 2.2 or (cur_sp - prev2_sp) >= 4.2)
+                and pos40 <= 0.44
             )
 
-            adx_cross_l = any((dip_arr[k] - dim_arr[k]) > 0.0 and (dip_arr[k - 1] - dim_arr[k - 1]) <= 0.0 for k in range(i - 2, i + 1)) and cur_sp > prev_sp
-            adx_cross_s = any((dip_arr[k] - dim_arr[k]) < 0.0 and (dip_arr[k - 1] - dim_arr[k - 1]) >= 0.0 for k in range(i - 2, i + 1)) and cur_sp < prev_sp
+            adx_cross_l = any((dip_arr[k] - dim_arr[k]) > 0.0 and (dip_arr[k - 1] - dim_arr[k - 1]) <= 0.0 for k in range(i - 1, i + 1)) and cur_sp > prev_sp and (cur_sp - prev_sp) >= 2.5
+            adx_cross_s = any((dip_arr[k] - dim_arr[k]) < 0.0 and (dip_arr[k - 1] - dim_arr[k - 1]) >= 0.0 for k in range(i - 1, i + 1)) and cur_sp < prev_sp and (prev_sp - cur_sp) >= 2.5
+            adx_snap_l = (prev_sp <= -4.0 and cur_sp >= -3.5 and (cur_sp - prev_sp) >= 5.5)
+            adx_snap_s = (prev_sp >= 4.0 and cur_sp <= 3.5 and (prev_sp - cur_sp) >= 5.5)
 
-            adx_snap_l = (prev_sp <= -4.0 and cur_sp >= -3.5 and (cur_sp - prev_sp) >= 5.0)
-            adx_snap_s = (prev_sp >= 4.0 and cur_sp <= 3.5 and (prev_sp - cur_sp) >= 5.0)
-
-            adx_ok_l = adx_narrow_l or adx_cross_l or adx_snap_l
-            adx_ok_s = adx_narrow_s or adx_cross_s or adx_snap_s
-
-            # Factor 3: Squeeze Momentum
+            # Factor 3: Squeeze Momentum + Buy/Sell Volume Spike
             sqz_up = sqz_mom[i] > sqz_mom[i - 1]
             sqz_dn = sqz_mom[i] < sqz_mom[i - 1]
             sqz_flip_up = sqz_mom[i] > 0.0 and sqz_mom[i - 1] <= 0.0
             sqz_flip_dn = sqz_mom[i] < 0.0 and sqz_mom[i - 1] >= 0.0
-            sqz_strong_up = sqz_up and (sqz_flip_up or sqz_mom[i] > 0.0 or sqz_mom[i - 1] > sqz_mom[i - 2] or (sqz_mom[i] - sqz_mom[i - 1]) > a_i * 0.12)
-            sqz_strong_dn = sqz_dn and (sqz_flip_dn or sqz_mom[i] < 0.0 or sqz_mom[i - 1] < sqz_mom[i - 2] or (sqz_mom[i - 1] - sqz_mom[i]) > a_i * 0.12)
+            sqz_surge_up = sqz_up and (sqz_flip_up or (sqz_mom[i] - sqz_mom[i - 1]) >= a_i * 0.22)
+            sqz_surge_dn = sqz_dn and (sqz_flip_dn or (sqz_mom[i - 1] - sqz_mom[i]) >= a_i * 0.22)
 
-            # Factor 4: Stochastic RSI reversal filter
+            vol_buy_spike = (max_vr2 >= 1.35 and bar_delta[i] > 0.0) or (vol_ratio[i] >= 1.65 and body_r >= 0.42)
+            vol_sell_spike = (max_vr2 >= 1.35 and bar_delta[i] < 0.0) or (vol_ratio[i] >= 1.65 and body_r >= 0.42)
+
+            # Factor 4: Stochastic RSI reversal confirmation
             min_stk4 = min(stoch_k[i - 3 : i + 1])
             max_stk4 = max(stoch_k[i - 3 : i + 1])
             stoch_l = (stoch_k[i] > stoch_k[i - 1]) and (stoch_k[i] > stoch_d[i] or min_stk4 <= 35.0)
             stoch_s = (stoch_k[i] < stoch_k[i - 1]) and (stoch_k[i] < stoch_d[i] or max_stk4 >= 65.0)
+            stoch_climax_l = min_stk4 <= 30.0 and (stoch_k[i] >= stoch_k[i - 1] - 1.5 or rsi_full[i] > rsi_full[i - 1] + 2.0)
+            stoch_climax_s = max_stk4 >= 70.0 and (stoch_k[i] <= stoch_k[i - 1] + 1.5 or rsi_full[i] < rsi_full[i - 1] - 2.0)
 
             # Factor 5: RSI(14) Auxiliary Rating Booster ONLY (never blocks!)
             min_rsi4 = min(rsi_full[i - 4 : i + 1])
@@ -2416,50 +2449,50 @@ class MarketAnalyzer:
             rsi_boost_l = 18 if min_rsi4 <= 34.0 else (12 if min_rsi4 <= 42.0 else (6 if rsi_full[i] > rsi_full[i - 1] and rsi_full[i] <= 55.0 else 0))
             rsi_boost_s = 18 if max_rsi4 >= 66.0 else (12 if max_rsi4 >= 58.0 else (6 if rsi_full[i] < rsi_full[i - 1] and rsi_full[i] >= 45.0 else 0))
 
-            # Fast zero-lag candle check
-            rng = max(c_high - c_low, 1e-12)
-            close_pos = (c_close - c_low) / rng
-            bull_bar = c_close > c_open and close_pos >= 0.48 and bar_delta[i] >= 0.0
-            bear_bar = c_close < c_open and close_pos <= 0.52 and bar_delta[i] <= 0.0
+            # Strong impulsive reversal candle
+            bull_bar = c_close > c_open and (close_pos >= 0.54 or (close_pos >= 0.46 and body_r >= 0.45)) and (bar_delta[i] > 0.0 or (body_r >= 0.50 and vol_ratio[i] >= 2.0))
+            bear_bar = c_close < c_open and (close_pos <= 0.46 or (close_pos <= 0.54 and body_r >= 0.45)) and (bar_delta[i] < 0.0 or (body_r >= 0.50 and vol_ratio[i] >= 2.0))
 
             # ---- LONG ----
-            if bull_bar and sqz_up and stoch_l and (i - last_long_bar) >= 9 and (i - last_any_bar) >= 4:
+            if bull_bar and sqz_up and (i - last_long_bar) >= 12 and (i - last_any_bar) >= 6:
                 oi_ok_l = oi_cross_up or oi_near_up
-                oi_rising = (not has_oi) or (p_oi_diff[i] > p_oi_diff[i - 1])  # type: ignore[operator]
-                fire_l = (
-                    (oi_ok_l and adx_ok_l)
-                    or (oi_cross_up and sqz_strong_up and cur_sp > prev_sp)
-                    or (adx_ok_l and (sqz_flip_up or (sqz_strong_up and oi_rising)))
-                )
-                if fire_l:
+                oi_rising = (not has_oi) or (p_oi_diff[i] > p_oi_diff[i - 1] - 0.02)  # type: ignore[operator]
+                p_peak_l = adx_peak_l and (vol_buy_spike or oi_ok_l or (sqz_surge_up and max_vr2 >= 1.15)) and (stoch_l or stoch_climax_l)
+                p_oi_l = oi_ok_l and stoch_l and pos40 <= 0.72 and dist_l <= 2.4 and (adx_peak_l or adx_cross_l or adx_snap_l or (cur_sp > prev_sp + 2.0 and sqz_surge_up)) and (max_vr3 >= 1.30 or sqz_flip_up)
+                p_cross_l = (adx_cross_l or adx_snap_l) and stoch_l and sqz_surge_up and max_vr2 >= 1.30 and pos40 <= 0.70 and dist_l <= 2.3 and oi_rising
+
+                if p_peak_l or p_oi_l or p_cross_l:
                     score = 0
                     tags: list[str] = []
                     if oi_cross_up:
-                        score += 34
+                        score += 32
                         tags.append("OI×")
                     elif oi_near_up:
-                        score += 22
+                        score += 20
                         tags.append("OI~")
-                    if adx_cross_l:
+                    if adx_peak_l:
+                        score += 30
+                        tags.append("DI-Peak")
+                    elif adx_cross_l:
                         score += 28
                         tags.append("DI×")
                     elif adx_snap_l:
                         score += 26
                         tags.append("DI→×")
-                    elif adx_narrow_l:
-                        score += 26
-                        tags.append("DI-Peak")
                     if sqz_flip_up:
-                        score += 22
+                        score += 20
                         tags.append("SQZ0↑")
-                    elif sqz_strong_up:
-                        score += 18
+                    elif sqz_surge_up:
+                        score += 16
                         tags.append("SQZ+")
                     else:
+                        score += 10
+                    if max_vr2 >= 1.35:
                         score += 12
-                    score += 16  # StochRSI
+                        tags.append(f"VOL{max_vr2:.1f}x")
+                    score += 12
                     rsi_boosted = rsi_boost_l >= 12
-                    final_score = min(99, max(58, score + rsi_boost_l))
+                    final_score = min(99, max(62, score + rsi_boost_l))
                     if rsi_boosted:
                         tags.append("RSI★")
                     last_long_bar = i
@@ -2479,43 +2512,45 @@ class MarketAnalyzer:
                     continue
 
             # ---- SHORT ----
-            if bear_bar and sqz_dn and stoch_s and (i - last_short_bar) >= 9 and (i - last_any_bar) >= 4:
+            if bear_bar and sqz_dn and (i - last_short_bar) >= 12 and (i - last_any_bar) >= 6:
                 oi_ok_s = oi_cross_dn or oi_near_dn
-                oi_falling = (not has_oi) or (p_oi_diff[i] < p_oi_diff[i - 1])  # type: ignore[operator]
-                fire_s = (
-                    (oi_ok_s and adx_ok_s)
-                    or (oi_cross_dn and sqz_strong_dn and cur_sp < prev_sp)
-                    or (adx_ok_s and (sqz_flip_dn or (sqz_strong_dn and oi_falling)))
-                )
-                if fire_s:
+                oi_falling = (not has_oi) or (p_oi_diff[i] < p_oi_diff[i - 1] + 0.02)  # type: ignore[operator]
+                p_peak_s = adx_peak_s and (vol_sell_spike or oi_ok_s or (sqz_surge_dn and max_vr2 >= 1.15)) and (stoch_s or stoch_climax_s)
+                p_oi_s = oi_ok_s and stoch_s and pos40 >= 0.28 and dist_s <= 2.4 and (adx_peak_s or adx_cross_s or adx_snap_s or (cur_sp < prev_sp - 2.0 and sqz_surge_dn)) and (max_vr3 >= 1.30 or sqz_flip_dn)
+                p_cross_s = (adx_cross_s or adx_snap_s) and stoch_s and sqz_surge_dn and max_vr2 >= 1.30 and pos40 >= 0.30 and dist_s <= 2.3 and oi_falling
+
+                if p_peak_s or p_oi_s or p_cross_s:
                     score = 0
                     tags = []
                     if oi_cross_dn:
-                        score += 34
+                        score += 32
                         tags.append("OI×")
                     elif oi_near_dn:
-                        score += 22
+                        score += 20
                         tags.append("OI~")
-                    if adx_cross_s:
+                    if adx_peak_s:
+                        score += 30
+                        tags.append("DI-Peak")
+                    elif adx_cross_s:
                         score += 28
                         tags.append("DI×")
                     elif adx_snap_s:
                         score += 26
                         tags.append("DI→×")
-                    elif adx_narrow_s:
-                        score += 26
-                        tags.append("DI-Peak")
                     if sqz_flip_dn:
-                        score += 22
+                        score += 20
                         tags.append("SQZ0↓")
-                    elif sqz_strong_dn:
-                        score += 18
+                    elif sqz_surge_dn:
+                        score += 16
                         tags.append("SQZ-")
                     else:
+                        score += 10
+                    if max_vr2 >= 1.35:
                         score += 12
-                    score += 16  # StochRSI
+                        tags.append(f"VOL{max_vr2:.1f}x")
+                    score += 12
                     rsi_boosted = rsi_boost_s >= 12
-                    final_score = min(99, max(58, score + rsi_boost_s))
+                    final_score = min(99, max(62, score + rsi_boost_s))
                     if rsi_boosted:
                         tags.append("RSI★")
                     last_short_bar = i
