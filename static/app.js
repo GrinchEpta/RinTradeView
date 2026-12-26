@@ -8335,7 +8335,7 @@
     return { bands, cloud };
   }
 
-  // Fast 5-Factor Unified Turning-Point Engine (RinSignal Pro v82)
+  // Clean Anti-Noise 5-Factor Reversal & Volume-Spike Engine (RinSignal Pro v83)
   // 1. Primary Trigger: Price x Open Interest (OI) normalized crossover (48-bar rolling scale)
   // 2. ADX (DI+ / DI-): Max spread peak + start of narrowing AND DI+/DI- crossover / rapid snap
   // 3. Squeeze Momentum (20, 2.0, 1.5): Real-time buy/sell momentum & zero-line flip
@@ -8492,11 +8492,18 @@
     for (let i = 29; i < n; i++) stochK[i] = (rawStoch[i] + rawStoch[i - 1] + rawStoch[i - 2]) / 3;
     for (let i = 31; i < n; i++) stochD[i] = (stochK[i] + stochK[i - 1] + stochK[i - 2]) / 3;
 
-    // Candle Volume Delta proxy
+    // Candle Volume Delta proxy + Relative Volume (SMA20) for buy/sell spike filter
     const barDelta = new Array(n).fill(0);
+    const volRatio = new Array(n).fill(1);
     for (let i = 0; i < n; i++) {
       const rng = Math.max(highs[i] - lows[i], 1e-12);
       barDelta[i] = ((2 * closes[i] - highs[i] - lows[i]) / rng) * vols[i];
+      if (i >= 20) {
+        let sumV = 0;
+        for (let k = i - 20; k < i; k++) sumV += vols[k];
+        const avgV = sumV / 20;
+        volRatio[i] = avgV > 1e-12 ? vols[i] / avgV : 1;
+      }
     }
 
     // 5. Fast Composite 0..100 Oscillator Wave (StochRSI + Squeeze Momentum + ADX DI±, EMA3)
@@ -8518,7 +8525,7 @@
       series.push({ time: candles[i].time, value: Number(osc[i].toFixed(2)) });
     }
 
-    // 6. RinSignal Pro v82: Unified 5-Factor Signal Engine (exact analyzer.py parity, closed candles only)
+    // 6. RinSignal Pro v83: Clean Anti-Noise 5-Factor Reversal & Volume-Spike Engine (exact analyzer.py parity)
     const closedN = n - 1;
     const signals = [];
     let lastLongBar = -999;
@@ -8536,7 +8543,28 @@
         if (highs[k] > hi16) hi16 = highs[k];
         if (lows[k] < lo16) lo16 = lows[k];
       }
-      if ((hi16 - lo16) < aI * 2.4) continue;
+      if ((hi16 - lo16) < aI * 2.6) continue;
+
+      const rng = Math.max(cHigh - cLow, 1e-12);
+      const closePos = (cClose - cLow) / rng;
+      const bodyR = Math.abs(cClose - cOpen) / rng;
+      const maxVr2 = Math.max(volRatio[i], volRatio[i - 1]);
+      const maxVr3 = Math.max(volRatio[i], volRatio[i - 1], volRatio[i - 2]);
+
+      let wLo40 = Infinity, wHi40 = -Infinity;
+      for (let k = Math.max(0, i - 40); k <= i; k++) {
+        if (lows[k] < wLo40) wLo40 = lows[k];
+        if (highs[k] > wHi40) wHi40 = highs[k];
+      }
+      const pos40 = wHi40 > wLo40 ? (cClose - wLo40) / (wHi40 - wLo40) : 0.5;
+
+      let minLo5 = Infinity, maxHi5 = -Infinity;
+      for (let k = i - 4; k <= i; k++) {
+        if (lows[k] < minLo5) minLo5 = lows[k];
+        if (highs[k] > maxHi5) maxHi5 = highs[k];
+      }
+      const distL = (cClose - minLo5) / aI;
+      const distS = (maxHi5 - cClose) / aI;
 
       // Factor 1: Price x OI Crossover
       const hasOi = pOiDiff[i] !== null && pOiDiff[i - 1] !== null;
@@ -8550,16 +8578,17 @@
             if (dk < 0 && dkp >= 0 && dCur < dPrev) oiCrossDn = true;
           }
         }
-        if (dCur > dPrev && dPrev <= 0.12 && dCur >= -0.06 && (dCur - dPrev) >= 0.06) oiNearUp = true;
-        if (dCur < dPrev && dPrev >= -0.12 && dCur <= 0.06 && (dPrev - dCur) >= 0.06) oiNearDn = true;
+        if (dCur > dPrev && dPrev <= 0.12 && dCur >= -0.06 && (dCur - dPrev) >= 0.05) oiNearUp = true;
+        if (dCur < dPrev && dPrev >= -0.12 && dCur <= 0.06 && (dPrev - dCur) >= 0.05) oiNearDn = true;
       }
 
-      // Factor 2: ADX (DI+ / DI-) Peak-Narrowing + Crossover + Rapid Snap
-      const spLen = 13;
+      // Factor 2: ADX (DI+ / DI-) — TRUE Max Separation (18-bar extreme >= 20) + SHARP Narrowing of BOTH lines
+      const spLen = 19;
       const sp = new Array(spLen);
-      for (let k = 0; k < spLen; k++) sp[k] = dipArr[i - 12 + k] - dimArr[i - 12 + k];
+      for (let k = 0; k < spLen; k++) sp[k] = dipArr[i - 18 + k] - dimArr[i - 18 + k];
       const curSp = sp[spLen - 1];
       const prevSp = sp[spLen - 2];
+      const prev2Sp = sp[spLen - 3];
 
       let maxPosSp = -Infinity, peakPosIdx = 0;
       let minNegSp = Infinity, peakNegIdx = 0;
@@ -8567,34 +8596,57 @@
         if (sp[k] >= maxPosSp) { maxPosSp = sp[k]; peakPosIdx = k; }
         if (sp[k] <= minNegSp) { minNegSp = sp[k]; peakNegIdx = k; }
       }
-      const adxNarrowS = maxPosSp >= 14.0 && peakPosIdx >= spLen - 4 && curSp < prevSp && (maxPosSp - curSp) >= 1.2;
-      const adxNarrowL = (-minNegSp) >= 14.0 && peakNegIdx >= spLen - 4 && curSp > prevSp && (curSp - minNegSp) >= 1.2;
+      const dropS = maxPosSp - curSp;
+      const stepS = prevSp - curSp;
+      const bothTurnS = dipArr[i] < dipArr[i - 1] && dimArr[i] > dimArr[i - 1];
+      const adxPeakS =
+        maxPosSp >= 20.0 &&
+        peakPosIdx >= spLen - 7 &&
+        prevSp >= maxPosSp * 0.72 &&
+        curSp < prevSp &&
+        bothTurnS &&
+        (dropS >= 3.6 || (dropS / Math.max(maxPosSp, 1.0)) >= 0.14) &&
+        (stepS >= 2.2 || (prev2Sp - curSp) >= 4.2) &&
+        pos40 >= 0.56;
+
+      const peakNegVal = -minNegSp;
+      const dropL = curSp - minNegSp;
+      const stepL = curSp - prevSp;
+      const bothTurnL = dimArr[i] < dimArr[i - 1] && dipArr[i] > dipArr[i - 1];
+      const adxPeakL =
+        peakNegVal >= 20.0 &&
+        peakNegIdx >= spLen - 7 &&
+        (-prevSp) >= peakNegVal * 0.72 &&
+        curSp > prevSp &&
+        bothTurnL &&
+        (dropL >= 3.6 || (dropL / Math.max(peakNegVal, 1.0)) >= 0.14) &&
+        (stepL >= 2.2 || (curSp - prev2Sp) >= 4.2) &&
+        pos40 <= 0.44;
 
       let rawCrossL = false, rawCrossS = false;
-      for (let k = i - 2; k <= i; k++) {
+      for (let k = i - 1; k <= i; k++) {
         const sNow = dipArr[k] - dimArr[k];
         const sPrv = dipArr[k - 1] - dimArr[k - 1];
         if (sNow > 0 && sPrv <= 0) rawCrossL = true;
         if (sNow < 0 && sPrv >= 0) rawCrossS = true;
       }
-      const adxCrossL = rawCrossL && curSp > prevSp;
-      const adxCrossS = rawCrossS && curSp < prevSp;
+      const adxCrossL = rawCrossL && curSp > prevSp && (curSp - prevSp) >= 2.5;
+      const adxCrossS = rawCrossS && curSp < prevSp && (prevSp - curSp) >= 2.5;
+      const adxSnapL = prevSp <= -4.0 && curSp >= -3.5 && (curSp - prevSp) >= 5.5;
+      const adxSnapS = prevSp >= 4.0 && curSp <= 3.5 && (prevSp - curSp) >= 5.5;
 
-      const adxSnapL = prevSp <= -4.0 && curSp >= -3.5 && (curSp - prevSp) >= 5.0;
-      const adxSnapS = prevSp >= 4.0 && curSp <= 3.5 && (prevSp - curSp) >= 5.0;
-
-      const adxOkL = adxNarrowL || adxCrossL || adxSnapL;
-      const adxOkS = adxNarrowS || adxCrossS || adxSnapS;
-
-      // Factor 3: Squeeze Momentum
+      // Factor 3: Squeeze Momentum + Buy/Sell Volume Spike
       const sqzUp = sqzMom[i] > sqzMom[i - 1];
       const sqzDn = sqzMom[i] < sqzMom[i - 1];
       const sqzFlipUp = sqzMom[i] > 0 && sqzMom[i - 1] <= 0;
       const sqzFlipDn = sqzMom[i] < 0 && sqzMom[i - 1] >= 0;
-      const sqzStrongUp = sqzUp && (sqzFlipUp || sqzMom[i] > 0 || sqzMom[i - 1] > sqzMom[i - 2] || (sqzMom[i] - sqzMom[i - 1]) > aI * 0.12);
-      const sqzStrongDn = sqzDn && (sqzFlipDn || sqzMom[i] < 0 || sqzMom[i - 1] < sqzMom[i - 2] || (sqzMom[i - 1] - sqzMom[i]) > aI * 0.12);
+      const sqzSurgeUp = sqzUp && (sqzFlipUp || (sqzMom[i] - sqzMom[i - 1]) >= aI * 0.22);
+      const sqzSurgeDn = sqzDn && (sqzFlipDn || (sqzMom[i - 1] - sqzMom[i]) >= aI * 0.22);
 
-      // Factor 4: Stochastic RSI reversal filter
+      const volBuySpike = (maxVr2 >= 1.35 && barDelta[i] > 0) || (volRatio[i] >= 1.65 && bodyR >= 0.42);
+      const volSellSpike = (maxVr2 >= 1.35 && barDelta[i] < 0) || (volRatio[i] >= 1.65 && bodyR >= 0.42);
+
+      // Factor 4: Stochastic RSI reversal confirmation
       let minStk4 = 100, maxStk4 = 0;
       for (let k = i - 3; k <= i; k++) {
         if (stochK[k] < minStk4) minStk4 = stochK[k];
@@ -8602,6 +8654,8 @@
       }
       const stochL = stochK[i] > stochK[i - 1] && (stochK[i] > stochD[i] || minStk4 <= 35.0);
       const stochS = stochK[i] < stochK[i - 1] && (stochK[i] < stochD[i] || maxStk4 >= 65.0);
+      const stochClimaxL = minStk4 <= 30.0 && (stochK[i] >= stochK[i - 1] - 1.5 || rsiFull[i] > rsiFull[i - 1] + 2.0);
+      const stochClimaxS = maxStk4 >= 70.0 && (stochK[i] <= stochK[i - 1] + 1.5 || rsiFull[i] < rsiFull[i - 1] - 2.0);
 
       // Factor 5: RSI(14) Auxiliary Rating Booster ONLY (never blocks!)
       let minRsi4 = 100, maxRsi4 = 0;
@@ -8612,34 +8666,33 @@
       const rsiBoostL = minRsi4 <= 34.0 ? 18 : (minRsi4 <= 42.0 ? 12 : (rsiFull[i] > rsiFull[i - 1] && rsiFull[i] <= 55.0 ? 6 : 0));
       const rsiBoostS = maxRsi4 >= 66.0 ? 18 : (maxRsi4 >= 58.0 ? 12 : (rsiFull[i] < rsiFull[i - 1] && rsiFull[i] >= 45.0 ? 6 : 0));
 
-      // Fast zero-lag candle check
-      const rng = Math.max(cHigh - cLow, 1e-12);
-      const closePos = (cClose - cLow) / rng;
-      const bullBar = cClose > cOpen && closePos >= 0.48 && barDelta[i] >= 0;
-      const bearBar = cClose < cOpen && closePos <= 0.52 && barDelta[i] <= 0;
+      // Strong impulsive reversal candle
+      const bullBar = cClose > cOpen && (closePos >= 0.54 || (closePos >= 0.46 && bodyR >= 0.45)) && (barDelta[i] > 0 || (bodyR >= 0.50 && volRatio[i] >= 2.0));
+      const bearBar = cClose < cOpen && (closePos <= 0.46 || (closePos <= 0.54 && bodyR >= 0.45)) && (barDelta[i] < 0 || (bodyR >= 0.50 && volRatio[i] >= 2.0));
 
       // ---- LONG ----
-      if (bullBar && sqzUp && stochL && (i - lastLongBar) >= 9 && (i - lastAnyBar) >= 4) {
+      if (bullBar && sqzUp && (i - lastLongBar) >= 12 && (i - lastAnyBar) >= 6) {
         const oiOkL = oiCrossUp || oiNearUp;
-        const oiRising = !hasOi || pOiDiff[i] > pOiDiff[i - 1];
-        const fireL =
-          (oiOkL && adxOkL) ||
-          (oiCrossUp && sqzStrongUp && curSp > prevSp) ||
-          (adxOkL && (sqzFlipUp || (sqzStrongUp && oiRising)));
-        if (fireL) {
+        const oiRising = !hasOi || pOiDiff[i] > pOiDiff[i - 1] - 0.02;
+        const pPeakL = adxPeakL && (volBuySpike || oiOkL || (sqzSurgeUp && maxVr2 >= 1.15)) && (stochL || stochClimaxL);
+        const pOiL = oiOkL && stochL && pos40 <= 0.72 && distL <= 2.4 && (adxPeakL || adxCrossL || adxSnapL || (curSp > prevSp + 2.0 && sqzSurgeUp)) && (maxVr3 >= 1.30 || sqzFlipUp);
+        const pCrossL = (adxCrossL || adxSnapL) && stochL && sqzSurgeUp && maxVr2 >= 1.30 && pos40 <= 0.70 && distL <= 2.3 && oiRising;
+
+        if (pPeakL || pOiL || pCrossL) {
           let score = 0;
           const tags = [];
-          if (oiCrossUp) { score += 34; tags.push("OI×"); }
-          else if (oiNearUp) { score += 22; tags.push("OI~"); }
-          if (adxCrossL) { score += 28; tags.push("DI×"); }
+          if (oiCrossUp) { score += 32; tags.push("OI×"); }
+          else if (oiNearUp) { score += 20; tags.push("OI~"); }
+          if (adxPeakL) { score += 30; tags.push("DI-Peak"); }
+          else if (adxCrossL) { score += 28; tags.push("DI×"); }
           else if (adxSnapL) { score += 26; tags.push("DI→×"); }
-          else if (adxNarrowL) { score += 26; tags.push("DI-Peak"); }
-          if (sqzFlipUp) { score += 22; tags.push("SQZ0↑"); }
-          else if (sqzStrongUp) { score += 18; tags.push("SQZ+"); }
-          else score += 12;
-          score += 16;
+          if (sqzFlipUp) { score += 20; tags.push("SQZ0↑"); }
+          else if (sqzSurgeUp) { score += 16; tags.push("SQZ+"); }
+          else score += 10;
+          if (maxVr2 >= 1.35) { score += 12; tags.push(`VOL${maxVr2.toFixed(1)}x`); }
+          score += 12;
           const rsiBoosted = rsiBoostL >= 12;
-          const finalScore = Math.min(99, Math.max(58, score + rsiBoostL));
+          const finalScore = Math.min(99, Math.max(62, score + rsiBoostL));
           if (rsiBoosted) tags.push("RSI★");
           lastLongBar = i;
           lastAnyBar = i;
@@ -8662,27 +8715,28 @@
       }
 
       // ---- SHORT ----
-      if (bearBar && sqzDn && stochS && (i - lastShortBar) >= 9 && (i - lastAnyBar) >= 4) {
+      if (bearBar && sqzDn && (i - lastShortBar) >= 12 && (i - lastAnyBar) >= 6) {
         const oiOkS = oiCrossDn || oiNearDn;
-        const oiFalling = !hasOi || pOiDiff[i] < pOiDiff[i - 1];
-        const fireS =
-          (oiOkS && adxOkS) ||
-          (oiCrossDn && sqzStrongDn && curSp < prevSp) ||
-          (adxOkS && (sqzFlipDn || (sqzStrongDn && oiFalling)));
-        if (fireS) {
+        const oiFalling = !hasOi || pOiDiff[i] < pOiDiff[i - 1] + 0.02;
+        const pPeakS = adxPeakS && (volSellSpike || oiOkS || (sqzSurgeDn && maxVr2 >= 1.15)) && (stochS || stochClimaxS);
+        const pOiS = oiOkS && stochS && pos40 >= 0.28 && distS <= 2.4 && (adxPeakS || adxCrossS || adxSnapS || (curSp < prevSp - 2.0 && sqzSurgeDn)) && (maxVr3 >= 1.30 || sqzFlipDn);
+        const pCrossS = (adxCrossS || adxSnapS) && stochS && sqzSurgeDn && maxVr2 >= 1.30 && pos40 >= 0.30 && distS <= 2.3 && oiFalling;
+
+        if (pPeakS || pOiS || pCrossS) {
           let score = 0;
           const tags = [];
-          if (oiCrossDn) { score += 34; tags.push("OI×"); }
-          else if (oiNearDn) { score += 22; tags.push("OI~"); }
-          if (adxCrossS) { score += 28; tags.push("DI×"); }
+          if (oiCrossDn) { score += 32; tags.push("OI×"); }
+          else if (oiNearDn) { score += 20; tags.push("OI~"); }
+          if (adxPeakS) { score += 30; tags.push("DI-Peak"); }
+          else if (adxCrossS) { score += 28; tags.push("DI×"); }
           else if (adxSnapS) { score += 26; tags.push("DI→×"); }
-          else if (adxNarrowS) { score += 26; tags.push("DI-Peak"); }
-          if (sqzFlipDn) { score += 22; tags.push("SQZ0↓"); }
-          else if (sqzStrongDn) { score += 18; tags.push("SQZ-"); }
-          else score += 12;
-          score += 16;
+          if (sqzFlipDn) { score += 20; tags.push("SQZ0↓"); }
+          else if (sqzSurgeDn) { score += 16; tags.push("SQZ-"); }
+          else score += 10;
+          if (maxVr2 >= 1.35) { score += 12; tags.push(`VOL${maxVr2.toFixed(1)}x`); }
+          score += 12;
           const rsiBoosted = rsiBoostS >= 12;
-          const finalScore = Math.min(99, Math.max(58, score + rsiBoostS));
+          const finalScore = Math.min(99, Math.max(62, score + rsiBoostS));
           if (rsiBoosted) tags.push("RSI★");
           lastShortBar = i;
           lastAnyBar = i;
