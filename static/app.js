@@ -2737,10 +2737,11 @@
       }
     }
 
-    // 0. Translucent Cyan/Magenta Trend Ribbon Cloud (when Trend Ribbon overlay is enabled)
+    // 0. Dynamic Multi-Factor Strength Trend Ribbon Cloud (v89: pale cyan -> deep blue | soft pink -> deep red)
     if (activeInds.ribbon && state.ribbonData && state.ribbonData.length > 1) {
       const btcMeta0 = getTargetMeta("btc");
       const rb = state.ribbonData;
+      const baseAlpha = Math.max(0.05, Math.min(0.75, (Number(theme.ribbonAlpha ?? 22)) / 100));
       for (let i = 1; i < rb.length; i++) {
         const a = rb[i - 1], b = rb[i];
         const x1 = dataTimeToX(btcMeta0, a.time);
@@ -2757,11 +2758,55 @@
         overlayCtx.lineTo(x2, y2S);
         overlayCtx.lineTo(x1, y1S);
         overlayCtx.closePath();
-        const rbAlpha = Math.max(0, Math.min(0.75, (Number(theme.ribbonAlpha ?? 22)) / 100));
-        overlayCtx.fillStyle = b.bull
-          ? hexToRgba(theme.ribbonBullCloud || theme.ribbonBull || "#22d3ee", rbAlpha)
-          : hexToRgba(theme.ribbonBearCloud || theme.ribbonBear || "#ec4899", Math.min(0.8, rbAlpha * 1.08));
+        const absStr = Math.min(1, Math.abs(b.score ?? (b.bull ? 60 : -60)) / 100);
+        const dynAlpha = Math.max(0.06, Math.min(0.78, baseAlpha * (0.58 + absStr * 0.72)));
+        overlayCtx.fillStyle = hexToRgba(b.cloudHex || (b.bull ? "#22d3ee" : "#ec4899"), dynAlpha);
         overlayCtx.fill();
+      }
+
+      // Sleek compact live Trend Strength status badge (top-right inside plot, never blocks candles!)
+      const lastRb = rb[rb.length - 1];
+      if (lastRb && Number.isFinite(lastRb.score)) {
+        const sc = Math.round(lastRb.score);
+        const absS = Math.abs(sc);
+        const isCompactRb = plotW < 520;
+        const isLightRb = isLightHex(theme.btcBg || "#0c111b");
+        let stateLbl;
+        if (sc >= 65) stateLbl = isCompactRb ? `Сильный ↑ +${sc}%` : `Сильный восх. тренд +${sc}%`;
+        else if (sc >= 32) stateLbl = isCompactRb ? `Умер. ↑ +${sc}%` : `Умеренный восх. +${sc}%`;
+        else if (sc > 8) stateLbl = isCompactRb ? `Слаб. ↑ +${sc}%` : `Слабый восх. +${sc}%`;
+        else if (sc <= -65) stateLbl = isCompactRb ? `Сильный ↓ ${sc}%` : `Сильный нисх. тренд ${sc}%`;
+        else if (sc <= -32) stateLbl = isCompactRb ? `Умер. ↓ ${sc}%` : `Умеренный нисх. ${sc}%`;
+        else if (sc < -8) stateLbl = isCompactRb ? `Слаб. ↓ ${sc}%` : `Слабый нисх. ${sc}%`;
+        else stateLbl = isCompactRb ? `Флэт ${sc}%` : `Флэт / переход (${sc}%)`;
+
+        const extraInfo = !isCompactRb && lastRb.adx ? ` • ADX ${Math.round(lastRb.adx)}` : "";
+        const fullTxt = `${stateLbl}${extraInfo}`;
+        overlayCtx.save();
+        overlayCtx.font = isCompactRb
+          ? "700 9px ui-monospace, Consolas, monospace"
+          : "700 10px ui-monospace, Consolas, monospace";
+        const tw = overlayCtx.measureText(fullTxt).width;
+        const pw = tw + 22;
+        const ph = 20;
+        const px = Math.max(8, plotW - pw - 10);
+        const py = 8;
+        overlayCtx.fillStyle = isLightRb ? "rgba(255,255,255,0.86)" : "rgba(8,12,22,0.78)";
+        overlayCtx.fillRect(px, py, pw, ph);
+        overlayCtx.strokeStyle = hexToRgba(lastRb.lineHex || "#38bdf8", 0.55);
+        overlayCtx.lineWidth = 1;
+        overlayCtx.strokeRect(px + 0.5, py + 0.5, pw - 1, ph - 1);
+
+        overlayCtx.beginPath();
+        overlayCtx.arc(px + 9, py + ph / 2, 3.2, 0, Math.PI * 2);
+        overlayCtx.fillStyle = lastRb.lineHex || "#38bdf8";
+        overlayCtx.fill();
+
+        overlayCtx.fillStyle = isLightRb ? "#0f172a" : "#e2e8f0";
+        overlayCtx.textAlign = "left";
+        overlayCtx.textBaseline = "middle";
+        overlayCtx.fillText(fullTxt, px + 16, py + ph / 2 + 0.5);
+        overlayCtx.restore();
       }
     }
 
@@ -8909,36 +8954,264 @@
     return divs.slice(-24);
   }
 
+  function _lerpHexColor(hexA, hexB, t) {
+    const k = Math.max(0, Math.min(1, t));
+    const p = (h) => {
+      const clean = String(h || "#000000").replace("#", "");
+      const num = parseInt(clean.length === 3 ? clean.split("").map((c) => c + c).join("") : clean, 16);
+      return [(num >> 16) & 255, (num >> 8) & 255, num & 255];
+    };
+    const [r1, g1, b1] = p(hexA);
+    const [r2, g2, b2] = p(hexB);
+    const r = Math.round(r1 + (r2 - r1) * k);
+    const g = Math.round(g1 + (g2 - g1) * k);
+    const b = Math.round(b1 + (b2 - b1) * k);
+    return `#${((1 << 24) + (r << 16) + (g << 8) + b).toString(16).slice(1)}`;
+  }
+
+  function ribbonStrengthPalette(score) {
+    // Score in [-100..+100]:
+    // Bearish: soft pink (#f9a8d4) -> vivid pink (#ec4899) -> deep red (#dc2626 / #ff1744)
+    // Bullish: soft pale cyan (#bae6fd) -> bright cyan (#38bdf8) -> deep strong blue (#2563eb / #1d4ed8)
+    const s = Math.max(-100, Math.min(100, score));
+    const a = Math.abs(s) / 100;
+    if (s >= 0) {
+      let lineHex, cloudHex;
+      if (a <= 0.45) {
+        const u = a / 0.45;
+        lineHex = _lerpHexColor("#bae6fd", "#38bdf8", u);
+        cloudHex = _lerpHexColor("#bae6fd", "#22d3ee", u);
+      } else {
+        const u = (a - 0.45) / 0.55;
+        lineHex = _lerpHexColor("#38bdf8", "#2563eb", u);
+        cloudHex = _lerpHexColor("#22d3ee", "#1d4ed8", u);
+      }
+      return { lineHex, cloudHex };
+    } else {
+      let lineHex, cloudHex;
+      if (a <= 0.45) {
+        const u = a / 0.45;
+        lineHex = _lerpHexColor("#fbcfe8", "#f472b6", u);
+        cloudHex = _lerpHexColor("#f9a8d4", "#ec4899", u);
+      } else {
+        const u = (a - 0.45) / 0.55;
+        lineHex = _lerpHexColor("#f472b6", "#ff1744", u);
+        cloudHex = _lerpHexColor("#ec4899", "#dc2626", u);
+      }
+      return { lineHex, cloudHex };
+    }
+  }
+
+  // v89: 6-Factor Multi-Confirmation Trend Ribbon Engine
+  // Factors: (1) 6-EMA Fan Alignment & Slope, (2) ADX(14) + DI+/DI- Trend Power,
+  //          (3) Price Position & Structure vs Ribbon, (4) Squeeze Momentum Direction,
+  //          (5) Smoothed Volume Delta Pressure, (6) Open Interest (ΔOI) Confirmation
   function calcTrendRibbon(candles) {
-    if (!candles || candles.length < 60) return { bands: [], cloud: [] };
-    const rawBands = RIBBON_PERIODS.map((p) => calcEma(candles, p));
-    const mapByTime = rawBands.map((arr) => {
-      const m = new Map();
-      for (const pt of arr) m.set(pt.time, pt.value);
-      return m;
+    const n = candles ? candles.length : 0;
+    if (n < 60) return { bands: [], cloud: [] };
+
+    const closes = new Float64Array(n);
+    const highs = new Float64Array(n);
+    const lows = new Float64Array(n);
+    const vols = new Float64Array(n);
+    for (let i = 0; i < n; i++) {
+      closes[i] = candles[i].close;
+      highs[i] = candles[i].high;
+      lows[i] = candles[i].low;
+      vols[i] = Math.max(Number(candles[i].volume) || 0, 0);
+    }
+
+    // 1. All 6 EMAs (13, 18, 24, 32, 42, 55) directly indexed 0..n-1
+    const emaBands = RIBBON_PERIODS.map((p) => {
+      const out = new Float64Array(n);
+      const k = 2 / (p + 1);
+      let v = closes[0];
+      out[0] = v;
+      for (let i = 1; i < n; i++) {
+        v = closes[i] * k + v * (1 - k);
+        out[i] = v;
+      }
+      return out;
     });
-    const slowArr = rawBands[rawBands.length - 1];
+
+    // 2. Wilder ATR(14) + ADX(14) + DI+ / DI-
+    const atr = new Float64Array(n);
+    const adxArr = new Float64Array(n);
+    const dipArr = new Float64Array(n);
+    const dimArr = new Float64Array(n);
+    const trL = new Float64Array(n);
+    const pdmL = new Float64Array(n);
+    const mdmL = new Float64Array(n);
+    for (let i = 1; i < n; i++) {
+      const upM = highs[i] - highs[i - 1];
+      const dnM = lows[i - 1] - lows[i];
+      pdmL[i] = (upM > dnM && upM > 0) ? upM : 0;
+      mdmL[i] = (dnM > upM && dnM > 0) ? dnM : 0;
+      trL[i] = Math.max(highs[i] - lows[i], Math.abs(highs[i] - closes[i - 1]), Math.abs(lows[i] - closes[i - 1]));
+      atr[i] = i <= 14 ? trL[i] : (atr[i - 1] * 13 + trL[i]) / 14;
+    }
+    let sTr = 0, sPdm = 0, sMdm = 0;
+    for (let i = 1; i <= 14; i++) { sTr += trL[i]; sPdm += pdmL[i]; sMdm += mdmL[i]; }
+    const dxL = new Float64Array(n);
+    for (let i = 14; i < n; i++) {
+      if (i > 14) {
+        sTr = sTr - sTr / 14 + trL[i];
+        sPdm = sPdm - sPdm / 14 + pdmL[i];
+        sMdm = sMdm - sMdm / 14 + mdmL[i];
+      }
+      const dip = sTr > 1e-12 ? (100 * sPdm) / sTr : 0;
+      const dim = sTr > 1e-12 ? (100 * sMdm) / sTr : 0;
+      dipArr[i] = dip;
+      dimArr[i] = dim;
+      dxL[i] = (dip + dim) > 1e-12 ? (100 * Math.abs(dip - dim)) / (dip + dim) : 0;
+    }
+    let adxSum = 0;
+    for (let i = 14; i < 28; i++) adxSum += dxL[i];
+    let adxV = adxSum / 14;
+    adxArr[27] = adxV;
+    for (let i = 28; i < n; i++) {
+      adxV = (adxV * 13 + dxL[i]) / 14;
+      adxArr[i] = adxV;
+    }
+
+    // 3. Squeeze Momentum (len=20)
+    const sqzMom = new Float64Array(n);
+    for (let i = 20; i < n; i++) {
+      let sumC = 0, hi20 = -Infinity, lo20 = Infinity;
+      for (let k = i - 19; k <= i; k++) {
+        sumC += closes[k];
+        if (highs[k] > hi20) hi20 = highs[k];
+        if (lows[k] < lo20) lo20 = lows[k];
+      }
+      sqzMom[i] = closes[i] - ((hi20 + lo20) * 0.5 + sumC / 20) * 0.5;
+    }
+
+    // 4. Smoothed Normalized Volume Delta Pressure (EMA5 of signed bar delta / SMA20 vol)
+    const volPress = new Float64Array(n);
+    let vpEma = 0;
+    for (let i = 20; i < n; i++) {
+      let sumV = 0;
+      for (let k = i - 20; k < i; k++) sumV += vols[k];
+      const avgV = sumV / 20;
+      const rng = Math.max(highs[i] - lows[i], 1e-12);
+      const dRatio = (2 * closes[i] - highs[i] - lows[i]) / rng;
+      const vr = avgV > 1e-9 ? Math.min(2.5, vols[i] / avgV) : 1;
+      const rawP = Math.max(-1, Math.min(1, dRatio * (0.65 + 0.35 * vr)));
+      vpEma = rawP * (2 / 6) + vpEma * (4 / 6);
+      volPress[i] = vpEma;
+    }
+
+    // 5. Optional real Open Interest (ΔOI) confirmation map
+    const oiMap = new Map();
+    if (Array.isArray(state.oiRawPoints) && state.oiRawPoints.length) {
+      for (const p of state.oiRawPoints) {
+        if (p && p.time > 0 && p.oi > 0) oiMap.set(Number(p.time), Number(p.oi));
+      }
+    }
+    const oiAligned = new Float64Array(n);
+    let lastOi = 0;
+    for (let i = 0; i < n; i++) {
+      const v = oiMap.get(candles[i].time);
+      if (v !== undefined) lastOi = v;
+      oiAligned[i] = lastOi;
+    }
+
+    const startIdx = RIBBON_PERIODS[RIBBON_PERIODS.length - 1] - 1; // 54
     const bands = RIBBON_PERIODS.map(() => []);
     const cloud = [];
-    for (const pt of slowArr) {
-      const t = pt.time;
-      const fastV = mapByTime[0].get(t);
-      const slowV = pt.value;
-      if (fastV === undefined) continue;
-      const bull = fastV >= slowV;
-      cloud.push({ time: t, fast: fastV, slow: slowV, bull });
+    let smoothScore = 0;
+
+    for (let i = startIdx; i < n; i++) {
+      const t = candles[i].time;
+      const aI = Math.max(atr[i], closes[i] * 0.0005, 1e-9);
+      const fastV = emaBands[0][i];
+      const slowV = emaBands[emaBands.length - 1][i];
+
+      // Factor 1 (25 pts): 6-EMA Fan Ordering + Spread Width + Dual Slope
+      let fanPairs = 0;
+      for (let b = 0; b < RIBBON_PERIODS.length - 1; b++) {
+        if (emaBands[b][i] > emaBands[b + 1][i]) fanPairs++;
+        else if (emaBands[b][i] < emaBands[b + 1][i]) fanPairs--;
+      }
+      const fanOrder = fanPairs / (RIBBON_PERIODS.length - 1); // -1..+1
+      const spreadNorm = Math.max(-1, Math.min(1, (fastV - slowV) / (aI * 2.4)));
+      const slopeFast = i >= 4 ? Math.max(-1, Math.min(1, (fastV - emaBands[0][i - 4]) / (aI * 1.1))) : 0;
+      const slopeSlow = i >= 6 ? Math.max(-1, Math.min(1, (slowV - emaBands[emaBands.length - 1][i - 6]) / (aI * 0.7))) : 0;
+      const fEma = 0.45 * fanOrder + 0.30 * spreadNorm + 0.15 * slopeFast + 0.10 * slopeSlow; // -1..+1
+
+      // Factor 2 (25 pts): ADX(14) + DI+/DI- directional power
+      const adx = adxArr[i];
+      const diSum = dipArr[i] + dimArr[i];
+      const diBias = diSum > 1e-6 ? (dipArr[i] - dimArr[i]) / diSum : 0; // -1..+1
+      const adxPower = Math.max(0, Math.min(1, (adx - 12) / 26)); // 0 at ADX<=12 (flat), 1 at ADX>=38 (strong trend)
+      const fAdx = diBias * (0.28 + 0.72 * adxPower); // -1..+1
+
+      // Factor 3 (18 pts): Price Structure & Position vs Ribbon + 20-bar channel position
+      const pxVsFast = Math.max(-1, Math.min(1, (closes[i] - fastV) / (aI * 1.6)));
+      const pxVsSlow = Math.max(-1, Math.min(1, (closes[i] - slowV) / (aI * 2.8)));
+      let hi20 = -Infinity, lo20 = Infinity;
+      for (let k = Math.max(0, i - 19); k <= i; k++) {
+        if (highs[k] > hi20) hi20 = highs[k];
+        if (lows[k] < lo20) lo20 = lows[k];
+      }
+      const pos20 = hi20 > lo20 ? ((closes[i] - lo20) / (hi20 - lo20)) * 2 - 1 : 0; // -1..+1
+      const fStruct = 0.40 * pxVsSlow + 0.35 * pxVsFast + 0.25 * pos20;
+
+      // Factor 4 (12 pts): Squeeze Momentum direction & acceleration
+      const sqzNorm = Math.max(-1, Math.min(1, sqzMom[i] / (aI * 2.2)));
+      const sqzSlope = i > 0 ? Math.max(-1, Math.min(1, (sqzMom[i] - sqzMom[i - 1]) / (aI * 0.6))) : 0;
+      const fSqz = 0.70 * sqzNorm + 0.30 * sqzSlope;
+
+      // Factor 5 (10 pts): Smoothed Volume Delta Pressure
+      const fVol = volPress[i]; // -1..+1
+
+      // Factor 6 (10 pts): Open Interest Trend Confirmation (rising OI validates real directional trend!)
+      let fOi = fEma * 0.5; // Neutral fallback if coin has no OI history at this timestamp
+      if (i >= 8 && oiAligned[i] > 0 && oiAligned[i - 8] > 0) {
+        const oiChgPct = ((oiAligned[i] - oiAligned[i - 8]) / oiAligned[i - 8]) * 100;
+        const dirSign = fEma >= 0 ? 1 : -1;
+        // Rising OI (+1.5%+) confirms trend (+1); falling OI dampens conviction slightly
+        const oiConf = Math.max(-0.35, Math.min(1, oiChgPct / 1.8));
+        fOi = dirSign * oiConf;
+      }
+
+      // Raw composite score (-100..+100)
+      let rawScore = (0.26 * fEma + 0.25 * fAdx + 0.18 * fStruct + 0.12 * fSqz + 0.10 * fVol + 0.09 * fOi) * 100;
+
+      // Crucial Flat/Chop Damper: when ADX < 18 AND EMA fan is tangled, suppress fake "strong" color!
+      if (adx < 18 && Math.abs(fanOrder) < 0.85) {
+        const damp = 0.45 + 0.55 * Math.max(0, (adx - 10) / 8);
+        rawScore *= damp;
+      }
+
+      // Smooth EMA3 score for silk-smooth color transitions without 1-bar flicker
+      smoothScore = i === startIdx ? rawScore : (rawScore * 0.45 + smoothScore * 0.55);
+      const finalScore = Math.max(-100, Math.min(100, smoothScore));
+      const bull = finalScore >= 0;
+      const { lineHex, cloudHex } = ribbonStrengthPalette(finalScore);
+
+      cloud.push({
+        time: t,
+        fast: roundIndVal(fastV),
+        slow: roundIndVal(slowV),
+        bull,
+        score: Number(finalScore.toFixed(1)),
+        adx: Number(adx.toFixed(1)),
+        lineHex,
+        cloudHex,
+      });
+
+      const absFrac = Math.abs(finalScore) / 100;
       for (let b = 0; b < RIBBON_PERIODS.length; b++) {
-        const v = mapByTime[b].get(t);
-        if (v !== undefined) {
-          const alpha = b === 0 || b === RIBBON_PERIODS.length - 1 ? 0.92 : 0.45;
-          bands[b].push({
-            time: t,
-            value: v,
-            color: bull
-              ? hexToRgba(theme.ribbonBull || "#22d3ee", alpha)
-              : hexToRgba(theme.ribbonBear || "#ec4899", alpha),
-          });
-        }
+        const isEdge = b === 0 || b === RIBBON_PERIODS.length - 1;
+        const lineAlpha = isEdge
+          ? (0.72 + absFrac * 0.26)
+          : (0.28 + absFrac * 0.30);
+        bands[b].push({
+          time: t,
+          value: roundIndVal(emaBands[b][i]),
+          color: hexToRgba(lineHex, lineAlpha),
+        });
       }
     }
     return { bands, cloud };
