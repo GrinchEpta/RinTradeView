@@ -1007,9 +1007,30 @@ class RadarServer:
             before_ts = 0
         eng = await self.get_engine(symbol, initial_tf=tf, exchange=ex)
         eff_market = "futures" if (market == "spot" and not eng.feed.has_spot) else market
-        older = await eng.feed.fetch_older_klines(market=eff_market, timeframe=tf, before_ts=before_ts)
+        older_k_coro = eng.feed.fetch_older_klines(market=eff_market, timeframe=tf, before_ts=before_ts)
+        older_oi_coro = (
+            eng.feed.fetch_older_oi_history(timeframe=tf, before_ts=before_ts)
+            if hasattr(eng.feed, "fetch_older_oi_history")
+            else asyncio.sleep(0, result=[])
+        )
+        older, older_oi_raw = await asyncio.gather(older_k_coro, older_oi_coro, return_exceptions=True)
+        older = older if isinstance(older, list) else []
+        older_oi_raw = older_oi_raw if isinstance(older_oi_raw, list) else []
+        oi_points: list[dict[str, Any]] = []
+        if older and older_oi_raw:
+            try:
+                oi_res = eng.analyzer.compute_oi_chart(older, older_oi_raw, 0.0)
+                oi_points = oi_res.get("points") or []
+            except Exception:
+                oi_points = []
         return web.Response(
-            text=fast_dumps({"exchange": eng.exchange, "symbol": eng.symbol, "candles": older, "has_more": len(older) >= 50}),
+            text=fast_dumps({
+                "exchange": eng.exchange,
+                "symbol": eng.symbol,
+                "candles": older,
+                "oi_points": oi_points,
+                "has_more": len(older) >= 50,
+            }),
             content_type="application/json",
         )
 

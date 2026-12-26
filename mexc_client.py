@@ -1074,12 +1074,143 @@ class MexcFeedManager:
             self._funding_fetched_at[tf] = now
         return result
 
+    @staticmethod
+    def _stitch_older_oi(primary: dict[int, float], older: dict[int, float]) -> None:
+        if not older:
+            return
+        if not primary:
+            primary.update(older)
+            return
+        earliest_p = min(primary.keys())
+        overlap = [t for t in primary.keys() if t in older and older[t] > 0]
+        if overlap:
+            seam_t = min(overlap)
+            ratio = primary[seam_t] / older[seam_t]
+        else:
+            older_ts = sorted(older.keys())
+            seam_t = min(older_ts, key=lambda t: abs(t - earliest_p))
+            ratio = (primary[earliest_p] / older[seam_t]) if older[seam_t] > 0 else 1.0
+        for t, v in older.items():
+            if t < earliest_p and v > 0:
+                primary[t] = v * ratio
+
+    async def _fetch_oi_binance_pages(self, timeframe: str, end_ms: int | None = None, pages: int = 2) -> dict[int, float]:
+        step = TF_SECONDS[timeframe]
+        bin_tf = {
+            "1m": "5m", "5m": "5m", "15m": "15m", "30m": "30m",
+            "1h": "1h", "4h": "4h", "1d": "1d", "1w": "1d",
+        }[timeframe]
+        out: dict[int, float] = {}
+        cur_end = end_ms
+        for _ in range(pages):
+            params: dict[str, Any] = {"symbol": self.ext_symbol, "period": bin_tf, "limit": 500}
+            if cur_end and cur_end > 0:
+                params["endTime"] = int(cur_end)
+            try:
+                rows = await self._get_json("https://fapi.binance.com/futures/data/openInterestHist", params)
+            except Exception:
+                break
+            if not isinstance(rows, list) or not rows:
+                break
+            oldest_ms = None
+            added = 0
+            for r in rows:
+                tms = int(r.get("timestamp") or 0)
+                ts = (tms // 1000 // step) * step
+                val = float(r.get("sumOpenInterest") or 0.0)
+                if ts > 0 and val > 0:
+                    if ts not in out:
+                        added += 1
+                    out[ts] = val
+                if tms > 0 and (oldest_ms is None or tms < oldest_ms):
+                    oldest_ms = tms
+            if oldest_ms is None or len(rows) < 400 or added == 0:
+                break
+            cur_end = oldest_ms - 1
+        return out
+
+    async def _fetch_oi_bybit_pages(self, timeframe: str, end_ms: int | None = None, pages: int = 4) -> dict[int, float]:
+        step = TF_SECONDS[timeframe]
+        bybit_tf = {
+            "1m": "5min", "5m": "5min", "15m": "15min", "30m": "30min",
+            "1h": "1h", "4h": "4h", "1d": "1d", "1w": "1d",
+        }[timeframe]
+        out: dict[int, float] = {}
+        cur_end = end_ms
+        for _ in range(pages):
+            params: dict[str, Any] = {
+                "category": "linear",
+                "symbol": self.ext_symbol,
+                "intervalTime": bybit_tf,
+                "limit": 200,
+            }
+            if cur_end and cur_end > 0:
+                params["endTime"] = int(cur_end)
+            try:
+                data = await self._get_json("https://api.bybit.com/v5/market/open-interest", params)
+                rows = (data.get("result") or {}).get("list") or []
+            except Exception:
+                break
+            if not rows:
+                break
+            oldest_ms = None
+            for r in rows:
+                tms = int(r.get("timestamp") or 0)
+                ts = (tms // 1000 // step) * step
+                val = float(r.get("openInterest") or 0.0)
+                if ts > 0 and val > 0:
+                    out[ts] = val
+                if tms > 0 and (oldest_ms is None or tms < oldest_ms):
+                    oldest_ms = tms
+            if oldest_ms is None or len(rows) < 50:
+                break
+            cur_end = oldest_ms - 1
+        return out
+
+    async def _fetch_oi_okx_pages(self, timeframe: str, end_ms: int | None = None, pages: int = 8) -> dict[int, float]:
+        step = TF_SECONDS[timeframe]
+        okx_tf = {
+            "1m": "5m", "5m": "5m", "15m": "15m", "30m": "15m",
+            "1h": "1H", "4h": "4H", "1d": "1D", "1w": "1D",
+        }[timeframe]
+        out: dict[int, float] = {}
+        cur_end = end_ms
+        for _ in range(pages):
+            params: dict[str, Any] = {"instId": self.okx_swap, "period": okx_tf, "limit": "100"}
+            if cur_end and cur_end > 0:
+                params["end"] = str(int(cur_end))
+            try:
+                data = await self._get_json("https://www.okx.com/api/v5/rubik/stat/contracts/open-interest-history", params)
+                rows = data.get("data") or []
+            except Exception:
+                break
+            if not rows:
+                break
+            oldest_ms = None
+            added = 0
+            for r in rows:
+                if len(r) < 3:
+                    continue
+                tms = int(r[0])
+                ts = (tms // 1000 // step) * step
+                val = float(r[2] or 0.0)
+                if ts > 0 and val > 0:
+                    if ts not in out:
+                        added += 1
+                    out[ts] = val
+                if tms > 0 and (oldest_ms is None or tms < oldest_ms):
+                    oldest_ms = tms
+            if oldest_ms is None or len(rows) < 30 or added == 0:
+                break
+            cur_end = oldest_ms
+        return out
+
     async def ensure_oi_history(
         self, timeframe: str, force: bool = False
     ) -> list[dict[str, Any]]:
         """
-        Fetch historical BTC Open Interest (in BTC) aligned to timeframe from public
-        Binance + Bybit + OKX endpoints (gracefully aggregating whichever succeed),
+        Fetch deep paginated historical Open Interest aligned to timeframe from public
+        Binance -> Bybit -> OKX endpoints (seam-stitched smoothly up to ~900 bars without cliffs),
         since MEXC public REST only exposes current holdVol.
         """
         if timeframe not in TF_SECONDS:
@@ -1090,89 +1221,21 @@ class MexcFeedManager:
         if not force and timeframe in self.oi_series and age < 55.0:
             return self.oi_series[timeframe]
 
-        step = TF_SECONDS[timeframe]
-        # Map 1m -> 5m (min public OI period) and 1w -> 1d (aggregated to weekly buckets)
-        bin_tf = {
-            "1m": "5m", "5m": "5m", "15m": "15m", "30m": "30m",
-            "1h": "1h", "4h": "4h", "1d": "1d", "1w": "1d",
-        }[timeframe]
-        bybit_tf = {
-            "1m": "5min", "5m": "5min", "15m": "15min", "30m": "30min",
-            "1h": "1h", "4h": "4h", "1d": "1d", "1w": "1d",
-        }[timeframe]
-        okx_tf = {
-            "1m": "5m", "5m": "5m", "15m": "15m", "30m": "15m",
-            "1h": "1H", "4h": "4H", "1d": "1D", "1w": "1D",
-        }[timeframe]
-
-        async def fetch_binance() -> dict[int, float]:
-            rows = await self._get_json(
-                "https://fapi.binance.com/futures/data/openInterestHist",
-                {"symbol": self.ext_symbol, "period": bin_tf, "limit": 500},
-            )
-            out: dict[int, float] = {}
-            for r in rows or []:
-                ts = (int(r["timestamp"]) // 1000 // step) * step
-                val = float(r.get("sumOpenInterest") or 0.0)
-                if val > 0:
-                    out[ts] = val
-            return out
-
-        async def fetch_bybit() -> dict[int, float]:
-            data = await self._get_json(
-                "https://api.bybit.com/v5/market/open-interest",
-                {
-                    "category": "linear",
-                    "symbol": self.ext_symbol,
-                    "intervalTime": bybit_tf,
-                    "limit": 200,
-                },
-            )
-            rows = (data.get("result") or {}).get("list") or []
-            out: dict[int, float] = {}
-            for r in rows:
-                ts = (int(r["timestamp"]) // 1000 // step) * step
-                val = float(r.get("openInterest") or 0.0)
-                if val > 0:
-                    out[ts] = val
-            return out
-
-        async def fetch_okx() -> dict[int, float]:
-            data = await self._get_json(
-                "https://www.okx.com/api/v5/rubik/stat/contracts/open-interest-history",
-                {"instId": self.okx_swap, "period": okx_tf, "limit": 100},
-            )
-            rows = data.get("data") or []
-            out: dict[int, float] = {}
-            for r in rows:
-                if len(r) < 3:
-                    continue
-                ts = (int(r[0]) // 1000 // step) * step
-                val = float(r[2] or 0.0)
-                if val > 0:
-                    out[ts] = val
-            return out
-
-        results = await asyncio.gather(
-            fetch_binance(), fetch_bybit(), fetch_okx(), return_exceptions=True
+        bn_map, bb_map, okx_map = await asyncio.gather(
+            self._fetch_oi_binance_pages(timeframe, end_ms=None, pages=2),
+            self._fetch_oi_bybit_pages(timeframe, end_ms=None, pages=5),
+            self._fetch_oi_okx_pages(timeframe, end_ms=None, pages=9),
+            return_exceptions=True,
         )
-        valid_maps = [r for r in results if isinstance(r, dict) and len(r) >= 10]
-
-        if valid_maps:
-            # Prefer 150+ bar sources (Binance + Bybit) for deep smooth history without step cliffs
-            primary = [m for m in valid_maps if len(m) >= 150] or valid_maps
-            common_ts = set(primary[0].keys())
-            for m in primary[1:]:
-                common_ts &= set(m.keys())
-            if len(common_ts) < 20:
-                # Fallback to the largest single source
-                best = max(valid_maps, key=len)
-                series = [{"time": t, "oi": round(best[t], 1)} for t in sorted(best.keys())]
-            else:
-                series = [
-                    {"time": t, "oi": round(sum(m[t] for m in primary), 1)}
-                    for t in sorted(common_ts)
-                ]
+        maps: list[dict[int, float]] = [
+            m for m in (bn_map, bb_map, okx_map) if isinstance(m, dict) and len(m) >= 10
+        ]
+        if maps:
+            # Start from the highest-priority valid source (Binance -> Bybit -> OKX), then seamlessly stitch deeper history!
+            primary = dict(maps[0])
+            for m in maps[1:]:
+                self._stitch_older_oi(primary, m)
+            series = [{"time": t, "oi": round(primary[t], 2)} for t in sorted(primary.keys())][-1000:]
             if series:
                 self.oi_series[timeframe] = series
                 self._oi_fetched_at[timeframe] = now
@@ -1180,6 +1243,23 @@ class MexcFeedManager:
                     self._oi_base_mexc_btc = self.fut_ticker["oi_btc"]
 
         return self.oi_series.get(timeframe, [])
+
+    async def fetch_older_oi_history(self, timeframe: str, before_ts: int) -> list[dict[str, Any]]:
+        """Fetch older historical OI points strictly before `before_ts` for infinite scroll-left sync."""
+        if timeframe not in TF_SECONDS or before_ts <= 0:
+            return []
+        end_ms = int(before_ts) * 1000 - 1
+        pts = await self._fetch_oi_binance_pages(timeframe, end_ms=end_ms, pages=1)
+        pts = {t: v for t, v in pts.items() if t < before_ts}
+        if len(pts) < 300:
+            seam_ms = (min(pts.keys()) * 1000) if pts else int(before_ts) * 1000
+            bb = await self._fetch_oi_bybit_pages(timeframe, end_ms=seam_ms, pages=3)
+            self._stitch_older_oi(pts, bb)
+        if len(pts) < 300:
+            seam_ms = (min(pts.keys()) * 1000) if pts else int(before_ts) * 1000
+            okx = await self._fetch_oi_okx_pages(timeframe, end_ms=seam_ms, pages=6)
+            self._stitch_older_oi(pts, okx)
+        return [{"time": t, "oi": round(pts[t], 2)} for t in sorted(pts.keys()) if t < before_ts]
 
     def _update_live_candle(self, market: str, price: float, add_vol_usd: float = 0.0) -> None:
         if price <= 0:

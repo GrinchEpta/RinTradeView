@@ -1611,28 +1611,71 @@ class MarketAnalyzer:
                 "oi_last_btc": 0.0,
             }
 
-        candle_map = {int(c["time"]): float(c["close"]) for c in candles}
-        points: list[dict[str, Any]] = []
+        # Map raw OI points by timestamp and interpolate smoothly onto EVERY candle inside the covered OI range
+        oi_by_t: dict[int, float] = {}
         for item in oi_series:
-            t = int(item["time"])
-            p = candle_map.get(t)
-            if p is None or p <= 0:
+            try:
+                t = int(item["time"])
+                v = float(item["oi"])
+                if t > 0 and v > 0:
+                    oi_by_t[t] = v
+            except Exception:
                 continue
+
+        if not oi_by_t:
+            return {
+                "points": [],
+                "status": "neutral",
+                "label": "Накапливаем историю OI...",
+                "price_chg_pct": 0.0,
+                "oi_chg_pct": 0.0,
+                "oi_last_btc": 0.0,
+            }
+
+        sorted_oi_ts = sorted(oi_by_t.keys())
+        first_oi_t = sorted_oi_ts[0]
+        last_oi_t = sorted_oi_ts[-1]
+        oi_idx = 0
+        n_oi = len(sorted_oi_ts)
+
+        points: list[dict[str, Any]] = []
+        for c in candles:
+            t = int(c["time"])
+            p = float(c["close"])
+            if p <= 0 or t < first_oi_t:
+                continue
+            exact = oi_by_t.get(t)
+            if exact is not None:
+                oi_val = exact
+            elif t >= last_oi_t:
+                oi_val = oi_by_t[last_oi_t]
+            else:
+                while oi_idx + 1 < n_oi and sorted_oi_ts[oi_idx + 1] <= t:
+                    oi_idx += 1
+                t0 = sorted_oi_ts[oi_idx]
+                t1 = sorted_oi_ts[min(oi_idx + 1, n_oi - 1)]
+                v0 = oi_by_t[t0]
+                v1 = oi_by_t[t1]
+                if t1 > t0:
+                    frac = (t - t0) / (t1 - t0)
+                    oi_val = v0 + (v1 - v0) * frac
+                else:
+                    oi_val = v0
             points.append({
                 "time": t,
                 "price": _round_px(p, live_price or p),
-                "oi": round(float(item["oi"]), 1),
+                "oi": round(float(oi_val), 2),
             })
 
         # Keep live latest candle price updated on the rightmost OI bar
         if points and live_price > 0:
             last_candle_t = int(candles[-1]["time"])
             if points[-1]["time"] == last_candle_t:
-                points[-1]["price"] = _round_px(live_price)
+                points[-1]["price"] = _round_px(live_price, live_price)
             elif last_candle_t > points[-1]["time"]:
                 points.append({
                     "time": last_candle_t,
-                    "price": _round_px(live_price),
+                    "price": _round_px(live_price, live_price),
                     "oi": points[-1]["oi"],
                 })
 
@@ -1678,7 +1721,7 @@ class MarketAnalyzer:
             label = f"Баланс: Цена {price_chg:+.1f}% • OI {oi_chg:+.1f}%"
 
         return {
-            "points": points[-200:],
+            "points": points[-1200:],
             "status": status,
             "label": label,
             "price_chg_pct": round(price_chg, 2),
