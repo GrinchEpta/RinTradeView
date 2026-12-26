@@ -2800,10 +2800,11 @@
           : hexToRgba(liqAsk, cl.is_wall ? liqWallAlpha : liqNormAlpha);
         overlayCtx.fillRect(plotW - barW, y - barH / 2, barW, barH);
 
-        // Hide floating USD text on smartphones so candles stay 100% unobstructed
+        // Hide floating USD text on smartphones OR when Orderbook HeatMap already renders crisp wall labels
         const clearOfZones = zoneMidYs.every((zy) => Math.abs(zy - y) >= 20);
         if (
           !isCompactPlot &&
+          !isChartHeatmapOn() &&
           wallLabelSet.has(`${cl.side}-${cl.price}`) &&
           clearOfZones &&
           drawnLabelYs.every((ly) => Math.abs(ly - y) >= 18)
