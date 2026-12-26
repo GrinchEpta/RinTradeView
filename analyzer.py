@@ -889,8 +889,9 @@ class MarketAnalyzer:
         }
 
     # ------------------------------------------------------------------
-    # Full-Range Macro Liquidity Density Profile (e.g. $28,000 .. $110,000+ on BTC)
-    # Combines 2.5+ years of daily Volume Nodes + Rejection Wicks + Swing Liquidity Pools
+    # Selective Full-Range Macro Liquidity Magnets (e.g. $28,000 .. $110,000+ on BTC)
+    # Extracts ONLY the 10-14 strongest UNSWEPT swing-high/low & high-volume liquidity pools
+    # so the chart stays 85% clean and immediately shows WHERE price is pulled next!
     # ------------------------------------------------------------------
     def compute_macro_liquidity_profile(
         self,
@@ -910,106 +911,106 @@ class MarketAnalyzer:
         if not lows or not highs:
             return {"min_price": 0.0, "max_price": 0.0, "max_usd": 0.0, "levels": []}
 
-        raw_lo = min(lows)
-        raw_hi = max(highs)
-        # Always cover the entire multi-year historical range AND at least 0.45x .. 2.30x around live price (e.g. $22k..$115k on BTC!)
-        min_p = max(cur_p * 0.15, min(raw_lo * 0.94, cur_p * 0.45))
-        max_p = max(raw_hi * 1.06, cur_p * 2.30)
+        min_p = max(cur_p * 0.15, min(min(lows) * 0.96, cur_p * 0.50))
+        max_p = max(max(highs) * 1.04, cur_p * 2.25)
         span = max(max_p - min_p, cur_p * 0.25)
 
-        n_bins = 160
-        step = span / n_bins
-        vol_bins = np.zeros(n_bins, dtype=np.float64)
-        wick_bins = np.zeros(n_bins, dtype=np.float64)
         n_bars = len(daily_candles)
+        vols = [max(float(c.get("volume") or 0.0), 0.0) for c in daily_candles]
+        avg_v = max(sum(vols) / max(1, n_bars), 1.0)
 
-        for idx, c in enumerate(daily_candles):
-            o = float(c["open"])
-            h = float(c["high"])
-            l = float(c["low"])
-            cl = float(c["close"])
-            v = max(float(c.get("volume") or 0.0), 0.0)
-            if h <= 0 or l <= 0 or v <= 0:
-                continue
-            rec_w = 0.45 + 0.55 * (idx / max(1, n_bars - 1))
-            b_lo = max(0, min(n_bins - 1, int((l - min_p) / step)))
-            b_hi = max(0, min(n_bins - 1, int((h - min_p) / step)))
-            cnt = max(1, b_hi - b_lo + 1)
-            vol_bins[b_lo : b_hi + 1] += (v * rec_w) / cnt
+        # 1. Collect ONLY genuine high-impact macro liquidity candidates:
+        #    - Major 10-day Swing Highs (resting short stops & breakout liquidity above price)
+        #    - Major 10-day Swing Lows (resting long stops & institutional buy pools below price)
+        #    - Extreme high-volume rejection shelves (>= 1.8x daily average volume)
+        #    Bonus weight for UNSWEPT levels (never broken since forming — strongest future price magnets!)
+        candidates: list[dict[str, Any]] = []
+        for i in range(5, n_bars - 2):
+            c = daily_candles[i]
+            o, h, l, cl = float(c["open"]), float(c["high"]), float(c["low"]), float(c["close"])
+            v = vols[i]
+            vr = v / avg_v
+            rec_w = 0.45 + 0.55 * (i / max(1, n_bars - 1))
 
-            # Extra weight on rejection wicks (resting institutional limit walls absorbing aggressive market flow)
-            body_hi = max(o, cl)
-            body_lo = min(o, cl)
-            rng = max(h - l, 1e-12)
-            up_wick = (h - body_hi) / rng
-            dn_wick = (body_lo - l) / rng
-            if up_wick >= 0.22:
-                w_idx = max(0, min(n_bins - 1, int(((h + body_hi) * 0.5 - min_p) / step)))
-                wick_bins[w_idx] += v * rec_w * (0.45 + up_wick)
-            if dn_wick >= 0.22:
-                w_idx = max(0, min(n_bins - 1, int(((l + body_lo) * 0.5 - min_p) / step)))
-                wick_bins[w_idx] += v * rec_w * (0.45 + dn_wick)
+            w_lo = max(0, i - 10)
+            w_hi = min(n_bars, i + 11)
+            local_max_h = max(float(daily_candles[k]["high"]) for k in range(w_lo, w_hi))
+            local_min_l = min(float(daily_candles[k]["low"]) for k in range(w_lo, w_hi))
 
-            # Local 14-day swing highs & lows (resting stop-loss / institutional liquidity magnets)
-            if 6 <= idx < n_bars - 6:
-                win_h = max(float(daily_candles[k]["high"]) for k in range(idx - 6, idx + 7))
-                win_l = min(float(daily_candles[k]["low"]) for k in range(idx - 6, idx + 7))
-                if h >= win_h:
-                    s_idx = max(0, min(n_bins - 1, int((h - min_p) / step)))
-                    wick_bins[s_idx] += v * rec_w * 0.95
-                if l <= win_l:
-                    s_idx = max(0, min(n_bins - 1, int((l - min_p) / step)))
-                    wick_bins[s_idx] += v * rec_w * 0.95
+            # Swing High Magnet (Ask/Short-Liquidation pool)
+            if h >= local_max_h and h > cur_p * 1.03:
+                # Check if untouched since forming (unswept pools are MUCH stronger magnets!)
+                subsequent_max = max((float(daily_candles[k]["high"]) for k in range(i + 1, n_bars)), default=0.0)
+                unswept = subsequent_max < h * 1.005
+                strength = v * rec_w * (2.6 if unswept else 1.15) * (1.0 + min(2.0, vr * 0.4))
+                candidates.append({"price": h, "side": "ask", "score": strength, "unswept": unswept})
 
-        # Add macro psychological round-number liquidity nodes across [min_p .. max_p] (e.g. $28k, $30k, $40k, ..., $100k, $110k)
-        pos_vols = vol_bins[vol_bins > 0]
-        med_v = float(np.median(pos_vols)) if pos_vols.size else max(oi_usd * 0.05, 1_000_000.0)
-        major_step = _nice_step(span / 18.0)
-        if major_step > 0:
-            rp = math.ceil(min_p / major_step) * major_step
-            while rp <= max_p:
-                r_idx = int((rp - min_p) / step)
-                if 0 <= r_idx < n_bins:
-                    is_super_round = abs((rp / (major_step * 2.0)) - round(rp / (major_step * 2.0))) < 0.02
-                    wick_bins[r_idx] += med_v * (0.90 if is_super_round else 0.44)
-                rp += major_step
+            # Swing Low Magnet (Bid/Long-Liquidation pool)
+            if l <= local_min_l and l < cur_p * 0.97:
+                subsequent_min = min((float(daily_candles[k]["low"]) for k in range(i + 1, n_bars)), default=float("inf"))
+                unswept = subsequent_min > l * 0.995
+                strength = v * rec_w * (2.6 if unswept else 1.15) * (1.0 + min(2.0, vr * 0.4))
+                candidates.append({"price": l, "side": "bid", "score": strength, "unswept": unswept})
 
-        combined = vol_bins * 0.62 + wick_bins * 1.15
-        smooth = np.copy(combined)
-        for i in range(1, n_bins - 1):
-            smooth[i] = combined[i - 1] * 0.16 + combined[i] * 0.68 + combined[i + 1] * 0.16
+            # Extreme Volume / Rejection POC Node
+            if vr >= 1.85:
+                mid_p = (h + l + cl) / 3.0
+                if abs(mid_p - cur_p) / cur_p >= 0.04:
+                    candidates.append({
+                        "price": mid_p,
+                        "side": "bid" if mid_p < cur_p else "ask",
+                        "score": v * rec_w * 0.95,
+                        "unswept": False,
+                    })
 
-        pos_s = smooth[smooth > 0]
-        if pos_s.size == 0:
+        # 2. Cluster nearby candidates within 4.5% of price into clean distinct magnet zones
+        def _select_top_magnets(cands: list[dict[str, Any]], max_count: int) -> list[dict[str, Any]]:
+            cands.sort(key=lambda x: x["score"], reverse=True)
+            picked: list[dict[str, Any]] = []
+            for item in cands:
+                px = item["price"]
+                # Merge if within 5.5% of an already-picked stronger magnet so lines stay cleanly spaced!
+                merged_into = None
+                for pk in picked:
+                    if abs(pk["price"] - px) / max(pk["price"], 1e-9) <= 0.055:
+                        merged_into = pk
+                        break
+                if merged_into is not None:
+                    merged_into["score"] += item["score"] * 0.45
+                    merged_into["unswept"] = merged_into["unswept"] or item["unswept"]
+                    merged_into["touches"] += 1
+                elif len(picked) < max_count:
+                    picked.append({**item, "touches": 1})
+            picked.sort(key=lambda x: x["score"], reverse=True)
+            return picked
+
+        ask_mags = _select_top_magnets([c for c in candidates if c["side"] == "ask"], max_count=7)
+        bid_mags = _select_top_magnets([c for c in candidates if c["side"] == "bid"], max_count=6)
+        combined = ask_mags + bid_mags
+        if not combined:
             return {"min_price": _round_px(min_p, cur_p), "max_price": _round_px(max_p, cur_p), "max_usd": 0.0, "levels": []}
 
-        p96 = float(np.percentile(pos_s, 96.0))
-        max_raw = max(p96, float(np.max(smooth)) * 0.80, 1.0)
-        target_top_usd = max(oi_usd * 0.014, 10_000_000.0) if oi_usd > 0 else max(med_v * 0.04, 2_000_000.0)
-        usd_scale = target_top_usd / max_raw
+        max_score = max(x["score"] for x in combined) or 1.0
+        target_top_usd = max(oi_usd * 0.015, 12_000_000.0) if oi_usd > 0 else 10_000_000.0
+
+        # Mark ONLY the #1/#2 strongest magnets on each side as primary golden targets (`is_primary`)
+        top_ask_px = {x["price"] for x in ask_mags[:2]}
+        top_bid_px = {x["price"] for x in bid_mags[:2]}
 
         levels: list[dict[str, Any]] = []
-        for i in range(n_bins):
-            val = float(smooth[i])
-            if val <= 0:
-                continue
-            inten = _clamp((val / max_raw) ** 0.76, 0.05, 1.0)
-            if inten < 0.10:
-                continue
-            px = min_p + (i + 0.5) * step
-            est_usd = val * usd_scale
-            is_local_peak = (
-                (i == 0 or smooth[i] >= smooth[i - 1])
-                and (i == n_bins - 1 or smooth[i] >= smooth[i + 1])
-            )
-            is_wall = inten >= 0.50 or (is_local_peak and inten >= 0.34)
+        for m in sorted(combined, key=lambda x: x["price"]):
+            inten = _clamp((m["score"] / max_score) ** 0.65, 0.25, 1.0)
+            est_usd = (m["score"] / max_score) * target_top_usd
+            is_primary = (m["price"] in top_ask_px) or (m["price"] in top_bid_px)
             levels.append({
-                "price": _round_px(px, cur_p),
-                "side": "bid" if px < cur_p else "ask",
+                "price": _round_px(m["price"], cur_p),
+                "side": m["side"],
                 "usd": round(est_usd, 0),
                 "usd_fmt": _format_usd(est_usd),
                 "intensity": round(inten, 3),
-                "is_wall": is_wall,
+                "is_wall": is_primary or inten >= 0.58,
+                "is_primary": is_primary,
+                "unswept": bool(m["unswept"]),
             })
 
         return {
