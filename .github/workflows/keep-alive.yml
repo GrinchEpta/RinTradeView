@@ -1,9 +1,7 @@
 name: Keep RinTradeView Awake
 
 on:
-  schedule:
-    # Off-peak minutes (:13 and :43) avoid GitHub's :00/:05 cron drop-zone; acts as cold-start backup for app.py's built-in 9m keep-alive
-    - cron: "13,43 * * * *"
+  # Scheduled Render auto-wake disabled by user request (Render sleeps naturally when idle)
   workflow_dispatch:
 
 concurrency:
