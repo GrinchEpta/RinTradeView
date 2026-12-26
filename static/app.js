@@ -2465,71 +2465,47 @@
     heatmapUnderlayCtx.rect(0, 0, plotW, plotH);
     heatmapUnderlayCtx.clip();
 
-    // Helper: crisp thermal stripe color & thickness scaled by liquidity intensity (0..1)
-    const getStripeStyle = (norm, isBid, isWall) => {
+    // Helper: clean directional magnet color & thickness (85% chart stays dark & readable!)
+    const getStripeStyle = (norm, isBid, isPrimary) => {
       const n = Math.max(0, Math.min(1, norm));
-      // Thickness: thin 1.2px dash for small liquidity -> thick 6.5–8.0px glowing bar for massive whale wall!
       const thickness = isCompact
-        ? (1.0 + Math.pow(n, 1.15) * (isWall ? 5.2 : 3.4))
-        : (1.2 + Math.pow(n, 1.15) * (isWall ? 6.8 : 4.2));
-      let col;
-      if (n >= 0.72) {
-        // Massive liquidity -> blazing golden-yellow / amber (instant magnet highlight!)
-        col = isBid ? "#fde047" : "#fbbf24";
-      } else if (n >= 0.40) {
-        // Medium-strong liquidity -> vivid cyan-emerald (Bid) / warm orange-coral (Ask)
-        col = isBid ? "#06d6a0" : "#fb7185";
-      } else {
-        // Light resting liquidity -> sleek muted cyan / dusty coral
-        col = isBid ? "#38bdf8" : "#f43f5e";
-      }
+        ? (isPrimary ? (3.8 + n * 2.4) : (1.2 + n * 2.4))
+        : (isPrimary ? (4.6 + n * 3.0) : (1.4 + n * 2.8));
+      // Primary #1/#2 magnets glow BRIGHT GOLD (instant eye target!), secondary magnets are clean green (Bid/Below) or red (Ask/Above)
+      const col = isPrimary
+        ? "#facc15"
+        : (isBid ? (n >= 0.55 ? "#10b981" : "#38bdf8") : (n >= 0.55 ? "#f43f5e" : "#fb7185"));
       const alpha = isLight
-        ? (0.14 + n * (isWall ? 0.52 : 0.34))
-        : (0.16 + n * (isWall ? 0.74 : 0.48));
+        ? (isPrimary ? 0.62 : (0.16 + n * 0.32))
+        : (isPrimary ? 0.80 : (0.18 + n * 0.42));
       return { thickness, col, alpha };
     };
 
-    // 1. Historical Horizontal Liquidity Shelves (thin -> thick dashes/lines terminating where price broke through!)
+    // 1. Clean Top Intraday Untouched Shelves ONLY (max 6 strongest untouched shelves, zero clutter!)
     if (hm && Array.isArray(hm.shelves) && hm.shelves.length) {
+      const topIntraday = hm.shelves.filter((s) => !s.swept).sort((a, b) => b.usd - a.usd).slice(0, 6);
       const invMaxSh = 1 / Math.max(hm.maxShelfUsd, 1);
-      for (const sh of hm.shelves) {
+      for (const sh of topIntraday) {
         const y = candleSeries.priceToCoordinate(sh.price);
         if (y === null || y < -10 || y > plotH + 10) continue;
         const x1Raw = ts.logicalToCoordinate(sh.startIdx);
-        const x2Raw = ts.logicalToCoordinate(sh.endIdx);
-        if (x1Raw === null || x2Raw === null) continue;
+        if (x1Raw === null) continue;
         const x1 = Math.max(0, x1Raw);
-        const x2 = sh.swept ? Math.min(plotW, x2Raw) : plotW;
-        if (x2 <= x1 + 4) continue;
+        const x2 = plotW;
+        if (x2 <= x1 + 8) continue;
 
-        const norm = Math.pow(Math.min(1, sh.usd * invMaxSh), 0.75);
-        const isBid = sh.side === "bid";
-        const { thickness, col, alpha } = getStripeStyle(norm, isBid, !sh.swept && norm >= 0.65);
-        const finalA = sh.swept ? alpha * 0.45 : alpha * 0.68;
-
-        heatmapUnderlayCtx.save();
-        heatmapUnderlayCtx.fillStyle = hexToRgba(col, finalA);
-        if (sh.swept) {
-          // Dashed horizontal segments for already-swept historical liquidity shelves
-          const segW = Math.max(5, Math.min(14, barW * 1.1));
-          const gap = Math.max(3, segW * 0.45);
-          for (let dx = x1; dx < x2; dx += segW + gap) {
-            heatmapUnderlayCtx.fillRect(dx, y - thickness * 0.5, Math.min(segW, x2 - dx), thickness);
-          }
-        } else {
-          // Solid fading horizontal stripe for active untouched liquidity shelf
-          const grad = heatmapUnderlayCtx.createLinearGradient(x1, 0, x2, 0);
-          grad.addColorStop(0, hexToRgba(col, finalA * 0.35));
-          grad.addColorStop(0.5, hexToRgba(col, finalA));
-          grad.addColorStop(1, hexToRgba(col, finalA * 0.85));
-          heatmapUnderlayCtx.fillStyle = grad;
-          heatmapUnderlayCtx.fillRect(x1, y - thickness * 0.5, x2 - x1, thickness);
-        }
-        heatmapUnderlayCtx.restore();
+        const norm = Math.pow(Math.min(1, sh.usd * invMaxSh), 0.8);
+        const { thickness, col, alpha } = getStripeStyle(norm, sh.side === "bid", false);
+        const grad = heatmapUnderlayCtx.createLinearGradient(x1, 0, x2, 0);
+        grad.addColorStop(0, hexToRgba(col, alpha * 0.15));
+        grad.addColorStop(0.55, hexToRgba(col, alpha * 0.55));
+        grad.addColorStop(1, hexToRgba(col, alpha * 0.45));
+        heatmapUnderlayCtx.fillStyle = grad;
+        heatmapUnderlayCtx.fillRect(x1, y - thickness * 0.5, x2 - x1, thickness);
       }
     }
 
-    // 2. Real-Time Recorded Bookmap Trail Dashes (per-candle horizontal ticks as live orderbook evolves!)
+    // 2. Real-Time Recorded Bookmap Trail Dashes (ONLY top 12 walls per candle so trails stay crisp!)
     if (state.liveBookTrail && state.liveBookTrail.size > 0) {
       let maxTrailUsd = 1;
       for (const snapArr of state.liveBookTrail.values()) {
@@ -2539,17 +2515,19 @@
       }
       const invMaxT = 1 / maxTrailUsd;
       const metaBtc = getTargetMeta("btc");
-      const dashW = Math.max(3, Math.min(18, barW * 0.92));
+      const dashW = Math.max(3, Math.min(16, barW * 0.88));
       for (const [bTime, snapArr] of state.liveBookTrail.entries()) {
         const cx = dataTimeToX(metaBtc, bTime);
         if (cx === null || cx < -dashW || cx > plotW + dashW) continue;
-        for (let k = 0; k < snapArr.length; k++) {
+        const limitK = Math.min(12, snapArr.length);
+        for (let k = 0; k < limitK; k++) {
           const [bp, busd, isBidNum, isWallNum] = snapArr[k];
+          if (!isWallNum && busd < maxTrailUsd * 0.35) continue;
           const cy = candleSeries.priceToCoordinate(bp);
           if (cy === null || cy < -8 || cy > plotH + 8) continue;
-          const norm = Math.pow(Math.min(1, busd * invMaxT), 0.72);
-          const { thickness, col, alpha } = getStripeStyle(norm, isBidNum === 1, isWallNum === 1);
-          heatmapUnderlayCtx.fillStyle = hexToRgba(col, alpha * 0.85);
+          const norm = Math.pow(Math.min(1, busd * invMaxT), 0.78);
+          const { thickness, col, alpha } = getStripeStyle(norm, isBidNum === 1, isWallNum === 1 && norm >= 0.75);
+          heatmapUnderlayCtx.fillStyle = hexToRgba(col, alpha * 0.65);
           heatmapUnderlayCtx.fillRect(cx - dashW * 0.5, cy - thickness * 0.5, dashW, thickness);
         }
       }
@@ -2569,66 +2547,70 @@
       }
     }
     const drawnLabelYs = [];
+    const curPx = state.lastFutPrice || candles[endIdx].close || 0;
+    let topUpMag = null;
+    let topDnMag = null;
 
-    // 0. FULL-RANGE Macro Liquidity Density Stripes (e.g. $28,000 .. $110,000+ across entire chart zoom!)
+    // 3. SELECTIVE Full-Range Macro Liquidity Magnets (ONLY top 10-13 unswept swings across $28k..$110k+!)
     if (state.macroLiqKey !== `${state.exchange}:${state.symbol}`) {
       ensureMacroLiquidityLoaded();
     }
     const macroLvls = state.macroLiqKey === `${state.exchange}:${state.symbol}` ? state.macroLiqData?.levels : null;
     if (Array.isArray(macroLvls) && macroLvls.length) {
-      const curPx = state.lastFutPrice || candles[endIdx].close || 0;
-      // Avoid cluttering the tight inner live-orderbook zone where real-time clusters already draw exact levels
-      const innerLo = Number.isFinite(liveMinP) ? Math.min(liveMinP, curPx * 0.975) : curPx * 0.975;
-      const innerHi = Number.isFinite(liveMaxP) ? Math.max(liveMaxP, curPx * 1.025) : curPx * 1.025;
+      const innerLo = Number.isFinite(liveMinP) ? Math.min(liveMinP, curPx * 0.97) : curPx * 0.97;
+      const innerHi = Number.isFinite(liveMaxP) ? Math.max(liveMaxP, curPx * 1.03) : curPx * 1.03;
       const sortedMacro = macroLvls.slice().sort((a, b) => (a.intensity || 0) - (b.intensity || 0));
 
       for (const ml of sortedMacro) {
         if (ml.price >= innerLo && ml.price <= innerHi) continue;
+        const isBid = ml.price < curPx;
+        if (isBid && (!topDnMag || ml.intensity > topDnMag.intensity)) topDnMag = { price: ml.price, usd: ml.usd, usd_fmt: ml.usd_fmt, intensity: ml.intensity };
+        if (!isBid && (!topUpMag || ml.intensity > topUpMag.intensity)) topUpMag = { price: ml.price, usd: ml.usd, usd_fmt: ml.usd_fmt, intensity: ml.intensity };
+
         const cy = candleSeries.priceToCoordinate(ml.price);
         if (cy === null || cy < -12 || cy > plotH + 12) continue;
-        const norm = Math.max(0.08, Math.min(1, Number(ml.intensity) || 0.2));
-        const isBid = ml.price < curPx;
-        const isWall = Boolean(ml.is_wall);
-        const { thickness, col, alpha } = getStripeStyle(norm, isBid, isWall);
-        const macroSpan = isWall
-          ? Math.max(plotW * 0.55, plotW * (0.42 + norm * 0.52))
-          : Math.max(plotW * 0.28, plotW * (0.20 + norm * 0.42));
+        const norm = Math.max(0.2, Math.min(1, Number(ml.intensity) || 0.35));
+        const isPrimary = Boolean(ml.is_primary);
+        const { thickness, col, alpha } = getStripeStyle(norm, isBid, isPrimary);
+        const macroSpan = isPrimary ? plotW * 0.88 : plotW * (0.36 + norm * 0.32);
         const xStart = Math.max(0, plotW - macroSpan);
 
         heatmapUnderlayCtx.save();
-        if (isWall && norm >= 0.60) {
-          heatmapUnderlayCtx.shadowColor = hexToRgba(col, isLight ? 0.28 : 0.55);
-          heatmapUnderlayCtx.shadowBlur = isCompact ? 4 : 7;
+        if (isPrimary) {
+          heatmapUnderlayCtx.shadowColor = hexToRgba(col, isLight ? 0.35 : 0.70);
+          heatmapUnderlayCtx.shadowBlur = isCompact ? 6 : 10;
         }
         const grad = heatmapUnderlayCtx.createLinearGradient(xStart, 0, plotW, 0);
-        grad.addColorStop(0, hexToRgba(col, 0.03));
-        grad.addColorStop(0.25, hexToRgba(col, alpha * 0.55));
-        grad.addColorStop(0.85, hexToRgba(col, alpha * 0.88));
-        grad.addColorStop(1, hexToRgba(col, Math.min(0.92, alpha)));
+        grad.addColorStop(0, hexToRgba(col, 0.02));
+        grad.addColorStop(0.22, hexToRgba(col, alpha * 0.55));
+        grad.addColorStop(0.85, hexToRgba(col, alpha * 0.92));
+        grad.addColorStop(1, hexToRgba(col, Math.min(0.95, alpha)));
         heatmapUnderlayCtx.fillStyle = grad;
         heatmapUnderlayCtx.fillRect(xStart, cy - thickness * 0.5, plotW - xStart, thickness);
 
-        if (isWall && thickness >= 4.2) {
-          heatmapUnderlayCtx.fillStyle = isLight ? "rgba(255,255,255,0.38)" : "rgba(255,255,255,0.30)";
-          heatmapUnderlayCtx.fillRect(Math.max(xStart, plotW - macroSpan * 0.55), cy - 0.5, Math.min(plotW, macroSpan * 0.55), 1.0);
+        if (isPrimary) {
+          heatmapUnderlayCtx.fillStyle = isLight ? "rgba(255,255,255,0.45)" : "rgba(255,255,255,0.35)";
+          heatmapUnderlayCtx.fillRect(Math.max(xStart, plotW - macroSpan * 0.65), cy - 0.6, Math.min(plotW, macroSpan * 0.65), 1.2);
         }
         heatmapUnderlayCtx.restore();
 
         if (
-          isWall &&
-          norm >= 0.45 &&
-          cy > 26 &&
-          cy < plotH - 16 &&
+          cy > 24 &&
+          cy < plotH - 14 &&
           drawnLabelYs.every((ly) => Math.abs(ly - cy) >= (isCompact ? 20 : 22))
         ) {
           drawnLabelYs.push(cy);
-          const lbl = ml.usd_fmt || fmtUsdCompact(ml.usd);
+          const pctD = curPx > 0 ? ((ml.price - curPx) / curPx) * 100 : 0;
+          const pctStr = `${pctD >= 0 ? "+" : ""}${pctD.toFixed(0)}%`;
+          const lbl = isPrimary
+            ? `★ ${ml.usd_fmt || fmtUsdCompact(ml.usd)} (${pctStr})`
+            : `${ml.usd_fmt || fmtUsdCompact(ml.usd)} (${pctStr})`;
           heatmapUnderlayCtx.save();
           heatmapUnderlayCtx.font = isCompact
             ? "700 8.5px ui-monospace, Consolas, monospace"
             : "700 9.5px ui-monospace, Consolas, monospace";
           const tw = heatmapUnderlayCtx.measureText(lbl).width;
-          heatmapUnderlayCtx.fillStyle = isLight ? "rgba(255,255,255,0.84)" : "rgba(8,12,22,0.78)";
+          heatmapUnderlayCtx.fillStyle = isLight ? "rgba(255,255,255,0.88)" : "rgba(8,12,22,0.84)";
           heatmapUnderlayCtx.fillRect(plotW - tw - 10, cy - 7, tw + 7, 14);
           heatmapUnderlayCtx.fillStyle = col;
           heatmapUnderlayCtx.textAlign = "right";
@@ -2639,64 +2621,70 @@
       }
     }
 
-    // 3. LIVE Real-Time Order Book Horizontal Density Lines (Futures + Spot depth — thicker & longer = bigger $!)
+    // 4. LIVE Real-Time Order Book Top Whale Walls (ONLY top 14 real walls near live price — super clean!)
+    let bestLiveUp = null;
+    let bestLiveDn = null;
     if (Array.isArray(clusters) && clusters.length) {
       const invLiveMax = 1 / Math.max(maxLiveUsd, 1);
-      const sortedCl = clusters.slice().sort((a, b) => (a.total_usd || 0) - (b.total_usd || 0));
+      const topLive = clusters
+        .filter((c) => c && (c.is_wall || c.total_usd >= maxLiveUsd * 0.28))
+        .sort((a, b) => (b.total_usd || 0) - (a.total_usd || 0))
+        .slice(0, 14)
+        .reverse();
 
-      for (const cl of sortedCl) {
+      for (const cl of topLive) {
+        const isBid = cl.side === "bid";
+        if (isBid && (!bestLiveDn || cl.total_usd > bestLiveDn.total_usd)) bestLiveDn = cl;
+        if (!isBid && (!bestLiveUp || cl.total_usd > bestLiveUp.total_usd)) bestLiveUp = cl;
+      }
+
+      for (const cl of topLive) {
         const cy = candleSeries.priceToCoordinate(cl.price);
         if (cy === null || cy < -12 || cy > plotH + 12) continue;
         const norm = Math.pow(Math.min(1, (cl.total_usd || 0) * invLiveMax), 0.72);
         const isBid = cl.side === "bid";
-        const isWall = Boolean(cl.is_wall);
-        const { thickness, col, alpha } = getStripeStyle(norm, isBid, isWall);
+        const isPrimary = (cl === bestLiveUp || cl === bestLiveDn) && norm >= 0.55;
+        const { thickness, col, alpha } = getStripeStyle(norm, isBid, isPrimary);
 
-        // Bigger liquidity = LONGER horizontal stripe stretching further into the candles!
-        const minSpan = Math.max(plotW - xLast + barW * 2, isCompact ? 34 : 58);
-        const maxSpan = isCompact ? plotW * 0.45 : plotW * 0.58;
-        const stripeLen = Math.min(plotW, minSpan + Math.pow(norm, 1.1) * (maxSpan - minSpan) + (isWall ? 30 : 0));
+        const minSpan = Math.max(plotW - xLast + barW * 2, isCompact ? 38 : 64);
+        const maxSpan = isCompact ? plotW * 0.44 : plotW * 0.56;
+        const stripeLen = Math.min(plotW, minSpan + Math.pow(norm, 1.1) * (maxSpan - minSpan) + (isPrimary ? 36 : 0));
         const xStart = Math.max(0, plotW - stripeLen);
 
         heatmapUnderlayCtx.save();
-        if (isWall && norm >= 0.55) {
-          heatmapUnderlayCtx.shadowColor = hexToRgba(col, isLight ? 0.35 : 0.65);
+        if (isPrimary) {
+          heatmapUnderlayCtx.shadowColor = hexToRgba(col, isLight ? 0.35 : 0.68);
           heatmapUnderlayCtx.shadowBlur = isCompact ? 5 : 8;
         }
         const grad = heatmapUnderlayCtx.createLinearGradient(xStart, 0, plotW, 0);
-        grad.addColorStop(0, hexToRgba(col, 0.04));
+        grad.addColorStop(0, hexToRgba(col, 0.03));
         grad.addColorStop(0.28, hexToRgba(col, alpha * 0.65));
-        grad.addColorStop(0.82, hexToRgba(col, alpha));
-        grad.addColorStop(1, hexToRgba(col, Math.min(0.95, alpha * 1.15)));
+        grad.addColorStop(0.84, hexToRgba(col, alpha));
+        grad.addColorStop(1, hexToRgba(col, Math.min(0.95, alpha * 1.1)));
         heatmapUnderlayCtx.fillStyle = grad;
         heatmapUnderlayCtx.fillRect(xStart, cy - thickness * 0.5, plotW - xStart, thickness);
 
-        // Crisp bright center core on massive whale walls so they pop like Bookmap!
-        if (isWall && thickness >= 4.2) {
+        if (isPrimary && thickness >= 4.0) {
           heatmapUnderlayCtx.fillStyle = isLight ? "rgba(255,255,255,0.45)" : "rgba(255,255,255,0.38)";
-          heatmapUnderlayCtx.fillRect(Math.max(xStart, plotW - stripeLen * 0.65), cy - 0.6, Math.min(plotW, stripeLen * 0.65), 1.2);
+          heatmapUnderlayCtx.fillRect(Math.max(xStart, plotW - stripeLen * 0.62), cy - 0.6, Math.min(plotW, stripeLen * 0.62), 1.2);
         }
         heatmapUnderlayCtx.restore();
 
-        // Compact USD label right on top whale walls (anti-overlap!)
         if (
-          isWall &&
-          norm >= 0.42 &&
+          (isPrimary || norm >= 0.50) &&
           cy > 26 &&
           cy < plotH - 16 &&
           drawnLabelYs.every((ly) => Math.abs(ly - cy) >= (isCompact ? 18 : 20))
         ) {
           drawnLabelYs.push(cy);
-          const lbl = cl.total_fmt || fmtUsdCompact(cl.total_usd);
+          const lbl = isPrimary ? `★ ${cl.total_fmt || fmtUsdCompact(cl.total_usd)}` : (cl.total_fmt || fmtUsdCompact(cl.total_usd));
           heatmapUnderlayCtx.save();
           heatmapUnderlayCtx.font = isCompact
             ? "700 8.5px ui-monospace, Consolas, monospace"
             : "700 9.5px ui-monospace, Consolas, monospace";
           const tw = heatmapUnderlayCtx.measureText(lbl).width;
-          const bx = plotW - tw - 10;
-          const by = cy - 7;
-          heatmapUnderlayCtx.fillStyle = isLight ? "rgba(255,255,255,0.86)" : "rgba(8,12,22,0.82)";
-          heatmapUnderlayCtx.fillRect(bx, by, tw + 7, 14);
+          heatmapUnderlayCtx.fillStyle = isLight ? "rgba(255,255,255,0.88)" : "rgba(8,12,22,0.84)";
+          heatmapUnderlayCtx.fillRect(plotW - tw - 10, cy - 7, tw + 7, 14);
           heatmapUnderlayCtx.fillStyle = col;
           heatmapUnderlayCtx.textAlign = "right";
           heatmapUnderlayCtx.textBaseline = "middle";
@@ -2706,42 +2694,55 @@
       }
     }
 
-    // 4. Compact Top-Left Orderbook HeatMap Micro-Legend (thin -> thick liquidity line guide)
+    // 5. Compact Top-Left Directional Magnet Compass Pill (immediately shows WHERE liquidity pulls price!)
+    const upRef = bestLiveUp || topUpMag;
+    const dnRef = bestLiveDn || topDnMag;
+    const upUsd = upRef ? (upRef.total_usd || upRef.usd || 0) : 0;
+    const dnUsd = dnRef ? (dnRef.total_usd || dnRef.usd || 0) : 0;
+    let pullTxt = "Магниты ликвидности";
+    let pullDot = "#facc15";
+    if (upRef && dnRef) {
+      const pullUp = upUsd >= dnUsd * 1.12;
+      const pullDn = dnUsd >= upUsd * 1.12;
+      pullDot = pullUp ? "#10b981" : (pullDn ? "#f43f5e" : "#facc15");
+      const upStr = `↑ ${fmtAxisPrice(upRef.price, isCompact)} (${fmtUsdCompact(upUsd)})`;
+      const dnStr = `↓ ${fmtAxisPrice(dnRef.price, isCompact)} (${fmtUsdCompact(dnUsd)})`;
+      pullTxt = isCompact
+        ? (pullUp ? `Цель ${upStr}` : (pullDn ? `Цель ${dnStr}` : `${upStr}`))
+        : `Магниты: ${upStr}  |  ${dnStr}`;
+    } else if (upRef) {
+      pullTxt = `Магнит ↑ ${fmtAxisPrice(upRef.price, isCompact)} (${fmtUsdCompact(upUsd)})`;
+      pullDot = "#10b981";
+    } else if (dnRef) {
+      pullTxt = `Магнит ↓ ${fmtAxisPrice(dnRef.price, isCompact)} (${fmtUsdCompact(dnUsd)})`;
+      pullDot = "#f43f5e";
+    }
+
+    heatmapUnderlayCtx.save();
+    heatmapUnderlayCtx.font = isCompact
+      ? "700 8.5px ui-monospace, Consolas, monospace"
+      : "700 9.5px ui-monospace, Consolas, monospace";
     const lgX = 8;
     const lgY = 8;
-    const pillW = isCompact ? 132 : 168;
+    const twP = heatmapUnderlayCtx.measureText(pullTxt).width;
+    const pillW = Math.min(plotW - 16, twP + 22);
     const pillH = 20;
-    heatmapUnderlayCtx.fillStyle = isLight ? "rgba(255,255,255,0.84)" : "rgba(8,12,22,0.74)";
+    heatmapUnderlayCtx.fillStyle = isLight ? "rgba(255,255,255,0.88)" : "rgba(8,12,22,0.80)";
     heatmapUnderlayCtx.fillRect(lgX, lgY, pillW, pillH);
-    heatmapUnderlayCtx.strokeStyle = isLight ? "rgba(15,23,42,0.14)" : "rgba(255,255,255,0.12)";
+    heatmapUnderlayCtx.strokeStyle = hexToRgba(pullDot, 0.45);
     heatmapUnderlayCtx.lineWidth = 1;
     heatmapUnderlayCtx.strokeRect(lgX + 0.5, lgY + 0.5, pillW - 1, pillH - 1);
 
     heatmapUnderlayCtx.beginPath();
-    heatmapUnderlayCtx.arc(lgX + 9, lgY + pillH / 2, 2.7, 0, Math.PI * 2);
-    heatmapUnderlayCtx.fillStyle = "#facc15";
+    heatmapUnderlayCtx.arc(lgX + 9, lgY + pillH / 2, 2.9, 0, Math.PI * 2);
+    heatmapUnderlayCtx.fillStyle = pullDot;
     heatmapUnderlayCtx.fill();
 
-    heatmapUnderlayCtx.font = "700 9px ui-monospace, Consolas, monospace";
     heatmapUnderlayCtx.fillStyle = isLight ? "#0f172a" : "#e2e8f0";
     heatmapUnderlayCtx.textAlign = "left";
     heatmapUnderlayCtx.textBaseline = "middle";
-    heatmapUnderlayCtx.fillText("OB HM", lgX + 16, lgY + pillH / 2 + 0.5);
-
-    // 3 miniature ascending thickness stripes (thin -> medium -> thick)
-    const sx0 = lgX + 52;
-    heatmapUnderlayCtx.fillStyle = "#38bdf8";
-    heatmapUnderlayCtx.fillRect(sx0, lgY + 9, 10, 1.6);
-    heatmapUnderlayCtx.fillStyle = "#06d6a0";
-    heatmapUnderlayCtx.fillRect(sx0 + 13, lgY + 8, 12, 3.6);
-    heatmapUnderlayCtx.fillStyle = "#facc15";
-    heatmapUnderlayCtx.fillRect(sx0 + 28, lgY + 6.5, 14, 6.5);
-
-    if (maxLiveUsd > 0) {
-      heatmapUnderlayCtx.fillStyle = isLight ? "#334155" : "#cbd5e1";
-      heatmapUnderlayCtx.font = "600 9px ui-monospace, Consolas, monospace";
-      heatmapUnderlayCtx.fillText(fmtUsdCompact(maxLiveUsd), sx0 + 47, lgY + pillH / 2 + 0.5);
-    }
+    heatmapUnderlayCtx.fillText(pullTxt, lgX + 16, lgY + pillH / 2 + 0.5);
+    heatmapUnderlayCtx.restore();
 
     heatmapUnderlayCtx.restore();
   }
