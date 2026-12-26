@@ -58,6 +58,9 @@
     },
     chartHmGrid: null,
     liveBookTrail: new Map(),
+    macroLiqData: null,
+    macroLiqKey: "",
+    macroLiqFetching: false,
     newsData: { past: [], upcoming: [], base: savedSym.replace(/_USDT$/i, ""), updated_at: 0 },
     newsFilter: "all",
     selectedNewsId: null,
@@ -2257,6 +2260,30 @@
     return typeof activeInds !== "undefined" && Boolean(activeInds.heatmap);
   }
 
+  async function ensureMacroLiquidityLoaded() {
+    if (!isChartHeatmapOn()) return;
+    const key = `${state.exchange}:${state.symbol}`;
+    if (state.macroLiqKey === key && state.macroLiqData) return;
+    if (state.macroLiqFetching) return;
+    state.macroLiqFetching = true;
+    try {
+      const resp = await fetch(
+        `/api/macro_liquidity?exchange=${encodeURIComponent(state.exchange)}&symbol=${encodeURIComponent(state.symbol)}`
+      );
+      if (resp.ok) {
+        const data = await resp.json();
+        if (`${state.exchange}:${state.symbol}` === key) {
+          state.macroLiqData = data;
+          state.macroLiqKey = key;
+          scheduleOverlayDraw();
+        }
+      }
+    } catch (_) {
+    } finally {
+      state.macroLiqFetching = false;
+    }
+  }
+
   function syncChartHeatmapBg() {
     const active = isChartHeatmapOn();
     try {
@@ -2528,16 +2555,94 @@
       }
     }
 
-    // 3. LIVE Real-Time Order Book Horizontal Density Lines (Futures + Spot depth — thicker & longer = bigger $!)
     const clusters = state.snapshot?.liquidity?.clusters;
     let maxLiveUsd = 0;
+    let liveMinP = Infinity;
+    let liveMaxP = -Infinity;
     if (Array.isArray(clusters) && clusters.length) {
       for (const cl of clusters) {
         if (cl && cl.total_usd > maxLiveUsd) maxLiveUsd = cl.total_usd;
+        if (cl && cl.price > 0) {
+          if (cl.price < liveMinP) liveMinP = cl.price;
+          if (cl.price > liveMaxP) liveMaxP = cl.price;
+        }
       }
+    }
+    const drawnLabelYs = [];
+
+    // 0. FULL-RANGE Macro Liquidity Density Stripes (e.g. $28,000 .. $110,000+ across entire chart zoom!)
+    if (state.macroLiqKey !== `${state.exchange}:${state.symbol}`) {
+      ensureMacroLiquidityLoaded();
+    }
+    const macroLvls = state.macroLiqKey === `${state.exchange}:${state.symbol}` ? state.macroLiqData?.levels : null;
+    if (Array.isArray(macroLvls) && macroLvls.length) {
+      const curPx = state.lastFutPrice || candles[endIdx].close || 0;
+      // Avoid cluttering the tight inner live-orderbook zone where real-time clusters already draw exact levels
+      const innerLo = Number.isFinite(liveMinP) ? Math.min(liveMinP, curPx * 0.975) : curPx * 0.975;
+      const innerHi = Number.isFinite(liveMaxP) ? Math.max(liveMaxP, curPx * 1.025) : curPx * 1.025;
+      const sortedMacro = macroLvls.slice().sort((a, b) => (a.intensity || 0) - (b.intensity || 0));
+
+      for (const ml of sortedMacro) {
+        if (ml.price >= innerLo && ml.price <= innerHi) continue;
+        const cy = candleSeries.priceToCoordinate(ml.price);
+        if (cy === null || cy < -12 || cy > plotH + 12) continue;
+        const norm = Math.max(0.08, Math.min(1, Number(ml.intensity) || 0.2));
+        const isBid = ml.price < curPx;
+        const isWall = Boolean(ml.is_wall);
+        const { thickness, col, alpha } = getStripeStyle(norm, isBid, isWall);
+        const macroSpan = isWall
+          ? Math.max(plotW * 0.55, plotW * (0.42 + norm * 0.52))
+          : Math.max(plotW * 0.28, plotW * (0.20 + norm * 0.42));
+        const xStart = Math.max(0, plotW - macroSpan);
+
+        heatmapUnderlayCtx.save();
+        if (isWall && norm >= 0.60) {
+          heatmapUnderlayCtx.shadowColor = hexToRgba(col, isLight ? 0.28 : 0.55);
+          heatmapUnderlayCtx.shadowBlur = isCompact ? 4 : 7;
+        }
+        const grad = heatmapUnderlayCtx.createLinearGradient(xStart, 0, plotW, 0);
+        grad.addColorStop(0, hexToRgba(col, 0.03));
+        grad.addColorStop(0.25, hexToRgba(col, alpha * 0.55));
+        grad.addColorStop(0.85, hexToRgba(col, alpha * 0.88));
+        grad.addColorStop(1, hexToRgba(col, Math.min(0.92, alpha)));
+        heatmapUnderlayCtx.fillStyle = grad;
+        heatmapUnderlayCtx.fillRect(xStart, cy - thickness * 0.5, plotW - xStart, thickness);
+
+        if (isWall && thickness >= 4.2) {
+          heatmapUnderlayCtx.fillStyle = isLight ? "rgba(255,255,255,0.38)" : "rgba(255,255,255,0.30)";
+          heatmapUnderlayCtx.fillRect(Math.max(xStart, plotW - macroSpan * 0.55), cy - 0.5, Math.min(plotW, macroSpan * 0.55), 1.0);
+        }
+        heatmapUnderlayCtx.restore();
+
+        if (
+          isWall &&
+          norm >= 0.45 &&
+          cy > 26 &&
+          cy < plotH - 16 &&
+          drawnLabelYs.every((ly) => Math.abs(ly - cy) >= (isCompact ? 20 : 22))
+        ) {
+          drawnLabelYs.push(cy);
+          const lbl = ml.usd_fmt || fmtUsdCompact(ml.usd);
+          heatmapUnderlayCtx.save();
+          heatmapUnderlayCtx.font = isCompact
+            ? "700 8.5px ui-monospace, Consolas, monospace"
+            : "700 9.5px ui-monospace, Consolas, monospace";
+          const tw = heatmapUnderlayCtx.measureText(lbl).width;
+          heatmapUnderlayCtx.fillStyle = isLight ? "rgba(255,255,255,0.84)" : "rgba(8,12,22,0.78)";
+          heatmapUnderlayCtx.fillRect(plotW - tw - 10, cy - 7, tw + 7, 14);
+          heatmapUnderlayCtx.fillStyle = col;
+          heatmapUnderlayCtx.textAlign = "right";
+          heatmapUnderlayCtx.textBaseline = "middle";
+          heatmapUnderlayCtx.fillText(lbl, plotW - 6, cy);
+          heatmapUnderlayCtx.restore();
+        }
+      }
+    }
+
+    // 3. LIVE Real-Time Order Book Horizontal Density Lines (Futures + Spot depth — thicker & longer = bigger $!)
+    if (Array.isArray(clusters) && clusters.length) {
       const invLiveMax = 1 / Math.max(maxLiveUsd, 1);
       const sortedCl = clusters.slice().sort((a, b) => (a.total_usd || 0) - (b.total_usd || 0));
-      const drawnLabelYs = [];
 
       for (const cl of sortedCl) {
         const cy = candleSeries.priceToCoordinate(cl.price);
@@ -5018,6 +5123,8 @@
         state.loadingHistory = false;
         state.chartHmGrid = null;
         state.liveBookTrail.clear();
+        state.macroLiqData = null;
+        state.macroLiqKey = "";
         resetAllPriceScalesAuto();
 
         const totalBars = candles.length;
@@ -10064,7 +10171,10 @@
       rs.applyOptions({ visible: Boolean(activeInds.ribbon) });
     }
     syncChartHeatmapBg();
-    if (activeInds.heatmap) buildOnChartHeatmap();
+    if (activeInds.heatmap) {
+      buildOnChartHeatmap();
+      ensureMacroLiquidityLoaded();
+    }
     // CRITICAL: Immediately clear data from any disabled overlay series so hidden timestamps never pollute chart.timeScale()!
     withRangeSyncPaused(() => {
       clearOverlaySeries(false);
