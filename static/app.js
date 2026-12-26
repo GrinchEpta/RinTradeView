@@ -62,6 +62,7 @@
     hoveredNewsId: null,
     snapshot: null,
     candles: [],
+    oiRawPoints: [],
     oscTimes: [],
     rsiDivergences: [],
     rinSigData: { series: [], signals: [], softSignals: [], winrate: null, wins: 0, total: 0 },
@@ -2510,7 +2511,8 @@
         if (sy === null || sy < -14 || sy > plotH + 14) continue;
 
         const col = isLong ? (theme.rinsigLong || "#22c55e") : (theme.rinsigShort || "#ef4444");
-        const r = compactSig ? 3.0 : 3.6;
+        const isBoosted = Boolean(sig.rsiBoosted);
+        const r = compactSig ? (isBoosted ? 3.8 : 3.0) : (isBoosted ? 4.4 : 3.6);
         const offset = compactSig ? 7 : 9;
         const cy = isLong
           ? Math.min(plotH - r - 2, sy + offset)
@@ -2520,10 +2522,12 @@
         overlayCtx.arc(sx, cy, r, 0, Math.PI * 2);
         overlayCtx.fillStyle = col;
         overlayCtx.fill();
-        overlayCtx.lineWidth = 1;
-        overlayCtx.strokeStyle = document.documentElement.classList.contains("theme-light")
-          ? "rgba(255,255,255,0.9)"
-          : "rgba(10,14,22,0.85)";
+        overlayCtx.lineWidth = isBoosted ? 1.5 : 1;
+        overlayCtx.strokeStyle = isBoosted
+          ? "#facc15"
+          : (document.documentElement.classList.contains("theme-light")
+            ? "rgba(255,255,255,0.9)"
+            : "rgba(10,14,22,0.85)");
         overlayCtx.stroke();
       }
       overlayCtx.restore();
@@ -3353,15 +3357,18 @@
       if (sy === null || !Number.isFinite(sy)) continue;
       const isLong = sig.side === "long";
       const col = isLong ? rsLongCol : rsShortCol;
+      const isBoosted = Boolean(sig.rsiBoosted);
 
       rinsigOverlayCtx.beginPath();
-      rinsigOverlayCtx.arc(sx, sy, 3.8, 0, Math.PI * 2);
+      rinsigOverlayCtx.arc(sx, sy, isBoosted ? 4.5 : 3.6, 0, Math.PI * 2);
       rinsigOverlayCtx.fillStyle = col;
       rinsigOverlayCtx.fill();
-      rinsigOverlayCtx.lineWidth = 1;
-      rinsigOverlayCtx.strokeStyle = document.documentElement.classList.contains("theme-light")
-        ? "rgba(255,255,255,0.9)"
-        : "rgba(10,14,22,0.85)";
+      rinsigOverlayCtx.lineWidth = isBoosted ? 1.5 : 1;
+      rinsigOverlayCtx.strokeStyle = isBoosted
+        ? "#facc15"
+        : (document.documentElement.classList.contains("theme-light")
+          ? "rgba(255,255,255,0.9)"
+          : "rgba(10,14,22,0.85)");
       rinsigOverlayCtx.stroke();
     }
 
@@ -4417,6 +4424,7 @@
         // Minimalist Price vs Open Interest Divergence chart (aligned 1:1 with candles when timestamps match)
         const oic = snap.oi_chart || {};
         if (Array.isArray(oic.points) && oic.points.length) {
+          state.oiRawPoints = oic.points.map((p) => ({ time: Number(p.time), oi: Number(p.oi), price: Number(p.price) }));
           const candleSet = new Set(candles.map((c) => c.time));
           const oiMatchesCandles = oic.points.length >= 2 && oic.points.every((p) => candleSet.has(p.time));
           if (oiMatchesCandles) {
@@ -4432,6 +4440,7 @@
             oiChart.timeScale().fitContent();
           }
         } else {
+          state.oiRawPoints = [];
           oiPoints = [];
           oiAreaSeries.setData([]);
           oiPriceSeries.setData([]);
@@ -4555,6 +4564,17 @@
     if (tick.oi_tick) {
       const pt = tick.oi_tick.point;
       if (pt && pt.time) {
+        if (state.oiRawPoints.length) {
+          const lastRaw = state.oiRawPoints[state.oiRawPoints.length - 1];
+          if (pt.time === lastRaw.time) {
+            state.oiRawPoints[state.oiRawPoints.length - 1] = { time: pt.time, oi: Number(pt.oi), price: Number(pt.price) };
+          } else if (pt.time > lastRaw.time) {
+            state.oiRawPoints.push({ time: pt.time, oi: Number(pt.oi), price: Number(pt.price) });
+            if (state.oiRawPoints.length > 600) state.oiRawPoints.shift();
+          }
+        } else {
+          state.oiRawPoints = [{ time: pt.time, oi: Number(pt.oi), price: Number(pt.price) }];
+        }
         if (oiPoints.length) {
           const lastOi = oiPoints[oiPoints.length - 1];
           if (pt.time === lastOi.time) {
@@ -8315,16 +8335,17 @@
     return { bands, cloud };
   }
 
-  // Fast Early-Entry 4-Pillar Reliable Turning-Point Engine (RinSignal Pro v80)
-  // Trigger: Fast EMA5 reclaim + prev-body break + instant RSI & MACD turn + 0-lag bottom/top engulfing
-  // Pillar 1 (TREND): Strict EMA50/EMA200 pullback + CCI(20) + StochRSI
-  // Pillar 2 (EXT): Quadruple-Exhaustion (Wave + RSI + CCI + BB Z-score) + Crash Guard
-  // Pillar 3 (DIV): Multi-Oscillator Extreme Divergence (Wave + MACD) + BB Stretch + Crash Guard
-  // Pillar 4 (E21PB): Early Stacked-Trend Pullback right off EMA21 (0-lag trend continuation)
-  function calcRinSignalPro(candles) {
+  // Fast 5-Factor Unified Turning-Point Engine (RinSignal Pro v82)
+  // 1. Primary Trigger: Price x Open Interest (OI) normalized crossover (48-bar rolling scale)
+  // 2. ADX (DI+ / DI-): Max spread peak + start of narrowing AND DI+/DI- crossover / rapid snap
+  // 3. Squeeze Momentum (20, 2.0, 1.5): Real-time buy/sell momentum & zero-line flip
+  // 4. Stochastic RSI (14, 3, 3): Fast reversal confirmation
+  // 5. RSI (14): Auxiliary rating/strength booster ONLY (never blocks entry; adds ★ rank & score %)
+  function calcRinSignalPro(candles, oiSeries = null) {
     const n = candles.length;
-    if (n < 65) return { series: [], signals: [], softSignals: [], winrate: null, wins: 0, total: 0 };
+    if (n < 40) return { series: [], signals: [], softSignals: [], winrate: null, wins: 0, total: 0 };
 
+    const times = candles.map((c) => Number(c.time) || 0);
     const opens = candles.map((c) => Number(c.open) || 0);
     const highs = candles.map((c) => Number(c.high) || 0);
     const lows = candles.map((c) => Number(c.low) || 0);
@@ -8339,83 +8360,52 @@
       return out;
     };
 
-    const ema5 = emaArr(closes, 5);
-    const ema8 = emaArr(closes, 8);
-    const ema21 = emaArr(closes, 21);
-    const ema50 = emaArr(closes, 50);
-    const ema200 = emaArr(closes, 200);
-
-    // 1. RSI(14)
-    const rsiFull = new Array(n).fill(50);
-    let ag = 0, al = 0;
-    for (let i = 1; i <= 14; i++) {
-      const d = closes[i] - closes[i - 1];
-      if (d > 0) ag += d; else al -= d;
-    }
-    ag /= 14; al /= 14;
-    for (let i = 14; i < n; i++) {
-      if (i > 14) {
-        const d = closes[i] - closes[i - 1];
-        ag = (ag * 13 + (d > 0 ? d : 0)) / 14;
-        al = (al * 13 + (d < 0 ? -d : 0)) / 14;
+    // 1. Align Open Interest (OI) history to candles & compute 48-bar normalized Price vs OI diff
+    const oiMap = new Map();
+    if (Array.isArray(oiSeries)) {
+      for (const item of oiSeries) {
+        const ot = Number(item?.time) || 0;
+        const ov = Number(item?.oi) || 0;
+        if (ot > 0 && ov > 0) oiMap.set(ot, ov);
       }
-      rsiFull[i] = al <= 1e-12 ? (ag > 0 ? 100 : 50) : 100 - 100 / (1 + ag / al);
     }
-
-    // 2. Fast Stochastic RSI (14, 3, 3)
-    const rawStoch = new Array(n).fill(50);
-    for (let i = 27; i < n; i++) {
-      let rMin = Infinity, rMax = -Infinity;
-      for (let j = i - 13; j <= i; j++) {
-        if (rsiFull[j] < rMin) rMin = rsiFull[j];
-        if (rsiFull[j] > rMax) rMax = rsiFull[j];
-      }
-      rawStoch[i] = (rMax - rMin) < 1e-9 ? 50 : ((rsiFull[i] - rMin) / (rMax - rMin)) * 100;
-    }
-    const stochK = new Array(n).fill(50);
-    const stochD = new Array(n).fill(50);
-    for (let i = 29; i < n; i++) stochK[i] = (rawStoch[i] + rawStoch[i - 1] + rawStoch[i - 2]) / 3;
-    for (let i = 31; i < n; i++) stochD[i] = (stochK[i] + stochK[i - 1] + stochK[i - 2]) / 3;
-
-    // 3. MACD(12, 26, 9) histogram
-    const eF = emaArr(closes, 12);
-    const eS = emaArr(closes, 26);
-    const macdL = closes.map((_, i) => eF[i] - eS[i]);
-    const sigL = emaArr(macdL, 9);
-    const macdH = macdL.map((m, i) => m - sigL[i]);
-
-    // 4. CCI(20) + 20-bar Bollinger Z-Score
-    const tp = new Array(n);
-    const rmf = new Array(n);
+    const oiAligned = new Array(n).fill(null);
+    let lastOi = null;
     for (let i = 0; i < n; i++) {
-      tp[i] = (highs[i] + lows[i] + closes[i]) / 3;
-      rmf[i] = tp[i] * vols[i];
-    }
-    const cci = new Array(n).fill(0);
-    for (let i = 19; i < n; i++) {
-      let sumTp = 0;
-      for (let k = i - 19; k <= i; k++) sumTp += tp[k];
-      const muTp = sumTp / 20;
-      let sumDev = 0;
-      for (let k = i - 19; k <= i; k++) sumDev += Math.abs(tp[k] - muTp);
-      const mdTp = sumDev / 20;
-      cci[i] = mdTp > 1e-12 ? (tp[i] - muTp) / (0.015 * mdTp) : 0;
-    }
-    const bbZ = new Array(n).fill(0);
-    for (let i = 20; i < n; i++) {
-      let sumC = 0;
-      for (let k = i - 19; k <= i; k++) sumC += closes[k];
-      const muC = sumC / 20;
-      let sumSq = 0;
-      for (let k = i - 19; k <= i; k++) {
-        const diff = closes[k] - muC;
-        sumSq += diff * diff;
+      const val = oiMap.get(times[i]);
+      if (val !== undefined) {
+        lastOi = val;
+        oiAligned[i] = val;
+      } else if (lastOi !== null) {
+        oiAligned[i] = lastOi;
       }
-      const sdC = Math.sqrt(sumSq / 20);
-      bbZ[i] = sdC > 1e-12 ? (closes[i] - muC) / sdC : 0;
+    }
+    const pOiDiff = new Array(n).fill(null);
+    const oiWin = 48;
+    for (let i = 0; i < n; i++) {
+      if (oiAligned[i] === null) continue;
+      const start = Math.max(0, i - oiWin + 1);
+      let cnt = 0, oLo = Infinity, oHi = -Infinity;
+      for (let k = start; k <= i; k++) {
+        if (oiAligned[k] !== null) {
+          cnt++;
+          if (oiAligned[k] < oLo) oLo = oiAligned[k];
+          if (oiAligned[k] > oHi) oHi = oiAligned[k];
+        }
+      }
+      if (cnt < 12) continue;
+      const validStart = i - cnt + 1;
+      let pLo = Infinity, pHi = -Infinity;
+      for (let k = validStart; k <= i; k++) {
+        if (closes[k] < pLo) pLo = closes[k];
+        if (closes[k] > pHi) pHi = closes[k];
+      }
+      const pn = (pHi - pLo) > 1e-12 ? (closes[i] - pLo) / (pHi - pLo) : 0.5;
+      const on = (oHi - oLo) > 1e-12 ? (oiAligned[i] - oLo) / (oHi - oLo) : 0.5;
+      pOiDiff[i] = pn - on;
     }
 
-    // 5. ATR(14) + Wilder ADX(14) & DI+/DI-
+    // 2. Wilder ATR(14) + ADX(14) + DI+ / DI-
     const atr = new Array(n).fill(0);
     const adxArr = new Array(n).fill(0);
     const dipArr = new Array(n).fill(0);
@@ -8447,10 +8437,10 @@
       dimArr[i] = dim;
       dxL[i] = (dip + dim) > 1e-12 ? (100 * Math.abs(dip - dim)) / (dip + dim) : 0;
     }
-    let adxSum = 0;
-    for (let i = 14; i < 28 && i < n; i++) adxSum += dxL[i];
-    let adxV = adxSum / 14;
     if (n > 27) {
+      let adxSum = 0;
+      for (let i = 14; i < 28; i++) adxSum += dxL[i];
+      let adxV = adxSum / 14;
       adxArr[27] = adxV;
       for (let i = 28; i < n; i++) {
         adxV = (adxV * 13 + dxL[i]) / 14;
@@ -8458,40 +8448,68 @@
       }
     }
 
-    // 6. Candle Volume Delta proxy
+    // 3. Squeeze Momentum (len=20, exact calcSqueezeMomentum parity)
+    const sqzMom = new Array(n).fill(0);
+    for (let i = 20; i < n; i++) {
+      let sumC = 0, hi20 = -Infinity, lo20 = Infinity;
+      for (let k = i - 19; k <= i; k++) {
+        sumC += closes[k];
+        if (highs[k] > hi20) hi20 = highs[k];
+        if (lows[k] < lo20) lo20 = lows[k];
+      }
+      const sma = sumC / 20;
+      const mid = ((hi20 + lo20) * 0.5 + sma) * 0.5;
+      sqzMom[i] = closes[i] - mid;
+    }
+
+    // 4. RSI(14) + Fast Stochastic RSI (14, 3, 3)
+    const rsiFull = new Array(n).fill(50);
+    let ag = 0, al = 0;
+    for (let i = 1; i <= 14; i++) {
+      const d = closes[i] - closes[i - 1];
+      if (d > 0) ag += d; else al -= d;
+    }
+    ag /= 14; al /= 14;
+    for (let i = 14; i < n; i++) {
+      if (i > 14) {
+        const d = closes[i] - closes[i - 1];
+        ag = (ag * 13 + (d > 0 ? d : 0)) / 14;
+        al = (al * 13 + (d < 0 ? -d : 0)) / 14;
+      }
+      rsiFull[i] = al <= 1e-12 ? (ag > 0 ? 100 : 50) : 100 - 100 / (1 + ag / al);
+    }
+    const rawStoch = new Array(n).fill(50);
+    for (let i = 27; i < n; i++) {
+      let rMin = Infinity, rMax = -Infinity;
+      for (let j = i - 13; j <= i; j++) {
+        if (rsiFull[j] < rMin) rMin = rsiFull[j];
+        if (rsiFull[j] > rMax) rMax = rsiFull[j];
+      }
+      rawStoch[i] = (rMax - rMin) < 1e-9 ? 50 : ((rsiFull[i] - rMin) / (rMax - rMin)) * 100;
+    }
+    const stochK = new Array(n).fill(50);
+    const stochD = new Array(n).fill(50);
+    for (let i = 29; i < n; i++) stochK[i] = (rawStoch[i] + rawStoch[i - 1] + rawStoch[i - 2]) / 3;
+    for (let i = 31; i < n; i++) stochD[i] = (stochK[i] + stochK[i - 1] + stochK[i - 2]) / 3;
+
+    // Candle Volume Delta proxy
     const barDelta = new Array(n).fill(0);
     for (let i = 0; i < n; i++) {
       const rng = Math.max(highs[i] - lows[i], 1e-12);
       barDelta[i] = ((2 * closes[i] - highs[i] - lows[i]) / rng) * vols[i];
     }
 
-    // 7. Silky Money-Flow + Stochastic Wave: EMA(0.50*MFI(14) + 0.50*EMA(Stoch(14),5), 5)
-    const mfi = new Array(n).fill(50);
-    for (let i = 14; i < n; i++) {
-      let posMf = 0, negMf = 0;
-      for (let k = i - 13; k <= i; k++) {
-        if (tp[k] > tp[k - 1]) posMf += rmf[k];
-        else if (tp[k] < tp[k - 1]) negMf += rmf[k];
-      }
-      mfi[i] = negMf <= 1e-12 ? (posMf > 0 ? 100 : 50) : (100 - 100 / (1 + posMf / negMf));
+    // 5. Fast Composite 0..100 Oscillator Wave (StochRSI + Squeeze Momentum + ADX DI±, EMA3)
+    const rawWave = new Array(n).fill(50);
+    for (let i = 31; i < n; i++) {
+      const aI = Math.max(atr[i], 1e-9);
+      const normSqz = Math.max(2, Math.min(98, 50 + (sqzMom[i] / (aI * 2.2)) * 28));
+      const normDi = Math.max(2, Math.min(98, 50 + (dipArr[i] - dimArr[i]) * 1.15));
+      rawWave[i] = Math.max(1.5, Math.min(98.5, 0.40 * stochK[i] + 0.35 * normSqz + 0.25 * normDi));
     }
-    const rawPStoch = new Array(n).fill(50);
-    for (let i = 13; i < n; i++) {
-      let lo14 = Infinity, hi14 = -Infinity;
-      for (let k = i - 13; k <= i; k++) {
-        if (lows[k] < lo14) lo14 = lows[k];
-        if (highs[k] > hi14) hi14 = highs[k];
-      }
-      rawPStoch[i] = (hi14 - lo14) < 1e-12 ? 50 : ((closes[i] - lo14) / (hi14 - lo14)) * 100;
-    }
-    const pStochS = emaArr(rawPStoch, 5);
-    const blendWave = new Array(n);
-    for (let i = 0; i < n; i++) {
-      blendWave[i] = Math.max(1.5, Math.min(98.5, 0.50 * mfi[i] + 0.50 * pStochS[i]));
-    }
-    const osc = emaArr(blendWave, 5);
+    const osc = emaArr(rawWave, 3);
 
-    const startOffset = 34;
+    const startOffset = 31;
     const series = [];
     for (let i = 0; i < startOffset; i++) {
       series.push({ time: candles[i].time });
@@ -8500,191 +8518,129 @@
       series.push({ time: candles[i].time, value: Number(osc[i].toFixed(2)) });
     }
 
-    // 8. Confirmed structural pivot lows & highs for Multi-Oscillator Divergences
+    // 6. RinSignal Pro v82: Unified 5-Factor Signal Engine (exact analyzer.py parity, closed candles only)
     const closedN = n - 1;
-    const pLows = [];
-    const pHighs = [];
-    for (let i = startOffset + 4; i < closedN - 2; i++) {
-      let isL = true, isH = true;
-      for (let j = i - 3; j <= i + 2; j++) {
-        if (j === i) continue;
-        if (osc[j] <= osc[i]) isL = false;
-        if (osc[j] >= osc[i]) isH = false;
-      }
-      if (isL) {
-        const pPx = Math.min(lows[Math.max(0, i - 1)], lows[i], lows[Math.min(closedN - 1, i + 1)]);
-        pLows.push({ i, v: osc[i], r: rsiFull[i], m: macdH[i], price: pPx });
-      }
-      if (isH) {
-        const pPx = Math.max(highs[Math.max(0, i - 1)], highs[i], highs[Math.min(closedN - 1, i + 1)]);
-        pHighs.push({ i, v: osc[i], r: rsiFull[i], m: macdH[i], price: pPx });
-      }
-    }
-
-    // 9. RinSignal Pro v80: Fast Early-Entry 4-Pillar Reliable Engine (exact analyzer.py parity)
     const signals = [];
     let lastLongBar = -999;
     let lastShortBar = -999;
     let lastAnyBar = -999;
 
-    for (let i = 60; i < closedN; i++) {
+    for (let i = 35; i < closedN; i++) {
       const c = candles[i];
       const cOpen = opens[i], cHigh = highs[i], cLow = lows[i], cClose = closes[i];
       const aI = Math.max(atr[i], 1e-9);
-      if ((aI / Math.max(cClose, 1e-9)) < 0.0005) continue;
+      if ((aI / Math.max(cClose, 1e-9)) < 0.0004) continue;
 
-      let hi20 = -Infinity, lo20 = Infinity;
-      for (let k = i - 20; k <= i; k++) {
-        if (highs[k] > hi20) hi20 = highs[k];
-        if (lows[k] < lo20) lo20 = lows[k];
+      let hi16 = -Infinity, lo16 = Infinity;
+      for (let k = i - 16; k <= i; k++) {
+        if (highs[k] > hi16) hi16 = highs[k];
+        if (lows[k] < lo16) lo16 = lows[k];
       }
-      if ((hi20 - lo20) < aI * 3.0) continue;
+      if ((hi16 - lo16) < aI * 2.4) continue;
 
-      const rng = Math.max(cHigh - cLow, 1e-12);
-      const closePos = (cClose - cLow) / rng;
-      const bodyRatio = Math.abs(cClose - cOpen) / rng;
+      // Factor 1: Price x OI Crossover
+      const hasOi = pOiDiff[i] !== null && pOiDiff[i - 1] !== null;
+      let oiCrossUp = false, oiCrossDn = false, oiNearUp = false, oiNearDn = false;
+      if (hasOi) {
+        const dCur = pOiDiff[i], dPrev = pOiDiff[i - 1];
+        for (let k = Math.max(1, i - 3); k <= i; k++) {
+          const dk = pOiDiff[k], dkp = pOiDiff[k - 1];
+          if (dk !== null && dkp !== null) {
+            if (dk > 0 && dkp <= 0 && dCur > dPrev) oiCrossUp = true;
+            if (dk < 0 && dkp >= 0 && dCur < dPrev) oiCrossDn = true;
+          }
+        }
+        if (dCur > dPrev && dPrev <= 0.12 && dCur >= -0.06 && (dCur - dPrev) >= 0.06) oiNearUp = true;
+        if (dCur < dPrev && dPrev >= -0.12 && dCur <= 0.06 && (dPrev - dCur) >= 0.06) oiNearDn = true;
+      }
 
-      let minOsc6 = 100, maxOsc6 = 0, minRsi6 = 100, maxRsi6 = 0;
-      for (let k = i - 6; k <= i; k++) {
-        if (osc[k] < minOsc6) minOsc6 = osc[k];
-        if (osc[k] > maxOsc6) maxOsc6 = osc[k];
-        if (rsiFull[k] < minRsi6) minRsi6 = rsiFull[k];
-        if (rsiFull[k] > maxRsi6) maxRsi6 = rsiFull[k];
+      // Factor 2: ADX (DI+ / DI-) Peak-Narrowing + Crossover + Rapid Snap
+      const spLen = 13;
+      const sp = new Array(spLen);
+      for (let k = 0; k < spLen; k++) sp[k] = dipArr[i - 12 + k] - dimArr[i - 12 + k];
+      const curSp = sp[spLen - 1];
+      const prevSp = sp[spLen - 2];
+
+      let maxPosSp = -Infinity, peakPosIdx = 0;
+      let minNegSp = Infinity, peakNegIdx = 0;
+      for (let k = 0; k < spLen - 1; k++) {
+        if (sp[k] >= maxPosSp) { maxPosSp = sp[k]; peakPosIdx = k; }
+        if (sp[k] <= minNegSp) { minNegSp = sp[k]; peakNegIdx = k; }
       }
-      let minCci5 = Infinity, maxCci5 = -Infinity, minZ5 = Infinity, maxZ5 = -Infinity;
-      for (let k = i - 4; k <= i; k++) {
-        if (cci[k] < minCci5) minCci5 = cci[k];
-        if (cci[k] > maxCci5) maxCci5 = cci[k];
-        if (bbZ[k] < minZ5) minZ5 = bbZ[k];
-        if (bbZ[k] > maxZ5) maxZ5 = bbZ[k];
+      const adxNarrowS = maxPosSp >= 14.0 && peakPosIdx >= spLen - 4 && curSp < prevSp && (maxPosSp - curSp) >= 1.2;
+      const adxNarrowL = (-minNegSp) >= 14.0 && peakNegIdx >= spLen - 4 && curSp > prevSp && (curSp - minNegSp) >= 1.2;
+
+      let rawCrossL = false, rawCrossS = false;
+      for (let k = i - 2; k <= i; k++) {
+        const sNow = dipArr[k] - dimArr[k];
+        const sPrv = dipArr[k - 1] - dimArr[k - 1];
+        if (sNow > 0 && sPrv <= 0) rawCrossL = true;
+        if (sNow < 0 && sPrv >= 0) rawCrossS = true;
       }
+      const adxCrossL = rawCrossL && curSp > prevSp;
+      const adxCrossS = rawCrossS && curSp < prevSp;
+
+      const adxSnapL = prevSp <= -4.0 && curSp >= -3.5 && (curSp - prevSp) >= 5.0;
+      const adxSnapS = prevSp >= 4.0 && curSp <= 3.5 && (prevSp - curSp) >= 5.0;
+
+      const adxOkL = adxNarrowL || adxCrossL || adxSnapL;
+      const adxOkS = adxNarrowS || adxCrossS || adxSnapS;
+
+      // Factor 3: Squeeze Momentum
+      const sqzUp = sqzMom[i] > sqzMom[i - 1];
+      const sqzDn = sqzMom[i] < sqzMom[i - 1];
+      const sqzFlipUp = sqzMom[i] > 0 && sqzMom[i - 1] <= 0;
+      const sqzFlipDn = sqzMom[i] < 0 && sqzMom[i - 1] >= 0;
+      const sqzStrongUp = sqzUp && (sqzFlipUp || sqzMom[i] > 0 || sqzMom[i - 1] > sqzMom[i - 2] || (sqzMom[i] - sqzMom[i - 1]) > aI * 0.12);
+      const sqzStrongDn = sqzDn && (sqzFlipDn || sqzMom[i] < 0 || sqzMom[i - 1] < sqzMom[i - 2] || (sqzMom[i - 1] - sqzMom[i]) > aI * 0.12);
+
+      // Factor 4: Stochastic RSI reversal filter
       let minStk4 = 100, maxStk4 = 0;
       for (let k = i - 3; k <= i; k++) {
         if (stochK[k] < minStk4) minStk4 = stochK[k];
         if (stochK[k] > maxStk4) maxStk4 = stochK[k];
       }
-      let wLo50 = Infinity, wHi50 = -Infinity;
-      for (let k = i - 50; k <= i; k++) {
-        if (lows[k] < wLo50) wLo50 = lows[k];
-        if (highs[k] > wHi50) wHi50 = highs[k];
+      const stochL = stochK[i] > stochK[i - 1] && (stochK[i] > stochD[i] || minStk4 <= 35.0);
+      const stochS = stochK[i] < stochK[i - 1] && (stochK[i] < stochD[i] || maxStk4 >= 65.0);
+
+      // Factor 5: RSI(14) Auxiliary Rating Booster ONLY (never blocks!)
+      let minRsi4 = 100, maxRsi4 = 0;
+      for (let k = i - 4; k <= i; k++) {
+        if (rsiFull[k] < minRsi4) minRsi4 = rsiFull[k];
+        if (rsiFull[k] > maxRsi4) maxRsi4 = rsiFull[k];
       }
-      const pos50 = wHi50 > wLo50 ? (cClose - wLo50) / (wHi50 - wLo50) : 0.5;
+      const rsiBoostL = minRsi4 <= 34.0 ? 18 : (minRsi4 <= 42.0 ? 12 : (rsiFull[i] > rsiFull[i - 1] && rsiFull[i] <= 55.0 ? 6 : 0));
+      const rsiBoostS = maxRsi4 >= 66.0 ? 18 : (maxRsi4 >= 58.0 ? 12 : (rsiFull[i] < rsiFull[i - 1] && rsiFull[i] >= 45.0 ? 6 : 0));
 
-      // Strict Macro & Stacked Trend Regimes (EMA21 / EMA50 / EMA200)
-      const upMacro = ema50[i] > ema200[i] && ema50[i] > ema50[i - 8] && cClose > ema200[i];
-      const dnMacro = ema50[i] < ema200[i] && ema50[i] < ema50[i - 8] && cClose < ema200[i];
-      const upStack = upMacro && ema21[i] > ema50[i] && ema21[i] > ema21[i - 5] && adxArr[i] >= 16.0;
-      const dnStack = dnMacro && ema21[i] < ema50[i] && ema21[i] < ema21[i - 5] && adxArr[i] >= 16.0;
+      // Fast zero-lag candle check
+      const rng = Math.max(cHigh - cLow, 1e-12);
+      const closePos = (cClose - cLow) / rng;
+      const bullBar = cClose > cOpen && closePos >= 0.48 && barDelta[i] >= 0;
+      const bearBar = cClose < cOpen && closePos <= 0.52 && barDelta[i] <= 0;
 
-      // Vertical Crash / Vertical Pump Velocity Guard (eliminates falling knives)
-      const emaGapL = (ema21[i] - ema8[i]) / aI;
-      const emaGapS = (ema8[i] - ema21[i]) / aI;
-      const crashL = (adxArr[i] > 30 && adxArr[i] > adxArr[i - 1] && dimArr[i] > dipArr[i] + 7) || (emaGapL > 2.3);
-      const crashS = (adxArr[i] > 30 && adxArr[i] > adxArr[i - 1] && dipArr[i] > dimArr[i] + 7) || (emaGapS > 2.3);
-
-      // Fast Early-Entry Trigger (EMA5 reclaim + prev-body break + instant RSI/MACD turn + 0-lag strong engulfing)
-      const minLow3Prev = Math.min(lows[i - 3], lows[i - 2], lows[i - 1]);
-      const minLow4 = Math.min(minLow3Prev, cLow);
-      const maxHigh3Prev = Math.max(highs[i - 3], highs[i - 2], highs[i - 1]);
-      const maxHigh4 = Math.max(maxHigh3Prev, cHigh);
-      const minLow3 = Math.min(lows[i - 2], lows[i - 1], cLow);
-      const maxHigh3 = Math.max(highs[i - 2], highs[i - 1], cHigh);
-
-      const prevBodyHi = Math.max(opens[i - 1], closes[i - 1]);
-      const prevBodyLo = Math.min(opens[i - 1], closes[i - 1]);
-      const hlL = cLow > minLow3Prev || (closePos >= 0.68 && cClose > highs[i - 1] && (cClose - cLow) <= aI * 1.9);
-      const hlS = cHigh < maxHigh3Prev || (closePos <= 0.32 && cClose < lows[i - 1] && (cHigh - cClose) <= aI * 1.9);
-
-      const cpOkL = closePos >= 0.56 || (closePos >= 0.505 && bodyRatio >= 0.48);
-      const cpOkS = closePos <= 0.44 || (closePos <= 0.495 && bodyRatio >= 0.48);
-
-      const bosL =
-        cClose > cOpen &&
-        cpOkL &&
-        barDelta[i] > 0 &&
-        cClose > ema5[i] &&
-        cClose > prevBodyHi &&
-        hlL &&
-        rsiFull[i] > rsiFull[i - 1] &&
-        macdH[i] > macdH[i - 1] &&
-        (cClose - minLow4) <= aI * 2.25;
-
-      const bosS =
-        cClose < cOpen &&
-        cpOkS &&
-        barDelta[i] < 0 &&
-        cClose < ema5[i] &&
-        cClose < prevBodyLo &&
-        hlS &&
-        rsiFull[i] < rsiFull[i - 1] &&
-        macdH[i] < macdH[i - 1] &&
-        (maxHigh4 - cClose) <= aI * 2.25;
-
-      // ---- RELIABLE EARLY LONG ----
-      if ((i - lastLongBar) >= 12 && (i - lastAnyBar) >= 6) {
-        let p1Trend = false, p2Ext = false, p3Div = false;
-        let divPrev = null;
-
-        if (bosL) {
-          p1Trend =
-            upMacro &&
-            minOsc6 <= 36.0 &&
-            osc[i] <= 48.0 &&
-            minCci5 <= -95.0 &&
-            (stochK[i] > stochD[i] || stochK[i] > stochK[i - 1]);
-
-          p2Ext =
-            !crashL &&
-            minOsc6 <= 28.0 &&
-            minRsi6 <= 34.0 &&
-            minCci5 <= -145.0 &&
-            minZ5 <= -1.80;
-
-          let curLow = Infinity, curOscL = 100, curMacdL = Infinity;
-          for (let k = i - 5; k <= i; k++) {
-            if (lows[k] < curLow) curLow = lows[k];
-            if (osc[k] < curOscL) curOscL = osc[k];
-            if (macdH[k] < curMacdL) curMacdL = macdH[k];
-          }
-          for (let p = pLows.length - 1; p >= 0; p--) {
-            const pv = pLows[p];
-            const gap = i - pv.i;
-            if (gap < 6) continue;
-            if (gap > 85) break;
-            if (curLow <= pv.price * 1.003 && curOscL >= pv.v + 2.5 && curMacdL > pv.m && (pv.v <= 30.0 || curOscL <= 30.0)) {
-              divPrev = pv;
-              break;
-            }
-          }
-          p3Div =
-            !crashL &&
-            Boolean(divPrev) &&
-            minOsc6 <= 30.0 &&
-            minRsi6 <= 37.0 &&
-            minZ5 <= -1.35 &&
-            pos50 <= 0.38;
-        }
-
-        // Pillar 4: Early Stacked-Trend Pullback right off EMA21 (0-lag entry!)
-        const p4E21 =
-          !(p1Trend || p2Ext || p3Div) &&
-          upStack &&
-          pos50 <= 0.78 &&
-          minLow3 <= ema21[i] * 1.003 &&
-          cClose > ema21[i] &&
-          cClose > ema5[i] &&
-          cClose > cOpen &&
-          closePos >= 0.60 &&
-          barDelta[i] > 0 &&
-          cClose > prevBodyHi &&
-          minStk4 <= 25.0 &&
-          stochK[i] > stochK[i - 1] &&
-          rsiFull[i] > rsiFull[i - 1] &&
-          macdH[i] > macdH[i - 1] &&
-          minOsc6 <= 46.0 &&
-          (cClose - minLow4) <= aI * 1.85;
-
-        if (p1Trend || p2Ext || p3Div || p4E21) {
+      // ---- LONG ----
+      if (bullBar && sqzUp && stochL && (i - lastLongBar) >= 9 && (i - lastAnyBar) >= 4) {
+        const oiOkL = oiCrossUp || oiNearUp;
+        const oiRising = !hasOi || pOiDiff[i] > pOiDiff[i - 1];
+        const fireL =
+          (oiOkL && adxOkL) ||
+          (oiCrossUp && sqzStrongUp && curSp > prevSp) ||
+          (adxOkL && (sqzFlipUp || (sqzStrongUp && oiRising)));
+        if (fireL) {
+          let score = 0;
+          const tags = [];
+          if (oiCrossUp) { score += 34; tags.push("OI×"); }
+          else if (oiNearUp) { score += 22; tags.push("OI~"); }
+          if (adxCrossL) { score += 28; tags.push("DI×"); }
+          else if (adxSnapL) { score += 26; tags.push("DI→×"); }
+          else if (adxNarrowL) { score += 26; tags.push("DI-Peak"); }
+          if (sqzFlipUp) { score += 22; tags.push("SQZ0↑"); }
+          else if (sqzStrongUp) { score += 18; tags.push("SQZ+"); }
+          else score += 12;
+          score += 16;
+          const rsiBoosted = rsiBoostL >= 12;
+          const finalScore = Math.min(99, Math.max(58, score + rsiBoostL));
+          if (rsiBoosted) tags.push("RSI★");
           lastLongBar = i;
           lastAnyBar = i;
           signals.push({
@@ -8696,78 +8652,38 @@
             price: cClose,
             low: cLow,
             high: cHigh,
-            isDiv: Boolean(p3Div),
-            divPrevIdx: divPrev ? divPrev.i : null,
-            divPrevVal: divPrev ? divPrev.v : null,
+            isDiv: rsiBoosted,
+            rsiBoosted,
+            score: finalScore,
+            reasons: tags.join("+"),
           });
           continue;
         }
       }
 
-      // ---- RELIABLE EARLY SHORT ----
-      if ((i - lastShortBar) >= 12 && (i - lastAnyBar) >= 6) {
-        let p1Trend = false, p2Ext = false, p3Div = false;
-        let divPrev = null;
-
-        if (bosS) {
-          p1Trend =
-            dnMacro &&
-            maxOsc6 >= 64.0 &&
-            osc[i] >= 52.0 &&
-            maxCci5 >= 95.0 &&
-            (stochK[i] < stochD[i] || stochK[i] < stochK[i - 1]);
-
-          p2Ext =
-            !crashS &&
-            maxOsc6 >= 72.0 &&
-            maxRsi6 >= 66.0 &&
-            maxCci5 >= 145.0 &&
-            maxZ5 >= 1.80;
-
-          let curHigh = -Infinity, curOscH = 0, curMacdH = -Infinity;
-          for (let k = i - 5; k <= i; k++) {
-            if (highs[k] > curHigh) curHigh = highs[k];
-            if (osc[k] > curOscH) curOscH = osc[k];
-            if (macdH[k] > curMacdH) curMacdH = macdH[k];
-          }
-          for (let p = pHighs.length - 1; p >= 0; p--) {
-            const pv = pHighs[p];
-            const gap = i - pv.i;
-            if (gap < 6) continue;
-            if (gap > 85) break;
-            if (curHigh >= pv.price * 0.997 && curOscH <= pv.v - 2.5 && curMacdH < pv.m && (pv.v >= 70.0 || curOscH >= 70.0)) {
-              divPrev = pv;
-              break;
-            }
-          }
-          p3Div =
-            !crashS &&
-            Boolean(divPrev) &&
-            maxOsc6 >= 70.0 &&
-            maxRsi6 >= 63.0 &&
-            maxZ5 >= 1.35 &&
-            pos50 >= 0.62;
-        }
-
-        const p4E21 =
-          !(p1Trend || p2Ext || p3Div) &&
-          dnStack &&
-          pos50 >= 0.22 &&
-          maxHigh3 >= ema21[i] * 0.997 &&
-          cClose < ema21[i] &&
-          cClose < ema5[i] &&
-          cClose < cOpen &&
-          closePos <= 0.40 &&
-          barDelta[i] < 0 &&
-          cClose < prevBodyLo &&
-          maxStk4 >= 75.0 &&
-          stochK[i] < stochK[i - 1] &&
-          rsiFull[i] < rsiFull[i - 1] &&
-          macdH[i] < macdH[i - 1] &&
-          maxOsc6 >= 54.0 &&
-          (maxHigh4 - cClose) <= aI * 1.85;
-
-        if (p1Trend || p2Ext || p3Div || p4E21) {
+      // ---- SHORT ----
+      if (bearBar && sqzDn && stochS && (i - lastShortBar) >= 9 && (i - lastAnyBar) >= 4) {
+        const oiOkS = oiCrossDn || oiNearDn;
+        const oiFalling = !hasOi || pOiDiff[i] < pOiDiff[i - 1];
+        const fireS =
+          (oiOkS && adxOkS) ||
+          (oiCrossDn && sqzStrongDn && curSp < prevSp) ||
+          (adxOkS && (sqzFlipDn || (sqzStrongDn && oiFalling)));
+        if (fireS) {
+          let score = 0;
+          const tags = [];
+          if (oiCrossDn) { score += 34; tags.push("OI×"); }
+          else if (oiNearDn) { score += 22; tags.push("OI~"); }
+          if (adxCrossS) { score += 28; tags.push("DI×"); }
+          else if (adxSnapS) { score += 26; tags.push("DI→×"); }
+          else if (adxNarrowS) { score += 26; tags.push("DI-Peak"); }
+          if (sqzFlipDn) { score += 22; tags.push("SQZ0↓"); }
+          else if (sqzStrongDn) { score += 18; tags.push("SQZ-"); }
+          else score += 12;
+          score += 16;
+          const rsiBoosted = rsiBoostS >= 12;
+          const finalScore = Math.min(99, Math.max(58, score + rsiBoostS));
+          if (rsiBoosted) tags.push("RSI★");
           lastShortBar = i;
           lastAnyBar = i;
           signals.push({
@@ -8779,18 +8695,18 @@
             price: cClose,
             low: cLow,
             high: cHigh,
-            isDiv: Boolean(p3Div),
-            divPrevIdx: divPrev ? divPrev.i : null,
-            divPrevVal: divPrev ? divPrev.v : null,
+            isDiv: rsiBoosted,
+            rsiBoosted,
+            score: finalScore,
+            reasons: tags.join("+"),
           });
         }
       }
     }
 
-    // Zero noisy unconfirmed softSignals — only clean confirmed reversal entries!
     const softSignals = [];
 
-    // 9. Honest live statistical hit-rate evaluation on historical candles (+1.4 ATR TP vs -1.6 ATR SL over next 35 bars)
+    // 7. Honest live statistical hit-rate evaluation on historical candles (+1.4 ATR TP vs -1.6 ATR SL over next 35 bars)
     let wins = 0;
     let evalTotal = 0;
     for (const sig of signals) {
@@ -9068,35 +8984,28 @@
       }
 
       if (activeInds.rinsignal) {
-        const rs = calcRinSignalPro(candles);
+        const rs = calcRinSignalPro(candles, state.oiRawPoints);
         state.rinSigData = rs;
         if (rs.series.length) {
           applySeriesDataSmart(rinsigSeries, padSeriesToCandles(candles, rs.series), incremental);
           const lastPt = rs.series[rs.series.length - 1];
           const lastSig = rs.signals.length ? rs.signals[rs.signals.length - 1] : null;
           const barsAgo = lastSig ? (candles.length - 1 - lastSig.barIdx) : 999;
-          const lastSoft = (rs.softSignals && rs.softSignals.length)
-            ? rs.softSignals.reduce((a, b) => (b.barIdx > a.barIdx ? b : a))
-            : null;
-          const softBarsAgo = lastSoft ? (candles.length - 1 - lastSoft.barIdx) : 999;
           const stPill = $("rinsig-state-pill");
           if (stPill) {
             const isMob = window.innerWidth <= 768;
             if (lastSig && barsAgo <= 5) {
               const isL = lastSig.side === "long";
+              const scTxt = lastSig.score ? ` ${lastSig.score}%` : "";
+              const star = lastSig.rsiBoosted ? " ★" : "";
               stPill.textContent = isL
-                ? (lastSig.isDiv ? "🟢 ЛОНГ ★" : "🟢 ЛОНГ")
-                : (lastSig.isDiv ? "🔴 ШОРТ ★" : "🔴 ШОРТ");
-              stPill.className = `osc-pill ${isL ? "oversold" : "overbought"}`;
-            } else if (lastSoft && lastSoft.isDiv && softBarsAgo <= 3) {
-              const isL = lastSoft.side === "long";
-              const v = lastPt.value;
-              stPill.textContent = isMob
-                ? `${isL ? "Див.↗" : "Див.↘"} ${v.toFixed(0)}`
-                : `${isL ? "Слаб. див. ↗" : "Слаб. див. ↘"} (${v.toFixed(0)})`;
+                ? `🟢 ЛОНГ${scTxt}${star}`
+                : `🔴 ШОРТ${scTxt}${star}`;
+              stPill.title = lastSig.reasons ? `Факторы: ${lastSig.reasons}` : "";
               stPill.className = `osc-pill ${isL ? "oversold" : "overbought"}`;
             } else {
               const v = lastPt.value;
+              stPill.title = "OI× + ADX DI± + Squeeze + StochRSI + усилитель RSI";
               stPill.textContent = isMob
                 ? (v >= 70 ? `Перекуп. ${v.toFixed(0)}` : v <= 30 ? `Перепрод. ${v.toFixed(0)}` : `${v.toFixed(0)}`)
                 : (v >= 70 ? `Перекуп. (${v.toFixed(0)})` : v <= 30 ? `Перепрод. (${v.toFixed(0)})` : `Ожидание (${v.toFixed(0)})`);
