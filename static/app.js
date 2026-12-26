@@ -8506,9 +8506,7 @@
       }
     }
 
-    // 5. Fast Composite 0..100 Oscillator Wave + EMA21/EMA50 Trend Ribbon state
-    const ema21 = emaArr(closes, 21);
-    const ema50 = emaArr(closes, 50);
+    // 5. Fast Composite 0..100 Oscillator Wave (StochRSI + Squeeze Momentum + ADX DI±, EMA3)
     const rawWave = new Array(n).fill(50);
     for (let i = 31; i < n; i++) {
       const aI = Math.max(atr[i], 1e-9);
@@ -8527,7 +8525,7 @@
       series.push({ time: candles[i].time, value: Number(osc[i].toFixed(2)) });
     }
 
-    // 6. RinSignal Pro v84: High-Precision Anti-Doubt 5-Factor Engine (exact analyzer.py parity)
+    // 6. RinSignal Pro v83: Clean Anti-Noise 5-Factor Reversal & Volume-Spike Engine (exact analyzer.py parity)
     const closedN = n - 1;
     const signals = [];
     let lastLongBar = -999;
@@ -8567,14 +8565,6 @@
       }
       const distL = (cClose - minLo5) / aI;
       const distS = (maxHi5 - cClose) / aI;
-
-      let minOsc5 = 100, maxOsc5 = 0;
-      for (let k = i - 4; k <= i; k++) {
-        if (osc[k] < minOsc5) minOsc5 = osc[k];
-        if (osc[k] > maxOsc5) maxOsc5 = osc[k];
-      }
-      const bullRibbon = ema21[i] > ema50[i] && cClose > ema50[i] && ema21[i] > ema21[i - 3];
-      const bearRibbon = ema21[i] < ema50[i] && cClose < ema50[i] && ema21[i] < ema21[i - 3];
 
       // Factor 1: Price x OI Crossover
       const hasOi = pOiDiff[i] !== null && pOiDiff[i - 1] !== null;
@@ -8617,7 +8607,7 @@
         bothTurnS &&
         (dropS >= 3.6 || (dropS / Math.max(maxPosSp, 1.0)) >= 0.14) &&
         (stepS >= 2.2 || (prev2Sp - curSp) >= 4.2) &&
-        pos40 >= 0.58;
+        pos40 >= 0.56;
 
       const peakNegVal = -minNegSp;
       const dropL = curSp - minNegSp;
@@ -8631,7 +8621,7 @@
         bothTurnL &&
         (dropL >= 3.6 || (dropL / Math.max(peakNegVal, 1.0)) >= 0.14) &&
         (stepL >= 2.2 || (curSp - prev2Sp) >= 4.2) &&
-        pos40 <= 0.42;
+        pos40 <= 0.44;
 
       let rawCrossL = false, rawCrossS = false;
       for (let k = i - 1; k <= i; k++) {
@@ -8680,14 +8670,13 @@
       const bullBar = cClose > cOpen && (closePos >= 0.54 || (closePos >= 0.46 && bodyR >= 0.45)) && (barDelta[i] > 0 || (bodyR >= 0.50 && volRatio[i] >= 2.0));
       const bearBar = cClose < cOpen && (closePos <= 0.46 || (closePos <= 0.54 && bodyR >= 0.45)) && (barDelta[i] < 0 || (bodyR >= 0.50 && volRatio[i] >= 2.0));
 
-      // ---- LONG (Anti-Doubt Zone Guard: never LONG when osc is overbought!) ----
-      const zoneOkL = osc[i] <= 55.0 && minOsc5 <= 42.0;
-      if (bullBar && sqzUp && zoneOkL && (i - lastLongBar) >= 12 && (i - lastAnyBar) >= 6) {
+      // ---- LONG ----
+      if (bullBar && sqzUp && (i - lastLongBar) >= 12 && (i - lastAnyBar) >= 6) {
         const oiOkL = oiCrossUp || oiNearUp;
         const oiRising = !hasOi || pOiDiff[i] > pOiDiff[i - 1] - 0.02;
         const pPeakL = adxPeakL && (volBuySpike || oiOkL || (sqzSurgeUp && maxVr2 >= 1.15)) && (stochL || stochClimaxL);
-        const pOiL = oiOkL && stochL && pos40 <= 0.68 && distL <= 2.3 && (adxPeakL || adxCrossL || adxSnapL || (curSp > prevSp + 2.0 && sqzSurgeUp)) && (maxVr3 >= 1.30 || sqzFlipUp) && (!bearRibbon || minOsc5 <= 34.0);
-        const pCrossL = (adxCrossL || adxSnapL) && adxArr[i] >= 22.0 && !bearRibbon && stochL && sqzSurgeUp && maxVr2 >= 1.35 && pos40 <= 0.66 && distL <= 2.2 && oiRising;
+        const pOiL = oiOkL && stochL && pos40 <= 0.72 && distL <= 2.4 && (adxPeakL || adxCrossL || adxSnapL || (curSp > prevSp + 2.0 && sqzSurgeUp)) && (maxVr3 >= 1.30 || sqzFlipUp);
+        const pCrossL = (adxCrossL || adxSnapL) && stochL && sqzSurgeUp && maxVr2 >= 1.30 && pos40 <= 0.70 && distL <= 2.3 && oiRising;
 
         if (pPeakL || pOiL || pCrossL) {
           let score = 0;
@@ -8705,36 +8694,33 @@
           const rsiBoosted = rsiBoostL >= 12;
           const finalScore = Math.min(99, Math.max(62, score + rsiBoostL));
           if (rsiBoosted) tags.push("RSI★");
-          if (finalScore >= 76) {
-            lastLongBar = i;
-            lastAnyBar = i;
-            signals.push({
-              side: "long",
-              barIdx: i,
-              sIdx: i,
-              time: c.time,
-              oscVal: osc[i],
-              price: cClose,
-              low: cLow,
-              high: cHigh,
-              isDiv: rsiBoosted,
-              rsiBoosted,
-              score: finalScore,
-              reasons: tags.join("+"),
-            });
-            continue;
-          }
+          lastLongBar = i;
+          lastAnyBar = i;
+          signals.push({
+            side: "long",
+            barIdx: i,
+            sIdx: i,
+            time: c.time,
+            oscVal: osc[i],
+            price: cClose,
+            low: cLow,
+            high: cHigh,
+            isDiv: rsiBoosted,
+            rsiBoosted,
+            score: finalScore,
+            reasons: tags.join("+"),
+          });
+          continue;
         }
       }
 
-      // ---- SHORT (Anti-Doubt Zone Guard: never SHORT when osc is oversold!) ----
-      const zoneOkS = osc[i] >= 45.0 && maxOsc5 >= 58.0;
-      if (bearBar && sqzDn && zoneOkS && (i - lastShortBar) >= 12 && (i - lastAnyBar) >= 6) {
+      // ---- SHORT ----
+      if (bearBar && sqzDn && (i - lastShortBar) >= 12 && (i - lastAnyBar) >= 6) {
         const oiOkS = oiCrossDn || oiNearDn;
         const oiFalling = !hasOi || pOiDiff[i] < pOiDiff[i - 1] + 0.02;
         const pPeakS = adxPeakS && (volSellSpike || oiOkS || (sqzSurgeDn && maxVr2 >= 1.15)) && (stochS || stochClimaxS);
-        const pOiS = oiOkS && stochS && pos40 >= 0.32 && distS <= 2.3 && (adxPeakS || adxCrossS || adxSnapS || (curSp < prevSp - 2.0 && sqzSurgeDn)) && (maxVr3 >= 1.30 || sqzFlipDn) && (!bullRibbon || maxOsc5 >= 66.0);
-        const pCrossS = (adxCrossS || adxSnapS) && adxArr[i] >= 22.0 && !bullRibbon && stochS && sqzSurgeDn && maxVr2 >= 1.35 && pos40 >= 0.34 && distS <= 2.2 && oiFalling;
+        const pOiS = oiOkS && stochS && pos40 >= 0.28 && distS <= 2.4 && (adxPeakS || adxCrossS || adxSnapS || (curSp < prevSp - 2.0 && sqzSurgeDn)) && (maxVr3 >= 1.30 || sqzFlipDn);
+        const pCrossS = (adxCrossS || adxSnapS) && stochS && sqzSurgeDn && maxVr2 >= 1.30 && pos40 >= 0.30 && distS <= 2.3 && oiFalling;
 
         if (pPeakS || pOiS || pCrossS) {
           let score = 0;
@@ -8752,24 +8738,22 @@
           const rsiBoosted = rsiBoostS >= 12;
           const finalScore = Math.min(99, Math.max(62, score + rsiBoostS));
           if (rsiBoosted) tags.push("RSI★");
-          if (finalScore >= 76) {
-            lastShortBar = i;
-            lastAnyBar = i;
-            signals.push({
-              side: "short",
-              barIdx: i,
-              sIdx: i,
-              time: c.time,
-              oscVal: osc[i],
-              price: cClose,
-              low: cLow,
-              high: cHigh,
-              isDiv: rsiBoosted,
-              rsiBoosted,
-              score: finalScore,
-              reasons: tags.join("+"),
-            });
-          }
+          lastShortBar = i;
+          lastAnyBar = i;
+          signals.push({
+            side: "short",
+            barIdx: i,
+            sIdx: i,
+            time: c.time,
+            oscVal: osc[i],
+            price: cClose,
+            low: cLow,
+            high: cHigh,
+            isDiv: rsiBoosted,
+            rsiBoosted,
+            score: finalScore,
+            reasons: tags.join("+"),
+          });
         }
       }
     }
