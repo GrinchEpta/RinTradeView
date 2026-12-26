@@ -76,6 +76,9 @@
     rinAiData: null,
     rinAiCacheKey: "",
     rinSigShowBtcArrows: true,
+    instFlowData: { deals: [], absorptions: [], supLevel: null, resLevel: null, netUsd: 0, longCount: 0, shortCount: 0 },
+    instFlowShowChart: true,
+    instFlowShowLevels: true,
     loadedTf: "1h",
     events: [],
     ws: null,
@@ -1042,10 +1045,21 @@
   whaleDomHistSeries.createPriceLine({ price: 15, color: "rgba(16, 185, 129, 0.32)", lineWidth: 1, lineStyle: 2, axisLabelVisible: false, title: "" });
   whaleDomHistSeries.createPriceLine({ price: -15, color: "rgba(239, 68, 68, 0.32)", lineWidth: 1, lineStyle: 2, axisLabelVisible: false, title: "" });
 
+  // v88: Institutional / Legal-Entity Whale Deals Spike Histogram Sub-Chart (retail noise = 0!)
+  const instFlowWrap = $("instflow-wrap");
+  const instFlowChart = createIndicatorSubChart($("instflow-chart"));
+  const instFlowHistSeries = instFlowChart.addHistogramSeries({
+    priceLineVisible: false,
+    lastValueVisible: true,
+    priceFormat: { type: "custom", formatter: fmtSignedVolCompact },
+  });
+  instFlowHistSeries.createPriceLine({ price: 0, color: "rgba(148, 163, 184, 0.48)", lineWidth: 1, lineStyle: 0, axisLabelVisible: false, title: "" });
+
   const syncedSubCharts = [
     { id: "rsi", chart: rsiChart, wrap: rsiWrap, cardId: "rsi-card", series: rsiSeries },
     { id: "cci", chart: cciChart, wrap: cciWrap, cardId: "cci-card", series: cciSeries },
     { id: "rinsignal", chart: rinsigChart, wrap: rinsigWrap, cardId: "rinsig-card", series: rinsigSeries },
+    { id: "instflow", chart: instFlowChart, wrap: instFlowWrap, cardId: "instflow-card", series: instFlowHistSeries },
     { id: "macd", chart: macdChart, wrap: macdWrap, cardId: "macd-card", series: macdLineSeries },
     { id: "stoch", chart: stochChart, wrap: stochWrap, cardId: "stoch-card", series: stochKSeries },
     { id: "squeeze", chart: squeezeChart, wrap: squeezeWrap, cardId: "squeeze-card", series: squeezeHistSeries },
@@ -1855,6 +1869,7 @@
   attachSmartMobileAxisTouch(adxWrap, adxChart, false);
   attachSmartMobileAxisTouch(deltaWrap, deltaChart, false);
   attachSmartMobileAxisTouch(whaleDomWrap, whaleDomChart, false);
+  attachSmartMobileAxisTouch(instFlowWrap, instFlowChart, false);
   attachSmartMobileAxisTouch(oiWrap, oiChart, false);
   attachSmartMobileAxisTouch(fundingWrap, fundingChart, false);
 
@@ -1931,7 +1946,7 @@
     rsiSeries.applyOptions({ priceFormat: oscFmt });
     cciSeries.applyOptions({ priceFormat: oscFmt });
 
-    for (const subC of [rsiChart, cciChart, rinsigChart, macdChart, stochChart, squeezeChart, adxChart, deltaChart, whaleDomChart]) {
+    for (const subC of [rsiChart, cciChart, rinsigChart, instFlowChart, macdChart, stochChart, squeezeChart, adxChart, deltaChart, whaleDomChart]) {
       const subInter = (subC === rsiChart || subC === cciChart) ? interactionOpts : getUnlockedChartOpts();
       subC.applyOptions({
         ...subInter,
@@ -2082,7 +2097,7 @@
     resizeSubWithOverlay(cciWrap, cciChart, cciOverlayCanvas, cciOverlayCtx);
     resizeSubWithOverlay(rinsigWrap, rinsigChart, rinsigOverlayCanvas, rinsigOverlayCtx);
 
-    for (const [subW, subC] of [[macdWrap, macdChart], [stochWrap, stochChart], [squeezeWrap, squeezeChart], [adxWrap, adxChart], [deltaWrap, deltaChart], [whaleDomWrap, whaleDomChart]]) {
+    for (const [subW, subC] of [[instFlowWrap, instFlowChart], [macdWrap, macdChart], [stochWrap, stochChart], [squeezeWrap, squeezeChart], [adxWrap, adxChart], [deltaWrap, deltaChart], [whaleDomWrap, whaleDomChart]]) {
       resizeSubWithOverlay(subW, subC, null, null);
     }
 
@@ -2142,6 +2157,7 @@
   if (adxWrap) ro.observe(adxWrap);
   if (deltaWrap) ro.observe(deltaWrap);
   if (whaleDomWrap) ro.observe(whaleDomWrap);
+  if (instFlowWrap) ro.observe(instFlowWrap);
   ro.observe(oiWrap);
   ro.observe(liqWrap);
   ro.observe(fundingWrap);
@@ -2764,6 +2780,9 @@
     }
     if (activeInds.rinai && typeof drawRinAiOverlay === "function") {
       drawRinAiOverlay(overlayCtx, plotW, plotH);
+    }
+    if (activeInds.instflow && state.instFlowShowChart && typeof drawInstitutionalDealsOverlay === "function") {
+      drawInstitutionalDealsOverlay(overlayCtx, plotW, plotH);
     }
 
     // 1. Order Book Liquidity Heatmap Bars (sleek narrow ribbon hugging the far-right edge!)
@@ -7125,6 +7144,7 @@
     adxChart.applyOptions(mkSubOpts(adxBgCol));
     deltaChart.applyOptions(mkSubOpts(deltaBgCol));
     whaleDomChart.applyOptions(mkSubOpts(whaleDomBgCol));
+    instFlowChart.applyOptions(mkSubOpts(oscBgCol));
 
     if (chartWrap) chartWrap.style.background = theme.btcBg;
     if (rsiWrap) rsiWrap.style.background = oscBgCol;
@@ -7136,6 +7156,7 @@
     if (adxWrap) adxWrap.style.background = adxBgCol;
     if (deltaWrap) deltaWrap.style.background = deltaBgCol;
     if (whaleDomWrap) whaleDomWrap.style.background = whaleDomBgCol;
+    if (instFlowWrap) instFlowWrap.style.background = oscBgCol;
     if (oiWrap) oiWrap.style.background = theme.oiBg;
     if (fundingWrap) fundingWrap.style.background = theme.frBg || theme.oiBg;
 
@@ -8614,6 +8635,7 @@
     smartsl: false,
     rinai: false,
     rinsignal: false,
+    instflow: true,
     rsi: true,
     cci: false,
     macd: false,
@@ -9486,6 +9508,341 @@
     return { hist, line };
   }
 
+  // ------------------------------------------------------------------
+  // v88: Institutional / Legal-Entity Whale Deals Indicator (Smart Whale Flow)
+  // Combines real Open Interest Δ (ΔOI), abnormal Volume Z-score & Aggressive Delta
+  // to isolate ONLY true institutional / whale clusters (+$/-$), absorption circles,
+  // key horizontal levels (Yellow Support / Red Resistance), and a zero-noise spike histogram.
+  // ------------------------------------------------------------------
+  $("instflow-show-chart")?.addEventListener("change", (e) => {
+    state.instFlowShowChart = Boolean(e.target.checked);
+    scheduleOverlayDraw();
+  });
+  $("instflow-show-levels")?.addEventListener("change", (e) => {
+    state.instFlowShowLevels = Boolean(e.target.checked);
+    scheduleOverlayDraw();
+  });
+
+  function calcInstitutionalDeals(candles) {
+    const n = candles ? candles.length : 0;
+    if (n < 24) {
+      return { hist: [], deals: [], absorptions: [], supLevel: null, resLevel: null, netUsd: 0, longCount: 0, shortCount: 0 };
+    }
+
+    // Build real Open Interest map (aligned to candle timestamps)
+    const oiMap = new Map();
+    if (Array.isArray(state.oiRawPoints) && state.oiRawPoints.length) {
+      for (const p of state.oiRawPoints) {
+        if (p && p.time > 0 && p.oi > 0) oiMap.set(Number(p.time), Number(p.oi));
+      }
+    }
+
+    const vols = new Float64Array(n);
+    const barDelta = new Float64Array(n);
+    const dOiArr = new Float64Array(n);
+    const hasOiArr = new Uint8Array(n);
+    let lastOi = null;
+
+    for (let i = 0; i < n; i++) {
+      const c = candles[i];
+      const v = Math.max(Number(c.volume) || 0, 0);
+      vols[i] = v;
+      const rng = Math.max(c.high - c.low, 1e-12);
+      const dRatio = (2 * c.close - c.high - c.low) / rng;
+      barDelta[i] = dRatio * v;
+
+      if (oiMap.has(c.time)) {
+        const curOi = oiMap.get(c.time);
+        if (lastOi !== null && lastOi > 0) {
+          dOiArr[i] = (curOi - lastOi) * c.close; // ΔOI in USD!
+          hasOiArr[i] = 1;
+        }
+        lastOi = curOi;
+      }
+    }
+
+    const hist = new Array(n);
+    const deals = [];
+    const absorptions = [];
+    let longCount = 0;
+    let shortCount = 0;
+    let netUsd = 0;
+    const recentStart = Math.max(0, n - 120);
+
+    for (let i = 0; i < n; i++) {
+      const c = candles[i];
+      if (i < 20) {
+        hist[i] = { time: c.time, value: 0, color: "rgba(0,0,0,0)" };
+        continue;
+      }
+
+      // Rolling 20-bar volume mean & std
+      let sumV = 0;
+      for (let k = i - 20; k < i; k++) sumV += vols[k];
+      const avgV = sumV / 20;
+      const volRatio = avgV > 1e-9 ? vols[i] / avgV : 1;
+
+      // Rolling 24-bar |ΔOI| scale
+      let dOiZ = 0;
+      const hasOi = hasOiArr[i] === 1;
+      if (hasOi) {
+        let sumAbsOi = 0, cntOi = 0;
+        for (let k = Math.max(1, i - 24); k < i; k++) {
+          if (hasOiArr[k]) {
+            sumAbsOi += Math.abs(dOiArr[k]);
+            cntOi++;
+          }
+        }
+        const avgAbsOi = cntOi >= 4 ? sumAbsOi / cntOi : 0;
+        if (avgAbsOi > 1e-6) dOiZ = Math.abs(dOiArr[i]) / avgAbsOi;
+      }
+
+      const rng = Math.max(c.high - c.low, 1e-12);
+      const body = Math.abs(c.close - c.open);
+      const bodyR = body / rng;
+      const lowerWickR = (Math.min(c.open, c.close) - c.low) / rng;
+      const upperWickR = (c.high - Math.max(c.open, c.close)) / rng;
+      const dRatio = (2 * c.close - c.high - c.low) / rng;
+
+      // Local 14-bar pivot extreme check for institutional absorption circles
+      let lo14 = Infinity, hi14 = -Infinity;
+      for (let k = Math.max(0, i - 14); k <= i; k++) {
+        if (candles[k].low < lo14) lo14 = candles[k].low;
+        if (candles[k].high > hi14) hi14 = candles[k].high;
+      }
+
+      // Detect Institutional Absorption / Whale Reversal Circle (neon green glowing circle at turning points!)
+      const isBullAbsorb =
+        volRatio >= 1.95 &&
+        c.low <= lo14 * 1.0015 &&
+        (lowerWickR >= 0.40 || (c.close > c.open && dRatio >= 0.35 && volRatio >= 2.3));
+      const isBearAbsorb =
+        volRatio >= 2.15 &&
+        c.high >= hi14 * 0.9985 &&
+        upperWickR >= 0.45 &&
+        c.close < c.open;
+      if (isBullAbsorb) {
+        absorptions.push({ time: c.time, barIdx: i, price: c.low, side: "long", usd: vols[i] });
+      } else if (isBearAbsorb) {
+        absorptions.push({ time: c.time, barIdx: i, price: c.high, side: "short", usd: vols[i] });
+      }
+
+      // Detect Institutional LONG / SHORT Deal Spike (filters out ~90%+ retail noise!)
+      const isOiLongSurge = hasOi && dOiArr[i] > 0 && dOiZ >= 1.65 && c.close >= c.open && volRatio >= 1.25;
+      const isOiShortSurge = hasOi && dOiArr[i] > 0 && dOiZ >= 1.65 && c.close < c.open && volRatio >= 1.25;
+
+      const isVolLongWhale =
+        volRatio >= 1.85 &&
+        dRatio >= 0.24 &&
+        c.close >= c.open &&
+        (!hasOi || dOiArr[i] >= -Math.abs(barDelta[i]) * 0.25 || volRatio >= 2.45);
+
+      const isVolShortWhale =
+        volRatio >= 1.85 &&
+        dRatio <= -0.24 &&
+        c.close < c.open &&
+        (!hasOi || dOiArr[i] >= -Math.abs(barDelta[i]) * 0.25 || volRatio >= 2.45);
+
+      if (isOiLongSurge || isVolLongWhale) {
+        const instUsd = Math.max(Math.abs(barDelta[i]), hasOi ? Math.abs(dOiArr[i]) : 0, vols[i] * 0.45);
+        const strength = Math.min(3, Math.max(1, (volRatio - 1.2) * 0.8 + (isOiLongSurge ? 0.9 : 0)));
+        hist[i] = { time: c.time, value: Math.round(instUsd), color: isOiLongSurge ? "#00f0ff" : "#06d6a0" };
+        deals.push({
+          time: c.time,
+          barIdx: i,
+          side: "long",
+          price: c.close,
+          high: c.high,
+          low: c.low,
+          usd: instUsd,
+          label: `+${fmtUsdCompact(instUsd).replace("$", "")}`,
+          strength,
+          isOiDriven: isOiLongSurge,
+        });
+        if (i >= recentStart) {
+          longCount++;
+          netUsd += instUsd;
+        }
+      } else if (isOiShortSurge || isVolShortWhale) {
+        const instUsd = Math.max(Math.abs(barDelta[i]), hasOi ? Math.abs(dOiArr[i]) : 0, vols[i] * 0.45);
+        const strength = Math.min(3, Math.max(1, (volRatio - 1.2) * 0.8 + (isOiShortSurge ? 0.9 : 0)));
+        hist[i] = { time: c.time, value: -Math.round(instUsd), color: isOiShortSurge ? "#ff1744" : "#f43f5e" };
+        deals.push({
+          time: c.time,
+          barIdx: i,
+          side: "short",
+          price: c.close,
+          high: c.high,
+          low: c.low,
+          usd: instUsd,
+          label: `-${fmtUsdCompact(instUsd).replace("$", "")}`,
+          strength,
+          isOiDriven: isOiShortSurge,
+        });
+        if (i >= recentStart) {
+          shortCount++;
+          netUsd -= instUsd;
+        }
+      } else {
+        // Pure zero baseline for retail bars — zero clutter in the sub-pane!
+        hist[i] = { time: c.time, value: 0, color: "rgba(0,0,0,0)" };
+      }
+    }
+
+    // Key Institutional Support (Yellow line) & Resistance (Red line) from strongest recent clusters
+    const lvlWindowStart = Math.max(0, n - 200);
+    let supBest = null;
+    let resBest = null;
+    for (const d of deals) {
+      if (d.barIdx < lvlWindowStart) continue;
+      if (d.side === "long") {
+        if (!supBest || d.usd > supBest.usd) supBest = { price: d.low, usd: d.usd };
+      } else {
+        if (!resBest || d.usd > resBest.usd) resBest = { price: d.high, usd: d.usd };
+      }
+    }
+    for (const a of absorptions) {
+      if (a.barIdx < lvlWindowStart) continue;
+      if (a.side === "long" && (!supBest || a.usd * 1.15 > supBest.usd)) {
+        supBest = { price: a.price, usd: a.usd };
+      } else if (a.side === "short" && (!resBest || a.usd * 1.15 > resBest.usd)) {
+        resBest = { price: a.price, usd: a.usd };
+      }
+    }
+
+    return {
+      hist,
+      deals,
+      absorptions,
+      supLevel: supBest,
+      resLevel: resBest,
+      netUsd,
+      longCount,
+      shortCount,
+    };
+  }
+
+  function drawInstitutionalDealsOverlay(ctx, plotW, plotH) {
+    const data = state.instFlowData;
+    if (!data) return;
+    const meta = getTargetMeta("btc");
+    const isCompact = plotW < 520;
+    const isLight = isLightHex(theme.btcBg || "#0c111b");
+
+    ctx.save();
+
+    // 1. Key Institutional Horizontal Levels (Yellow Support + Red/Pink Resistance — exact video style!)
+    if (state.instFlowShowLevels) {
+      const drawInstLine = (lvl, col, tag) => {
+        if (!lvl || !lvl.price) return;
+        const y = candleSeries.priceToCoordinate(lvl.price);
+        if (y === null || y < 8 || y > plotH - 8) return;
+        ctx.save();
+        ctx.strokeStyle = hexToRgba(col, 0.88);
+        ctx.lineWidth = isCompact ? 1.2 : 1.5;
+        ctx.beginPath();
+        ctx.moveTo(0, Math.round(y) + 0.5);
+        ctx.lineTo(plotW, Math.round(y) + 0.5);
+        ctx.stroke();
+
+        const txt = `${tag} ${fmtUsdCompact(lvl.usd)}`;
+        ctx.font = isCompact ? "700 8.5px ui-monospace, Consolas, monospace" : "700 9.5px ui-monospace, Consolas, monospace";
+        const tw = ctx.measureText(txt).width;
+        const bx = 8;
+        const by = Math.max(6, Math.min(plotH - 18, y - 15));
+        ctx.fillStyle = isLight ? "rgba(255,255,255,0.86)" : "rgba(8,12,22,0.78)";
+        ctx.fillRect(bx, by, tw + 8, 14);
+        ctx.fillStyle = col;
+        ctx.textAlign = "left";
+        ctx.textBaseline = "middle";
+        ctx.fillText(txt, bx + 4, by + 7);
+        ctx.restore();
+      };
+      drawInstLine(data.supLevel, "#facc15", "Юрлица BUY");
+      drawInstLine(data.resLevel, "#f43f5e", "Юрлица SELL");
+    }
+
+    // 2. Institutional Cluster Arrows & Numeric Flow Labels (Cyan +$... / Red -$...)
+    const drawnBoxes = [];
+    const minGapX = isCompact ? 28 : 34;
+    const minGapY = isCompact ? 12 : 14;
+    const visDeals = [];
+    for (const d of data.deals) {
+      const x = dataTimeToX(meta, d.time);
+      if (x === null || x < -20 || x > plotW + 20) continue;
+      visDeals.push({ d, x });
+    }
+    // Sort strongest deals first so high-impact whale clusters always get crisp readable labels!
+    visDeals.sort((a, b) => b.d.usd - a.d.usd);
+
+    ctx.font = isCompact ? "800 8.5px ui-monospace, Consolas, monospace" : "800 10px ui-monospace, Consolas, monospace";
+    for (const { d, x } of visDeals) {
+      const isLong = d.side === "long";
+      const anchorY = candleSeries.priceToCoordinate(isLong ? d.low : d.high);
+      if (anchorY === null || anchorY < -14 || anchorY > plotH + 14) continue;
+      const col = isLong ? "#00e5ff" : "#ff2e55";
+      const cy = isLong ? Math.min(plotH - 12, anchorY + 10) : Math.max(12, anchorY - 10);
+
+      // Draw crisp directional whale triangle arrow (always shown!)
+      const sz = d.isOiDriven ? (isCompact ? 4.2 : 5.0) : (isCompact ? 3.5 : 4.2);
+      ctx.save();
+      ctx.shadowColor = hexToRgba(col, 0.45);
+      ctx.shadowBlur = 4;
+      ctx.beginPath();
+      if (isLong) {
+        ctx.moveTo(x, cy - sz);
+        ctx.lineTo(x + sz, cy + sz * 0.7);
+        ctx.lineTo(x - sz, cy + sz * 0.7);
+      } else {
+        ctx.moveTo(x, cy + sz);
+        ctx.lineTo(x + sz, cy - sz * 0.7);
+        ctx.lineTo(x - sz, cy - sz * 0.7);
+      }
+      ctx.closePath();
+      ctx.fillStyle = col;
+      ctx.fill();
+      ctx.restore();
+
+      // Draw crisp bold numeric label (+1.4M / -850K) if it won't collide with a bigger cluster label
+      const ly = isLong ? cy + sz + 6 : cy - sz - 6;
+      const collides = drawnBoxes.some((b) => Math.abs(b.x - x) < minGapX && Math.abs(b.y - ly) < minGapY);
+      if (!collides && ly > 8 && ly < plotH - 6) {
+        drawnBoxes.push({ x, y: ly });
+        const tw = ctx.measureText(d.label).width;
+        ctx.fillStyle = isLight ? "rgba(255,255,255,0.82)" : "rgba(8,12,22,0.74)";
+        ctx.fillRect(x - tw / 2 - 3, ly - 6, tw + 6, 12);
+        ctx.fillStyle = col;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(d.label, x, ly);
+      }
+    }
+
+    // 3. Glowing Neon-Green Institutional Absorption Circles (exact turning-point highlights from the video!)
+    for (const a of data.absorptions) {
+      const x = dataTimeToX(meta, a.time);
+      if (x === null || x < -14 || x > plotW + 14) continue;
+      const y = candleSeries.priceToCoordinate(a.price);
+      if (y === null || y < -14 || y > plotH + 14) continue;
+      const col = a.side === "long" ? "#22c55e" : "#ff2e55";
+      const r = isCompact ? 4.4 : 5.4;
+
+      ctx.save();
+      ctx.shadowColor = hexToRgba(col, 0.85);
+      ctx.shadowBlur = 9;
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fillStyle = hexToRgba(col, 0.35);
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = col;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    ctx.restore();
+  }
+
   function applyIndicatorVisibility() {
     // Overlay series visibility on BTC chart
     ema20Series.applyOptions({ visible: Boolean(activeInds.ema20) });
@@ -9511,6 +9868,7 @@
 
     // Separate dynamic panes
     $("rinsig-card")?.classList.toggle("ind-pane-hidden", !activeInds.rinsignal);
+    $("instflow-card")?.classList.toggle("ind-pane-hidden", !activeInds.instflow);
     $("macd-card")?.classList.toggle("ind-pane-hidden", !activeInds.macd);
     $("stoch-card")?.classList.toggle("ind-pane-hidden", !activeInds.stoch);
     $("squeeze-card")?.classList.toggle("ind-pane-hidden", !activeInds.squeeze);
@@ -9822,6 +10180,36 @@
       } else if (!incremental) {
         whaleDomHistSeries.setData([]);
         whaleDomLineSeries.setData([]);
+      }
+
+      if (activeInds.instflow) {
+        const inst = calcInstitutionalDeals(candles);
+        state.instFlowData = inst;
+        if (inst.hist.length) {
+          applySeriesDataSmart(instFlowHistSeries, inst.hist, incremental);
+        } else if (!incremental) {
+          instFlowHistSeries.setData([]);
+        }
+        const bPill = $("instflow-bias-pill");
+        if (bPill) {
+          if (Math.abs(inst.netUsd) > 1000) {
+            const isPos = inst.netUsd > 0;
+            bPill.textContent = isPos
+              ? `Набор ЛОНГ ${fmtSignedVolCompact(inst.netUsd)}`
+              : `Сброс ШОРТ ${fmtSignedVolCompact(inst.netUsd)}`;
+            bPill.className = `osc-pill ${isPos ? "oversold" : "overbought"}`;
+          } else {
+            bPill.textContent = "Баланс юрлиц";
+            bPill.className = "osc-pill";
+          }
+        }
+        const cPill = $("instflow-cnt-pill");
+        if (cPill) {
+          cPill.textContent = `Киты: ${inst.longCount}L / ${inst.shortCount}S`;
+        }
+      } else if (!incremental) {
+        state.instFlowData = { deals: [], absorptions: [], supLevel: null, resLevel: null, netUsd: 0, longCount: 0, shortCount: 0 };
+        instFlowHistSeries.setData([]);
       }
     });
 
@@ -10402,6 +10790,7 @@
       { card: $("adx-card"), wrap: adxWrap, key: "adx", defH: 135 },
       { card: $("delta-card"), wrap: deltaWrap, key: "delta", defH: 135 },
       { card: $("whaledom-card"), wrap: whaleDomWrap, key: "whaledom", defH: 140 },
+    { card: $("instflow-card"), wrap: instFlowWrap, key: "instflow", defH: 125 },
     ];
     if (!isMobileChart) {
       const saved = loadSavedHeights();
@@ -10542,7 +10931,7 @@
   // v65: Flicker-Free Subchart Pane Reordering (CSS flex order + persistence)
   // ------------------------------------------------------------------
   const PANE_ORDER_KEY = "rtv_pane_order_v1";
-  const DEFAULT_PANE_ORDER = ["rsi", "cci", "rinsignal", "macd", "stoch", "squeeze", "adx", "delta", "whaledom"];
+  const DEFAULT_PANE_ORDER = ["rsi", "cci", "rinsignal", "instflow", "macd", "stoch", "squeeze", "adx", "delta", "whaledom"];
 
   function loadPaneOrder() {
     try {

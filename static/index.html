@@ -11,7 +11,7 @@
   <link rel="manifest" href="/manifest.json?v=16" />
   <link rel="icon" type="image/png" href="/static/favicon.png?v=16" />
   <link rel="apple-touch-icon" href="/static/icon-192.png?v=16" />
-  <link rel="stylesheet" href="/static/styles.css?v=87" />
+  <link rel="stylesheet" href="/static/styles.css?v=88" />
   <script src="https://unpkg.com/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js"></script>
 </head>
 <body data-mtab="chart">
@@ -845,6 +845,16 @@
               </div>
               <input type="checkbox" class="tv-switch" data-ind="rinsignal" />
             </label>
+            <label class="ind-row ind-row-featured" data-ind-name="юрлица юридические лица киты крупные сделки smart money institutional whale delta oi кластеры поглощение">
+              <div class="ind-row-info">
+                <span class="ind-dot" style="background:linear-gradient(135deg,#00e5ff,#22c55e,#ff2e55)"></span>
+                <div>
+                  <div class="ind-name">🏛 Сделки юрлиц / Китов (Smart Flow)</div>
+                  <div class="ind-desc">Кластеры покупок/продаж китов (+$/-$), кружки поглощения, уровни и гистограмма</div>
+                </div>
+              </div>
+              <input type="checkbox" class="tv-switch" data-ind="instflow" checked />
+            </label>
             <label class="ind-row" data-ind-name="rsi 14 divergence дивергенции">
               <div class="ind-row-info">
                 <span class="ind-dot" style="background:#c084fc"></span>
@@ -1552,6 +1562,36 @@
             <div class="resize-handle" data-target="delta-wrap" data-key="delta" data-default="135" data-min="90" data-max="420" title="Потяните вверх/вниз для изменения размера"><span></span></div>
           </div>
 
+          <!-- Dynamic Indicator Pane: Institutional / Whale Deals (v88: Video-Style Clusters + Spike Histogram) -->
+          <div class="subchart-card card ind-pane-hidden" id="instflow-card" data-pane-id="instflow" data-mobile-tab="chart">
+            <div class="subchart-header">
+              <div class="subchart-left">
+                <span class="subchart-title">🏛 Сделки юрлиц / Китов</span>
+                <span class="osc-pill" id="instflow-bias-pill">Ожидание</span>
+                <span class="osc-pill desktop-only" id="instflow-cnt-pill">Киты: —</span>
+              </div>
+              <div class="subchart-right-tools">
+                <div class="pane-order-btns">
+                  <button type="button" class="btn-pane-move" data-move-pane="up" title="Переместить выше" aria-label="Выше">↑</button>
+                  <button type="button" class="btn-pane-move" data-move-pane="down" title="Переместить ниже" aria-label="Ниже">↓</button>
+                </div>
+                <label class="rinsig-btc-toggle" title="Показывать кластеры китов (+$/-$) и кружки поглощения прямо на графике">
+                  <input type="checkbox" id="instflow-show-chart" checked />
+                  <span>На графике</span>
+                </label>
+                <label class="rinsig-btc-toggle desktop-only" title="Показывать ключевые горизонтальные уровни юрлиц (поддержка/сопротивление)">
+                  <input type="checkbox" id="instflow-show-levels" checked />
+                  <span>Уровни</span>
+                </label>
+                <button type="button" class="btn-pane-close" data-close-pane="instflow" title="Убрать Сделки юрлиц / Китов">✕</button>
+              </div>
+            </div>
+            <div class="ind-sub-wrap" id="instflow-wrap">
+              <div id="instflow-chart"></div>
+            </div>
+            <div class="resize-handle" data-target="instflow-wrap" data-key="instflow" data-default="125" data-min="80" data-max="360" title="Потяните вверх/вниз для изменения размера"><span></span></div>
+          </div>
+
           <!-- Dynamic Indicator Pane: Deep DOM Institutional Dominance & Whales (v66) -->
           <div class="subchart-card card ind-pane-hidden" id="whaledom-card" data-pane-id="whaledom" data-mobile-tab="chart">
             <div class="subchart-header">
@@ -1905,6 +1945,6 @@
     <div id="pwa-toast" class="pwa-toast hidden"></div>
   </div>
 
-  <script src="/static/app.js?v=87"></script>
+  <script src="/static/app.js?v=88"></script>
 </body>
 </html>
