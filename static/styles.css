@@ -5613,8 +5613,8 @@ html.theme-light {
 
   .chart-next-event-pill {
     top: 6px;
-    right: 54px;
-    max-width: 215px;
+    right: 64px;
+    max-width: 175px;
     font-size: 9.5px;
     padding: 3px 7px;
   }

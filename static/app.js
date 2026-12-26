@@ -2731,8 +2731,8 @@
         const tw = overlayCtx.measureText(fullTxt).width;
         const pw = tw + 22;
         const ph = 20;
-        const px = Math.max(8, plotW - pw - 10);
-        const py = 8;
+        const px = 8;
+        const py = isChartHeatmapOn() ? 32 : 8;
         overlayCtx.fillStyle = isLightRb ? "rgba(255,255,255,0.86)" : "rgba(8,12,22,0.78)";
         overlayCtx.fillRect(px, py, pw, ph);
         overlayCtx.strokeStyle = hexToRgba(lastRb.lineHex || "#38bdf8", 0.55);
@@ -13097,8 +13097,8 @@
     const tw = ctx.measureText(hudTxt).width;
     const pw = Math.min(plotW - 20, tw + 18);
     const ph = isCompact ? 19 : 22;
-    const px = 10;
-    const py = 8;
+    const px = 8;
+    const py = 8 + (isChartHeatmapOn() ? 24 : 0) + (activeInds.ribbon ? 24 : 0);
 
     ctx.fillStyle = isLight ? "rgba(255, 255, 255, 0.92)" : "rgba(12, 17, 27, 0.86)";
     ctx.strokeStyle = hexToRgba(dotCol, 0.55);
