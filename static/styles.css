@@ -359,8 +359,10 @@ body {
 }
 
 .theme-drawer-body {
-  flex: 1;
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
   padding: 14px 16px;
   display: flex;
   flex-direction: column;
@@ -568,6 +570,7 @@ body {
 }
 
 .theme-drawer-foot {
+  flex: 0 0 auto;
   padding: 12px 16px calc(12px + env(safe-area-inset-bottom, 0px));
   border-top: 1px solid var(--border);
   background: var(--panel);
@@ -2463,7 +2466,9 @@ body.resizing-chart {
     width: 100vw;
     max-width: 100vw;
     height: auto;
-    max-height: 86vh;
+    max-height: 82vh;
+    max-height: 82dvh;
+    overflow: hidden;
     border-left: none;
     border-top: 1px solid var(--border);
     border-radius: 18px 18px 0 0;
@@ -4255,12 +4260,18 @@ html.theme-light .alert-item.rinsig .alert-chart-tag {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  box-sizing: border-box;
 }
 
 .dom-header {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .dom-title-row {
@@ -4513,9 +4524,15 @@ html.theme-light .alert-item.rinsig .alert-chart-tag {
 .dom-pat-log {
   display: flex;
   gap: 5px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
   overflow-x: auto;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
   scrollbar-width: none;
   padding-bottom: 1px;
+  box-sizing: border-box;
 }
 
 .dom-pat-log.hidden {
@@ -6761,11 +6778,18 @@ html.theme-light .sync-vline {
   .subchart-card,
   .chart-card,
   .dom-card,
+  .dom-header,
+  .dom-surge-bar,
+  .dom-pat-log,
+  .dom-workspace,
   .news-card {
     width: 100%;
     max-width: 100%;
     min-width: 0;
     box-sizing: border-box;
+  }
+  .dom-card {
+    overflow: hidden;
   }
   .subchart-header {
     display: flex;
