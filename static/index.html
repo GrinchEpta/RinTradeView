@@ -11,7 +11,7 @@
   <link rel="manifest" href="/manifest.json?v=16" />
   <link rel="icon" type="image/png" href="/static/favicon.png?v=16" />
   <link rel="apple-touch-icon" href="/static/icon-192.png?v=16" />
-  <link rel="stylesheet" href="/static/styles.css?v=97" />
+  <link rel="stylesheet" href="/static/styles.css?v=98" />
   <script src="/static/lightweight-charts.standalone.production.js?v=4.2.1"></script>
 </head>
 <body data-mtab="chart">
@@ -595,21 +595,6 @@
       </div>
 
       <div class="theme-drawer-body indicators-body">
-        <div class="rtv-search-box">
-          <svg class="rtv-search-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-          <input type="text" id="ind-search" class="rtv-search-input" placeholder="Поиск: RSI, MACD, EMA, Squeeze, VWAP..." autocomplete="off" />
-          <button type="button" id="btn-ind-search-clear" class="rtv-search-clear hidden" aria-label="Очистить поиск">✕</button>
-        </div>
-
-        <div class="ind-quick-sets" id="ind-quick-sets">
-          <button type="button" class="alert-chip" data-indset="empty">Пустой график</button>
-          <button type="button" class="alert-chip" data-indset="ai">✦ RinAI + SL</button>
-          <button type="button" class="alert-chip" data-indset="signal">★ RinSignal Pro</button>
-          <button type="button" class="alert-chip" data-indset="smc">Smart Money (FVG+ADX)</button>
-          <button type="button" class="alert-chip" data-indset="tv">RSI + Squeeze</button>
-          <button type="button" class="alert-chip" data-indset="trend">Ribbon + EMA</button>
-        </div>
-
         <div class="theme-section">
           <div class="theme-section-title">Плотности, Зоны и Структура</div>
           <div class="ind-catalog-list" id="ind-smc-list">
@@ -1208,6 +1193,7 @@
                 <div class="dd-sep"></div>
                 <button class="dd-item" data-tool="brush"><span>✎ Кисть</span><kbd>B</kbd></button>
                 <button class="dd-item" data-tool="rect"><span>▭ Прямоугольник</span><kbd>Alt+Shift+R</kbd></button>
+                <button class="dd-item" data-tool="fib"><span>≡ Фибоначчи (Fib)</span><kbd>F</kbd></button>
                 <div class="dd-sep"></div>
                 <button class="dd-item" data-tool="long"><span class="draw-item-long">⫴ Длинная позиция</span><kbd>L</kbd></button>
                 <button class="dd-item" data-tool="short"><span class="draw-item-short">⫵ Короткая позиция</span><kbd>S</kbd></button>
@@ -1219,55 +1205,126 @@
               </div>
             </div>
 
-            <!-- Line Style & Color Dropdown -->
+            <!-- Line Style, Fill, Extra Options & Fibonacci Levels Dropdown -->
             <div class="dd-wrap" id="dd-color">
-              <button class="dd-trigger" id="btn-color-trigger" title="Цвет, толщина и стиль линий рисования">
+              <button class="dd-trigger" id="btn-color-trigger" title="Настройки элемента рисования (линия, заливка, опции, уровни Фибоначчи)">
                 <span class="live-color-dot" id="draw-color-preview" style="background:#facc15"></span>
                 <span id="draw-style-preview-txt">2px</span>
                 <span class="dd-caret">▾</span>
               </button>
-              <div class="dd-menu color-pop-menu hidden" id="draw-color-group">
-                <div class="draw-pop-lbl">Цвет</div>
-                <div class="color-pop-row">
-                  <button type="button" class="color-dot active" data-color="#facc15" style="background:#facc15"></button>
-                  <button type="button" class="color-dot" data-color="#38bdf8" style="background:#38bdf8"></button>
-                  <button type="button" class="color-dot" data-color="#10b981" style="background:#10b981"></button>
-                  <button type="button" class="color-dot" data-color="#ef4444" style="background:#ef4444"></button>
-                  <button type="button" class="color-dot" data-color="#a855f7" style="background:#a855f7"></button>
-                  <button type="button" class="color-dot" data-color="#f8fafc" style="background:#f8fafc"></button>
-                  <button type="button" class="color-dot" data-color="#111827" style="background:#111827"></button>
+              <div class="dd-menu color-pop-menu draw-pro-menu hidden" id="draw-color-group">
+                <div class="draw-pop-head-row">
+                  <span class="draw-pop-lbl" id="draw-pop-target-lbl">Стиль рисования</span>
                 </div>
-                <label class="draw-color-picker-full">
-                  <span>Свободный цвет:</span>
-                  <input type="color" id="draw-custom-color" value="#facc15" />
-                </label>
 
-                <div class="draw-pop-sec">
-                  <div class="draw-pop-lbl">Толщина линии</div>
-                  <div class="draw-seg-row" id="draw-width-group">
-                    <button type="button" class="draw-seg-btn" data-dwidth="1" title="1 px"><svg viewBox="0 0 28 10" width="24" height="10"><line x1="2" y1="5" x2="26" y2="5" stroke="currentColor" stroke-width="1" stroke-linecap="round"/></svg><span>1</span></button>
-                    <button type="button" class="draw-seg-btn active" data-dwidth="2" title="2 px"><svg viewBox="0 0 28 10" width="24" height="10"><line x1="2" y1="5" x2="26" y2="5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><span>2</span></button>
-                    <button type="button" class="draw-seg-btn" data-dwidth="3" title="3 px"><svg viewBox="0 0 28 10" width="24" height="10"><line x1="2" y1="5" x2="26" y2="5" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></svg><span>3</span></button>
-                    <button type="button" class="draw-seg-btn" data-dwidth="4" title="4 px"><svg viewBox="0 0 28 10" width="24" height="10"><line x1="2" y1="5" x2="26" y2="5" stroke="currentColor" stroke-width="4" stroke-linecap="round"/></svg><span>4</span></button>
+                <!-- 1. Line / Stroke Color & Line Opacity -->
+                <div id="draw-stroke-sec">
+                  <div class="draw-pop-lbl" id="draw-stroke-lbl">Цвет линии / обводки</div>
+                  <div class="color-pop-row" id="draw-stroke-dots">
+                    <button type="button" class="color-dot active" data-color="#facc15" style="background:#facc15"></button>
+                    <button type="button" class="color-dot" data-color="#38bdf8" style="background:#38bdf8"></button>
+                    <button type="button" class="color-dot" data-color="#10b981" style="background:#10b981"></button>
+                    <button type="button" class="color-dot" data-color="#ef4444" style="background:#ef4444"></button>
+                    <button type="button" class="color-dot" data-color="#a855f7" style="background:#a855f7"></button>
+                    <button type="button" class="color-dot" data-color="#f8fafc" style="background:#f8fafc"></button>
+                    <button type="button" class="color-dot" data-color="#111827" style="background:#111827"></button>
+                  </div>
+                  <label class="draw-color-picker-full">
+                    <span>Свободный цвет линии:</span>
+                    <input type="color" id="draw-custom-color" value="#facc15" />
+                  </label>
+                </div>
+                <div class="draw-slider-row" id="draw-line-opacity-row">
+                  <span>Прозрачность линии</span>
+                  <input type="range" id="draw-line-opacity" class="draw-range" min="10" max="100" step="5" value="100" />
+                  <span class="draw-range-val" id="draw-line-opacity-val">100%</span>
+                </div>
+
+                <!-- 2. Fill Color (interior of Rect / Ranges / Positions / Fib) & Smooth Fill Opacity Slider -->
+                <div class="draw-pop-sec" id="draw-fill-sec">
+                  <div id="draw-fill-color-wrap">
+                    <div class="draw-pop-lbl-row">
+                      <span class="draw-pop-lbl">Заливка (внутри фигуры)</span>
+                      <button type="button" class="draw-mini-link" id="btn-draw-fill-sync" title="Синхронизировать цвет заливки с цветом линии">как линия</button>
+                    </div>
+                    <div class="color-pop-row" id="draw-fill-dots">
+                      <button type="button" class="color-dot" data-fillcolor="#facc15" style="background:#facc15"></button>
+                      <button type="button" class="color-dot" data-fillcolor="#38bdf8" style="background:#38bdf8"></button>
+                      <button type="button" class="color-dot" data-fillcolor="#10b981" style="background:#10b981"></button>
+                      <button type="button" class="color-dot" data-fillcolor="#ef4444" style="background:#ef4444"></button>
+                      <button type="button" class="color-dot" data-fillcolor="#a855f7" style="background:#a855f7"></button>
+                      <button type="button" class="color-dot" data-fillcolor="#f8fafc" style="background:#f8fafc"></button>
+                      <button type="button" class="color-dot" data-fillcolor="#111827" style="background:#111827"></button>
+                    </div>
+                    <label class="draw-color-picker-full">
+                      <span>Свободный цвет заливки:</span>
+                      <input type="color" id="draw-custom-fill-color" value="#facc15" />
+                    </label>
+                  </div>
+                  <div class="draw-slider-row">
+                    <span>Интенсивность заливки</span>
+                    <input type="range" id="draw-fill-opacity-range" class="draw-range" min="0" max="100" step="1" value="16" />
+                    <span class="draw-range-val" id="draw-fill-opacity-val">16%</span>
                   </div>
                 </div>
 
+                <!-- 3. Line Width & Style -->
                 <div class="draw-pop-sec">
-                  <div class="draw-pop-lbl">Стиль линии</div>
-                  <div class="draw-seg-row" id="draw-lstyle-group">
+                  <div class="draw-pop-lbl">Толщина и стиль линии</div>
+                  <div class="draw-seg-row" id="draw-width-group">
+                    <button type="button" class="draw-seg-btn" data-dwidth="1" title="1 px"><span>1</span></button>
+                    <button type="button" class="draw-seg-btn active" data-dwidth="2" title="2 px"><span>2</span></button>
+                    <button type="button" class="draw-seg-btn" data-dwidth="3" title="3 px"><span>3</span></button>
+                    <button type="button" class="draw-seg-btn" data-dwidth="4" title="4 px"><span>4</span></button>
+                    <button type="button" class="draw-seg-btn" data-dwidth="6" title="6 px"><span>6</span></button>
+                  </div>
+                  <div class="draw-seg-row" id="draw-lstyle-group" style="margin-top:5px;">
                     <button type="button" class="draw-seg-btn active" data-dstyle="solid" title="Сплошная"><svg viewBox="0 0 32 10" width="28" height="10"><line x1="2" y1="5" x2="30" y2="5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
                     <button type="button" class="draw-seg-btn" data-dstyle="dashed" title="Пунктир"><svg viewBox="0 0 32 10" width="28" height="10"><line x1="2" y1="5" x2="30" y2="5" stroke="currentColor" stroke-width="2" stroke-dasharray="6 4" stroke-linecap="round"/></svg></button>
                     <button type="button" class="draw-seg-btn" data-dstyle="dotted" title="Точки"><svg viewBox="0 0 32 10" width="28" height="10"><line x1="3" y1="5" x2="29" y2="5" stroke="currentColor" stroke-width="2.2" stroke-dasharray="1.5 4.5" stroke-linecap="round"/></svg></button>
                   </div>
                 </div>
 
-                <div class="draw-pop-sec">
-                  <div class="draw-pop-lbl">Заливка фигур</div>
-                  <div class="draw-seg-row" id="draw-opacity-group">
-                    <button type="button" class="draw-seg-btn" data-dopacity="0">0%</button>
-                    <button type="button" class="draw-seg-btn active" data-dopacity="16">16%</button>
-                    <button type="button" class="draw-seg-btn" data-dopacity="30">30%</button>
-                    <button type="button" class="draw-seg-btn" data-dopacity="50">50%</button>
+                <!-- 4. Extra Per-Element Options -->
+                <div class="draw-pop-sec" id="draw-extra-opts-sec">
+                  <div class="draw-pop-lbl">Дополнительно</div>
+                  <div class="draw-chk-grid">
+                    <label class="draw-chk-item" id="draw-opt-midline-wrap"><input type="checkbox" id="draw-opt-midline" /><span>Средняя линия (50%)</span></label>
+                    <label class="draw-chk-item" id="draw-opt-extend-wrap"><input type="checkbox" id="draw-opt-extend" /><span>Продлить вправо</span></label>
+                    <label class="draw-chk-item" id="draw-opt-labels-wrap"><input type="checkbox" id="draw-opt-labels" checked /><span>Подписи цен / %</span></label>
+                  </div>
+                  <!-- Position TP / SL separate colors (shown when Long/Short selected) -->
+                  <div class="draw-pos-colors hidden" id="draw-pos-colors">
+                    <label class="draw-color-picker-full">
+                      <span>Цвет зоны TP:</span>
+                      <input type="color" id="draw-pos-tp-color" value="#10b981" />
+                    </label>
+                    <label class="draw-color-picker-full">
+                      <span>Цвет зоны SL:</span>
+                      <input type="color" id="draw-pos-sl-color" value="#ef4444" />
+                    </label>
+                  </div>
+                </div>
+
+                <!-- 5. Fibonacci Levels Customizer -->
+                <div class="draw-pop-sec" id="draw-fib-sec">
+                  <div class="draw-pop-lbl-row">
+                    <span class="draw-pop-lbl">Уровни Фибоначчи</span>
+                    <div class="draw-fib-head-btns">
+                      <button type="button" class="draw-mini-link" id="btn-fib-reverse" title="Развернуть 0 ↔ 1">⇅ Реверс</button>
+                      <button type="button" class="draw-mini-link" id="btn-fib-reset" title="Сбросить к классическим уровням">↺ Сброс</button>
+                    </div>
+                  </div>
+                  <div class="draw-chk-grid" style="margin-bottom:6px;">
+                    <label class="draw-chk-item"><input type="checkbox" id="draw-fib-bg" /><span>Фон уровней</span></label>
+                    <label class="draw-chk-item"><input type="checkbox" id="draw-fib-prices" checked /><span>Цены на уровнях</span></label>
+                    <label class="draw-chk-item"><input type="checkbox" id="draw-fib-trendline" /><span>Диагональ</span></label>
+                  </div>
+                  <div class="fib-levels-list" id="fib-levels-list"></div>
+                  <div class="fib-add-row">
+                    <input type="number" id="fib-add-val" class="fib-add-input" step="0.001" placeholder="Напр. 0.705" />
+                    <input type="color" id="fib-add-color" class="fib-lvl-color" value="#38bdf8" title="Цвет нового уровня" />
+                    <button type="button" class="fib-add-btn" id="btn-fib-add">+ Добавить</button>
                   </div>
                 </div>
               </div>
@@ -1311,9 +1368,13 @@
             <div id="tv-chart"></div>
             <canvas id="overlay-canvas"></canvas>
             <div id="draw-floating-bar" class="draw-floating-bar hidden" role="toolbar" aria-label="Стиль выбранного рисунка">
-              <label class="dfb-color" title="Цвет рисунка">
+              <label class="dfb-color" title="Цвет линии">
                 <span id="dfb-color-dot" style="background:#facc15"></span>
                 <input type="color" id="dfb-color-input" value="#facc15" />
+              </label>
+              <label class="dfb-color dfb-fill-only" title="Цвет заливки (внутри фигуры)">
+                <span id="dfb-fill-dot" style="background:#facc15;opacity:0.65;"></span>
+                <input type="color" id="dfb-fill-input" value="#facc15" />
               </label>
               <span class="dfb-sep"></span>
               <div class="dfb-group" id="dfb-width-group" title="Толщина линии">
@@ -1329,8 +1390,10 @@
                 <button type="button" class="dfb-btn" data-dstyle="dotted" title="Точки"><svg viewBox="0 0 22 10" width="20" height="10"><line x1="3" y1="5" x2="19" y2="5" stroke="currentColor" stroke-width="2.2" stroke-dasharray="1.5 4" stroke-linecap="round"/></svg></button>
               </div>
               <span class="dfb-sep dfb-fill-only"></span>
-              <button type="button" class="dfb-btn dfb-txt dfb-fill-only" id="dfb-opacity-cycle" title="Прозрачность заливки (нажмите для переключения)">16%</button>
+              <input type="range" id="dfb-opacity-range" class="dfb-range dfb-fill-only" min="0" max="100" step="1" value="16" title="Прозрачность заливки" />
+              <span class="dfb-txt dfb-fill-only" id="dfb-opacity-val">16%</span>
               <span class="dfb-sep"></span>
+              <button type="button" class="dfb-btn" id="dfb-settings" title="Все настройки элемента (заливка, уровни Фибоначчи и т.д.)">⚙</button>
               <button type="button" class="dfb-btn" id="dfb-clone" title="Копировать (Ctrl+D)">⧉</button>
               <button type="button" class="dfb-btn danger" id="dfb-del" title="Удалить (Delete)">✕</button>
             </div>
@@ -1351,19 +1414,17 @@
           <div class="subchart-card card" id="rsi-card" data-pane-id="rsi" data-mobile-tab="chart">
             <div class="subchart-header">
               <div class="subchart-left">
-                <span class="subchart-title">RSI (14) + Дивергенции</span>
-                <span class="osc-pill rsi" id="rsi-val">RSI: —</span>
+                <span class="subchart-title">RSI (14)</span>
               </div>
               <div class="subchart-right-tools">
                 <div class="pane-order-btns">
                   <button type="button" class="btn-pane-move" data-move-pane="up" title="Переместить выше" aria-label="Выше">↑</button>
                   <button type="button" class="btn-pane-move" data-move-pane="down" title="Переместить ниже" aria-label="Ниже">↓</button>
                 </div>
-                <button type="button" class="btn-pane-color" data-open-ind-color="rsi" title="Настроить цвета RSI" aria-label="Настроить цвета">
-                  <svg class="ui-ico" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+                <button type="button" class="btn-pane-color" data-open-ind-color="rsi" title="Параметры RSI (дизайн и уведомления)" aria-label="Параметры">
+                  <svg class="ui-ico" viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
                 </button>
-                <button type="button" class="btn-chart-alert" data-quick-alert="rsi" title="Добавить уведомление на RSI">+<svg class="ui-ico" viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg></button>
-                <button type="button" class="btn-pane-close" data-close-pane="rsi" title="Убрать RSI">✕</button>
+                <button type="button" class="btn-pane-close" data-close-pane="rsi" title="Убрать RSI" aria-label="Закрыть">✕</button>
               </div>
             </div>
             <div class="osc-wrap ind-sub-wrap" id="rsi-wrap">
@@ -1378,18 +1439,16 @@
             <div class="subchart-header">
               <div class="subchart-left">
                 <span class="subchart-title">CCI (20)</span>
-                <span class="osc-pill cci" id="cci-val">CCI: —</span>
               </div>
               <div class="subchart-right-tools">
                 <div class="pane-order-btns">
                   <button type="button" class="btn-pane-move" data-move-pane="up" title="Переместить выше" aria-label="Выше">↑</button>
                   <button type="button" class="btn-pane-move" data-move-pane="down" title="Переместить ниже" aria-label="Ниже">↓</button>
                 </div>
-                <button type="button" class="btn-pane-color" data-open-ind-color="cci" title="Настроить цвета CCI" aria-label="Настроить цвета">
-                  <svg class="ui-ico" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+                <button type="button" class="btn-pane-color" data-open-ind-color="cci" title="Параметры CCI (дизайн и уведомления)" aria-label="Параметры">
+                  <svg class="ui-ico" viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
                 </button>
-                <button type="button" class="btn-chart-alert" data-quick-alert="cci" title="Добавить уведомление на CCI">+<svg class="ui-ico" viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg></button>
-                <button type="button" class="btn-pane-close" data-close-pane="cci" title="Убрать CCI">✕</button>
+                <button type="button" class="btn-pane-close" data-close-pane="cci" title="Убрать CCI" aria-label="Закрыть">✕</button>
               </div>
             </div>
             <div class="osc-wrap ind-sub-wrap" id="cci-wrap">
@@ -1404,25 +1463,16 @@
             <div class="subchart-header">
               <div class="subchart-left">
                 <span class="subchart-title">★ RinSignal Pro</span>
-                <span class="osc-pill rinsig-state" id="rinsig-state-pill">Ожидание</span>
-                <span class="osc-pill rinsig-winrate" id="rinsig-wr-pill" title="Процент сигналов, прошедших ≥ 1.2 ATR в сторону сигнала">Отработка: —</span>
               </div>
               <div class="subchart-right-tools">
                 <div class="pane-order-btns">
                   <button type="button" class="btn-pane-move" data-move-pane="up" title="Переместить выше" aria-label="Выше">↑</button>
                   <button type="button" class="btn-pane-move" data-move-pane="down" title="Переместить ниже" aria-label="Ниже">↓</button>
                 </div>
-                <button type="button" class="btn-pane-color" data-open-ind-color="rinsignal" title="Настроить цвета RinSignal Pro" aria-label="Настроить цвета">
-                  <svg class="ui-ico" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+                <button type="button" class="btn-pane-color" data-open-ind-color="rinsignal" title="Параметры RinSignal Pro (дизайн, на графике, уведомления)" aria-label="Параметры">
+                  <svg class="ui-ico" viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
                 </button>
-                <button type="button" class="btn-chart-alert" data-quick-alert="rinsignal" title="Добавить пуш-уведомление на сигналы RinSignal Pro" aria-label="Пуш-уведомление">
-                  <svg class="ui-ico" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
-                </button>
-                <label class="rinsig-btc-toggle" title="Показать точки LONG / SHORT прямо на графике">
-                  <input type="checkbox" id="rinsig-btc-arrows" checked />
-                  <span>На график</span>
-                </label>
-                <button type="button" class="btn-pane-close" data-close-pane="rinsignal" title="Убрать RinSignal Pro">✕</button>
+                <button type="button" class="btn-pane-close" data-close-pane="rinsignal" title="Убрать RinSignal Pro" aria-label="Закрыть">✕</button>
               </div>
             </div>
             <div class="ind-sub-wrap rinsig-wrap" id="rinsig-wrap">
@@ -1437,18 +1487,16 @@
             <div class="subchart-header">
               <div class="subchart-left">
                 <span class="subchart-title">MACD (12, 26, 9)</span>
-                <span class="osc-pill cci" id="macd-val">MACD: —</span>
-                <span class="osc-pill rsi" id="macd-sig-val">Sig: —</span>
               </div>
               <div class="subchart-right-tools">
                 <div class="pane-order-btns">
                   <button type="button" class="btn-pane-move" data-move-pane="up" title="Переместить выше" aria-label="Выше">↑</button>
                   <button type="button" class="btn-pane-move" data-move-pane="down" title="Переместить ниже" aria-label="Ниже">↓</button>
                 </div>
-                <button type="button" class="btn-pane-color" data-open-ind-color="macd" title="Настроить цвета MACD" aria-label="Настроить цвета">
-                  <svg class="ui-ico" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+                <button type="button" class="btn-pane-color" data-open-ind-color="macd" title="Параметры MACD" aria-label="Параметры">
+                  <svg class="ui-ico" viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
                 </button>
-                <button type="button" class="btn-pane-close" data-close-pane="macd" title="Убрать MACD">✕</button>
+                <button type="button" class="btn-pane-close" data-close-pane="macd" title="Убрать MACD" aria-label="Закрыть">✕</button>
               </div>
             </div>
             <div class="ind-sub-wrap" id="macd-wrap">
@@ -1462,18 +1510,16 @@
             <div class="subchart-header">
               <div class="subchart-left">
                 <span class="subchart-title">Stochastic RSI (14)</span>
-                <span class="osc-pill cci" id="stoch-k-val">%K: —</span>
-                <span class="osc-pill rsi" id="stoch-d-val">%D: —</span>
               </div>
               <div class="subchart-right-tools">
                 <div class="pane-order-btns">
                   <button type="button" class="btn-pane-move" data-move-pane="up" title="Переместить выше" aria-label="Выше">↑</button>
                   <button type="button" class="btn-pane-move" data-move-pane="down" title="Переместить ниже" aria-label="Ниже">↓</button>
                 </div>
-                <button type="button" class="btn-pane-color" data-open-ind-color="stoch" title="Настроить цвета Stochastic RSI" aria-label="Настроить цвета">
-                  <svg class="ui-ico" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+                <button type="button" class="btn-pane-color" data-open-ind-color="stoch" title="Параметры Stochastic RSI" aria-label="Параметры">
+                  <svg class="ui-ico" viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
                 </button>
-                <button type="button" class="btn-pane-close" data-close-pane="stoch" title="Убрать Stochastic RSI">✕</button>
+                <button type="button" class="btn-pane-close" data-close-pane="stoch" title="Убрать Stochastic RSI" aria-label="Закрыть">✕</button>
               </div>
             </div>
             <div class="ind-sub-wrap" id="stoch-wrap">
@@ -1487,18 +1533,16 @@
             <div class="subchart-header">
               <div class="subchart-left">
                 <span class="subchart-title">Squeeze Momentum</span>
-                <span class="osc-pill" id="squeeze-val">Mom: —</span>
-                <span class="osc-pill" id="squeeze-state-val">—</span>
               </div>
               <div class="subchart-right-tools">
                 <div class="pane-order-btns">
                   <button type="button" class="btn-pane-move" data-move-pane="up" title="Переместить выше" aria-label="Выше">↑</button>
                   <button type="button" class="btn-pane-move" data-move-pane="down" title="Переместить ниже" aria-label="Ниже">↓</button>
                 </div>
-                <button type="button" class="btn-pane-color" data-open-ind-color="squeeze" title="Настроить цвета Squeeze Momentum" aria-label="Настроить цвета">
-                  <svg class="ui-ico" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+                <button type="button" class="btn-pane-color" data-open-ind-color="squeeze" title="Параметры Squeeze Momentum" aria-label="Параметры">
+                  <svg class="ui-ico" viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
                 </button>
-                <button type="button" class="btn-pane-close" data-close-pane="squeeze" title="Убрать Squeeze Momentum">✕</button>
+                <button type="button" class="btn-pane-close" data-close-pane="squeeze" title="Убрать Squeeze Momentum" aria-label="Закрыть">✕</button>
               </div>
             </div>
             <div class="ind-sub-wrap" id="squeeze-wrap">
@@ -1507,24 +1551,21 @@
             <div class="resize-handle" data-target="squeeze-wrap" data-key="squeeze" data-default="145" data-min="90" data-max="420" title="Потяните вверх/вниз для изменения размера"><span></span></div>
           </div>
 
-          <!-- Dynamic Indicator Pane: ADX (14) + DI+ / DI- (Trend vs Range Filter + DI Crossover Alerts) -->
+          <!-- Dynamic Indicator Pane: ADX (14) + DI+ / DI- -->
           <div class="subchart-card card ind-pane-hidden" id="adx-card" data-pane-id="adx" data-mobile-tab="chart">
             <div class="subchart-header">
               <div class="subchart-left">
                 <span class="subchart-title">ADX (14) &amp; DI±</span>
-                <span class="osc-pill" id="adx-val">ADX: —</span>
-                <span class="osc-pill" id="adx-state-val">—</span>
               </div>
               <div class="subchart-right-tools">
                 <div class="pane-order-btns">
                   <button type="button" class="btn-pane-move" data-move-pane="up" title="Переместить выше" aria-label="Выше">↑</button>
                   <button type="button" class="btn-pane-move" data-move-pane="down" title="Переместить ниже" aria-label="Ниже">↓</button>
                 </div>
-                <button type="button" class="btn-pane-color" data-open-ind-color="adx" title="Настроить цвета ADX" aria-label="Настроить цвета">
-                  <svg class="ui-ico" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+                <button type="button" class="btn-pane-color" data-open-ind-color="adx" title="Параметры ADX (дизайн и уведомления)" aria-label="Параметры">
+                  <svg class="ui-ico" viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
                 </button>
-                <button type="button" class="btn-chart-alert" data-quick-alert="adx" title="Добавить пуш-уведомление на пересечение зелёной (+DI) и красной (-DI) линий ADX">+<svg class="ui-ico" viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg></button>
-                <button type="button" class="btn-pane-close" data-close-pane="adx" title="Убрать ADX">✕</button>
+                <button type="button" class="btn-pane-close" data-close-pane="adx" title="Убрать ADX" aria-label="Закрыть">✕</button>
               </div>
             </div>
             <div class="ind-sub-wrap" id="adx-wrap">
@@ -1537,19 +1578,17 @@
           <div class="subchart-card card ind-pane-hidden" id="delta-card" data-pane-id="delta" data-mobile-tab="chart">
             <div class="subchart-header">
               <div class="subchart-left">
-                <span class="subchart-title">Объёмная дельта (Delta)</span>
-                <span class="osc-pill" id="delta-val">Delta: —</span>
-                <span class="osc-pill" id="delta-state-val">—</span>
+                <span class="subchart-title">Объёмная дельта</span>
               </div>
               <div class="subchart-right-tools">
                 <div class="pane-order-btns">
                   <button type="button" class="btn-pane-move" data-move-pane="up" title="Переместить выше" aria-label="Выше">↑</button>
                   <button type="button" class="btn-pane-move" data-move-pane="down" title="Переместить ниже" aria-label="Ниже">↓</button>
                 </div>
-                <button type="button" class="btn-pane-color" data-open-ind-color="delta" title="Настроить цвета Volume Delta" aria-label="Настроить цвета">
-                  <svg class="ui-ico" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+                <button type="button" class="btn-pane-color" data-open-ind-color="delta" title="Параметры Volume Delta" aria-label="Параметры">
+                  <svg class="ui-ico" viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
                 </button>
-                <button type="button" class="btn-pane-close" data-close-pane="delta" title="Убрать Volume Delta">✕</button>
+                <button type="button" class="btn-pane-close" data-close-pane="delta" title="Убрать Volume Delta" aria-label="Закрыть">✕</button>
               </div>
             </div>
             <div class="ind-sub-wrap" id="delta-wrap">
@@ -1558,28 +1597,21 @@
             <div class="resize-handle" data-target="delta-wrap" data-key="delta" data-default="135" data-min="90" data-max="420" title="Потяните вверх/вниз для изменения размера"><span></span></div>
           </div>
 
-          <!-- Dynamic Indicator Pane: Institutional / Whale Deals (v88: Video-Style Clusters + Spike Histogram) -->
+          <!-- Dynamic Indicator Pane: Institutional / Whale Deals -->
           <div class="subchart-card card ind-pane-hidden" id="instflow-card" data-pane-id="instflow" data-mobile-tab="chart">
             <div class="subchart-header">
               <div class="subchart-left">
                 <span class="subchart-title">🏛 Сделки юрлиц / Китов</span>
-                <span class="osc-pill" id="instflow-bias-pill">Ожидание</span>
-                <span class="osc-pill desktop-only" id="instflow-cnt-pill">Киты: —</span>
               </div>
               <div class="subchart-right-tools">
                 <div class="pane-order-btns">
                   <button type="button" class="btn-pane-move" data-move-pane="up" title="Переместить выше" aria-label="Выше">↑</button>
                   <button type="button" class="btn-pane-move" data-move-pane="down" title="Переместить ниже" aria-label="Ниже">↓</button>
                 </div>
-                <label class="rinsig-btc-toggle" title="Показывать кластеры китов (+$/-$) и кружки поглощения прямо на графике">
-                  <input type="checkbox" id="instflow-show-chart" checked />
-                  <span>На графике</span>
-                </label>
-                <label class="rinsig-btc-toggle desktop-only" title="Показывать ключевые горизонтальные уровни юрлиц (поддержка/сопротивление)">
-                  <input type="checkbox" id="instflow-show-levels" checked />
-                  <span>Уровни</span>
-                </label>
-                <button type="button" class="btn-pane-close" data-close-pane="instflow" title="Убрать Сделки юрлиц / Китов">✕</button>
+                <button type="button" class="btn-pane-color" data-open-ind-color="instflow" title="Параметры Сделок юрлиц (дизайн, на графике, уровни)" aria-label="Параметры">
+                  <svg class="ui-ico" viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+                </button>
+                <button type="button" class="btn-pane-close" data-close-pane="instflow" title="Убрать Сделки юрлиц / Китов" aria-label="Закрыть">✕</button>
               </div>
             </div>
             <div class="ind-sub-wrap" id="instflow-wrap">
@@ -1588,24 +1620,21 @@
             <div class="resize-handle" data-target="instflow-wrap" data-key="instflow" data-default="125" data-min="80" data-max="360" title="Потяните вверх/вниз для изменения размера"><span></span></div>
           </div>
 
-          <!-- Dynamic Indicator Pane: Deep DOM Institutional Dominance & Whales (v66) -->
+          <!-- Dynamic Indicator Pane: Deep DOM Institutional Dominance & Whales -->
           <div class="subchart-card card ind-pane-hidden" id="whaledom-card" data-pane-id="whaledom" data-mobile-tab="chart">
             <div class="subchart-header">
               <div class="subchart-left">
                 <span class="subchart-title">Доминация и Киты</span>
-                <span class="osc-pill" id="whaledom-verdict-pill">БАЛАНС 50%</span>
-                <span class="osc-pill" id="whaledom-walls-pill">Киты: —</span>
-                <span class="osc-pill desktop-only" id="whaledom-depth-pill">±6%</span>
               </div>
               <div class="subchart-right-tools">
                 <div class="pane-order-btns">
                   <button type="button" class="btn-pane-move" data-move-pane="up" title="Переместить выше" aria-label="Выше">↑</button>
                   <button type="button" class="btn-pane-move" data-move-pane="down" title="Переместить ниже" aria-label="Ниже">↓</button>
                 </div>
-                <button type="button" class="btn-pane-color" data-open-ind-color="whaledom" title="Настроить цвета Доминации и Китов" aria-label="Настроить цвета">
-                  <svg class="ui-ico" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+                <button type="button" class="btn-pane-color" data-open-ind-color="whaledom" title="Параметры Доминации и Китов" aria-label="Параметры">
+                  <svg class="ui-ico" viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
                 </button>
-                <button type="button" class="btn-pane-close" data-close-pane="whaledom" title="Убрать Доминацию и Китов">✕</button>
+                <button type="button" class="btn-pane-close" data-close-pane="whaledom" title="Убрать Доминацию и Китов" aria-label="Закрыть">✕</button>
               </div>
             </div>
             <div class="whaledom-strip" id="whaledom-strip">
@@ -1627,14 +1656,14 @@
       <!-- Full-Width Maps (OI + 2D Liquidation Heatmap) -->
       <section class="maps-column">
         <!-- Minimalist Price vs Open Interest Divergence Card -->
-        <div class="subchart-card card" data-mobile-tab="maps">
+        <div class="subchart-card card" id="oi-card" data-mobile-tab="maps">
           <div class="subchart-header">
             <div class="subchart-left">
               <span class="subchart-title">Цена vs Открытый интерес (OI)</span>
+            </div>
+            <div class="subchart-right-tools maps-right-tools">
               <span class="oi-legend-item"><i class="line-swatch price"></i> <span id="oi-price-lbl">Цена BTC</span></span>
               <span class="oi-legend-item"><i class="line-swatch oi"></i> <span id="oi-unit-lbl">OI (BTC)</span></span>
-            </div>
-            <div class="subchart-right-tools">
               <span id="oi-div-pill" class="oi-div-pill neutral">Загрузка OI...</span>
             </div>
           </div>
@@ -1649,10 +1678,10 @@
           <div class="subchart-header">
             <div class="subchart-left">
               <span class="subchart-title">Тепловая карта (Heatmap)</span>
+            </div>
+            <div class="hm-controls maps-right-tools">
               <span id="liq-summary-long" class="liq-pill long">Снизу: —</span>
               <span id="liq-summary-short" class="liq-pill short">Сверху: —</span>
-            </div>
-            <div class="hm-controls">
               <div class="btn-group tiny" id="hm-range-group" title="Горизонт ликвидности">
                 <button class="btn-seg" data-hm="24h">24ч</button>
                 <button class="btn-seg active" data-hm="7d">7д</button>
@@ -1679,27 +1708,27 @@
           <div class="subchart-header">
             <div class="subchart-left">
               <span class="subchart-title">Ставка финансирования (Funding)</span>
+            </div>
+            <div class="subchart-right-tools maps-right-tools">
               <span class="oi-legend-item"><i class="line-swatch price"></i> <span id="fr-price-lbl">Цена BTC</span></span>
               <span class="oi-legend-item"><i class="line-swatch fr"></i> Фандинг</span>
               <span id="fr-live-pill" class="fr-live-pill">—</span>
-            </div>
-            <div class="subchart-right-tools">
               <div class="dd-wrap right-aligned" id="dd-fr-tf">
-              <button class="dd-trigger compact-dd" id="btn-fr-tf-trigger" title="Таймфрейм графика фандинга">
-                <svg class="ui-ico" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>
-                <span id="fr-tf-label">30m</span>
-                <span class="dd-caret">▾</span>
-              </button>
-              <div class="dd-menu tf-grid-menu hidden" id="fr-tf-group">
-                <button class="dd-item" data-frtf="1m">1m</button>
-                <button class="dd-item" data-frtf="5m">5m</button>
-                <button class="dd-item" data-frtf="15m">15m</button>
-                <button class="dd-item active" data-frtf="30m">30m</button>
-                <button class="dd-item" data-frtf="1h">1h</button>
-                <button class="dd-item" data-frtf="4h">4h</button>
-                <button class="dd-item" data-frtf="8h">8h</button>
+                <button class="dd-trigger compact-dd" id="btn-fr-tf-trigger" title="Таймфрейм графика фандинга">
+                  <svg class="ui-ico" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>
+                  <span id="fr-tf-label">30m</span>
+                  <span class="dd-caret">▾</span>
+                </button>
+                <div class="dd-menu tf-grid-menu hidden" id="fr-tf-group">
+                  <button class="dd-item" data-frtf="1m">1m</button>
+                  <button class="dd-item" data-frtf="5m">5m</button>
+                  <button class="dd-item" data-frtf="15m">15m</button>
+                  <button class="dd-item active" data-frtf="30m">30m</button>
+                  <button class="dd-item" data-frtf="1h">1h</button>
+                  <button class="dd-item" data-frtf="4h">4h</button>
+                  <button class="dd-item" data-frtf="8h">8h</button>
+                </div>
               </div>
-            </div>
             </div>
           </div>
           <div class="funding-wrap" id="funding-wrap">
@@ -1879,6 +1908,7 @@
       <button type="button" class="mdb-btn" data-mtool="hline" title="Уровень">―</button>
       <button type="button" class="mdb-btn" data-mtool="brush" title="Кисть">✎</button>
       <button type="button" class="mdb-btn" data-mtool="rect" title="Прямоугольник">▭</button>
+      <button type="button" class="mdb-btn" data-mtool="fib" title="Фибоначчи (Fib)">Fib</button>
       <button type="button" class="mdb-btn mdb-long" data-mtool="long" title="Длинная позиция (Long)">L</button>
       <button type="button" class="mdb-btn mdb-short" data-mtool="short" title="Короткая позиция (Short)">S</button>
       <button type="button" class="mdb-btn" data-mtool="prange" title="Диапазон цены">↕</button>
@@ -1889,6 +1919,7 @@
       </label>
       <button type="button" class="mdb-btn mdb-style-btn" id="mdb-width-cycle" title="Толщина линии">2px</button>
       <button type="button" class="mdb-btn mdb-style-btn" id="mdb-lstyle-cycle" title="Стиль линии (сплошная / пунктир / точки)">───</button>
+      <button type="button" class="mdb-btn" id="mdb-settings" title="Все настройки рисования (заливка, Фибоначчи)">⚙</button>
       <button type="button" class="mdb-btn" id="mdb-clone" title="Копировать" disabled>⧉</button>
       <button type="button" class="mdb-btn" id="mdb-undo" title="Отменить" disabled>↩</button>
       <button type="button" class="mdb-btn danger" id="mdb-del" title="Удалить выбранный" disabled>✕</button>
@@ -1941,6 +1972,6 @@
     <div id="pwa-toast" class="pwa-toast hidden"></div>
   </div>
 
-  <script src="/static/app.js?v=97"></script>
+  <script src="/static/app.js?v=98"></script>
 </body>
 </html>

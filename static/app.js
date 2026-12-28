@@ -39,11 +39,35 @@
     bookMode: "all",
     oscMode: "both",
     liqMode: "map", // map | live
-    drawTool: "cursor", // cursor | trend | ray | hline
+    drawTool: "cursor", // cursor | trend | ray | hline | brush | rect | fib | long | short | prange | trange
     drawColor: "#facc15",
-    drawWidth: 2, // 1 | 2 | 3 | 4
+    drawFillColor: "#facc15",
+    drawFillSynced: true,
+    drawLineOpacity: 100, // 10..100
+    drawWidth: 2, // 1 | 2 | 3 | 4 | 6
     drawLineStyle: "solid", // solid | dashed | dotted
-    drawFillOpacity: 16, // 0 | 16 | 30 | 50
+    drawFillOpacity: 16, // 0..100
+    drawMidline: false,
+    drawExtendRight: false,
+    drawShowLabels: true,
+    drawPosTpColor: "#10b981",
+    drawPosSlColor: "#ef4444",
+    fibLevels: [
+      { ratio: 0, color: "#94a3b8", enabled: true },
+      { ratio: 0.236, color: "#94a3b8", enabled: true },
+      { ratio: 0.382, color: "#94a3b8", enabled: true },
+      { ratio: 0.5, color: "#94a3b8", enabled: true },
+      { ratio: 0.618, color: "#94a3b8", enabled: true },
+      { ratio: 0.786, color: "#94a3b8", enabled: true },
+      { ratio: 1, color: "#94a3b8", enabled: true },
+      { ratio: 1.272, color: "#94a3b8", enabled: true },
+      { ratio: 1.618, color: "#94a3b8", enabled: true },
+    ],
+    fibShowBg: false,
+    fibShowPrices: true,
+    fibShowTrendline: false,
+    fibReverse: false,
+    fibFillOpacity: 12,
     selectedDrawId: null,
     drawings: [],
     onlyZoneEvents: false,
@@ -649,6 +673,16 @@
     whaledomLong: "#10b981",
     whaledomShort: "#ef4444",
     whaledomLine: "#f59e0b",
+    whaledomShowStrip: 1,
+    // v98: Institutional / Whale Deals + RinSignal chart toggle
+    rinsigShowChart: 1,
+    instflowBg: "#0c111b",
+    instflowLong: "#00e5ff",
+    instflowShort: "#ff2e55",
+    instflowSup: "#facc15",
+    instflowRes: "#f43f5e",
+    instflowShowChart: 1,
+    instflowShowLevels: 1,
     // v50: Smart Stop-Loss & Take-Profit Helper
     smartSlMode: 0,
     smartSlBuf: 40,
@@ -680,7 +714,8 @@
     macd: ["macdBg", "macdLineColor", "macdLineW", "macdSigColor", "macdSigW", "macdHistUp", "macdHistDown"],
     stoch: ["stochBg", "stochKColor", "stochKW", "stochDColor", "stochDW", "stochLine80", "stochLine80Style", "stochLine20", "stochLine20Style"],
     squeeze: ["squeezeBg", "sqzUpColor", "sqzDownColor", "sqzOnColor", "sqzOffColor"],
-    whaledom: ["whaledomBg", "whaledomLong", "whaledomShort", "whaledomLine"],
+    whaledom: ["whaledomBg", "whaledomLong", "whaledomShort", "whaledomLine", "whaledomShowStrip"],
+    instflow: ["instflowBg", "instflowLong", "instflowShort", "instflowSup", "instflowRes", "instflowShowChart", "instflowShowLevels"],
     layers: ["pocColor", "pocW", "pocStyle", "bull", "bear", "liqBidColor", "liqAskColor", "liqAlpha", "zoneSupColor", "zoneResColor", "zoneAlpha", "zoneBorderStyle", "zoneBorderW", "msbBullColor", "msbBearColor", "msbW", "msbStyle", "whaleBuyColor", "whaleSellColor"],
   };
 
@@ -688,7 +723,7 @@
     "ribbonBull", "ribbonBear", "stUpColor", "stDownColor",
     "macdHistUp", "macdHistDown", "sqzUpColor", "sqzDownColor", "sqzOnColor", "sqzOffColor",
     "atrStopUpColor", "atrStopDownColor", "deltaUpColor", "deltaDownColor",
-    "whaledomLong", "whaledomShort",
+    "whaledomLong", "whaledomShort", "instflowLong", "instflowShort",
     "smartSlMode", "smartSlBuf", "smartSlRr",
     "rinaiMinConf", "rinaiShowPlan",
   ]);
@@ -709,6 +744,7 @@
         adxBg: baseOscBg,
         deltaBg: baseOscBg,
         whaledomBg: baseOscBg,
+        instflowBg: baseOscBg,
         ...s,
       };
       // One-time v72 RinSignal Pro visual refresh (silky purple wave + solid 70/30 + vivid fills)
@@ -3259,6 +3295,7 @@
         id: newId,
         p1: { time: src.p1.time, value: roundDrawVal(src.chart, src.p1.value + dVal) },
         p2: { time: src.p2.time, value: roundDrawVal(src.chart, src.p2.value + dVal) },
+        ...(Array.isArray(src.fibLevels) ? { fibLevels: src.fibLevels.map((l) => ({ ...l })) } : {}),
       };
     }
 
@@ -3557,7 +3594,6 @@
     if (draftDrawing && matchesDrawingChart(draftDrawing, chartKey)) {
       list.push(draftDrawing);
     }
-    if (!list.length) return;
 
     const handleBg = isLightHex(theme.btcBg) ? "#ffffff" : "#0c111b";
 
@@ -3568,6 +3604,7 @@
       const isSel = d.id && d.id === state.selectedDrawId;
       const isDraft = d === draftDrawing;
       const col = d.color || "#facc15";
+      const fillCol = d.fillColor || col;
       const baseW = Math.max(1, Math.min(6, Number(d.lineWidth || 2)));
       const dStyle = d.lineStyle || "solid";
       const dashPat = dStyle === "dashed"
@@ -3575,10 +3612,12 @@
         : dStyle === "dotted"
           ? [Math.max(1.8, baseW * 1.05), Math.max(3.6, baseW * 2.0)]
           : [];
-      const fillAlpha = Math.max(0, Math.min(0.65, Number(d.fillOpacity ?? 16) / 100));
+      const lineAlpha = Math.max(0.1, Math.min(1, Number(d.lineOpacity ?? 100) / 100));
+      const fillAlpha = Math.max(0, Math.min(1, Number(d.fillOpacity ?? 16) / 100));
+      const showLabels = d.showLabels !== false;
 
       ctx.save();
-      ctx.strokeStyle = col;
+      ctx.strokeStyle = hexToRgba(col, lineAlpha);
       ctx.lineWidth = isSel ? Math.max(baseW + 0.5, 2.2) : baseW;
       if (isDraft && g.type !== "brush") {
         ctx.setLineDash([5, 4]);
@@ -3593,17 +3632,19 @@
         ctx.stroke();
 
         // Crisp value pill on edge (auto-contrast white/dark text for dark/light drawing colors!)
-        ctx.setLineDash([]);
-        const valTxt = meta.fmtVal(d.value);
-        ctx.font = "700 10px ui-monospace, Consolas, monospace";
-        const tw = ctx.measureText(valTxt).width;
-        const bx = rightX - tw - 12;
-        ctx.fillStyle = col;
-        ctx.fillRect(bx, g.y - 8, tw + 10, 16);
-        ctx.fillStyle = isLightHex(col) ? "#0b0f17" : "#ffffff";
-        ctx.textAlign = "left";
-        ctx.textBaseline = "middle";
-        ctx.fillText(valTxt, bx + 5, g.y);
+        if (showLabels) {
+          ctx.setLineDash([]);
+          const valTxt = meta.fmtVal(d.value);
+          ctx.font = "700 10px ui-monospace, Consolas, monospace";
+          const tw = ctx.measureText(valTxt).width;
+          const bx = rightX - tw - 12;
+          ctx.fillStyle = hexToRgba(col, Math.max(0.75, lineAlpha));
+          ctx.fillRect(bx, g.y - 8, tw + 10, 16);
+          ctx.fillStyle = isLightHex(col) ? "#0b0f17" : "#ffffff";
+          ctx.textAlign = "left";
+          ctx.textBaseline = "middle";
+          ctx.fillText(valTxt, bx + 5, g.y);
+        }
       } else if (g.type === "brush") {
         const pts = g.pts;
         ctx.lineCap = "round";
@@ -3630,20 +3671,142 @@
         ctx.stroke();
       } else if (g.type === "rect") {
         const rx = Math.min(g.x1, g.x2);
+        const rxEnd = d.extendRight ? rightX : Math.max(g.x1, g.x2);
         const ry = Math.min(g.y1, g.y2);
-        const rw = Math.max(2, Math.abs(g.x2 - g.x1));
+        const rw = Math.max(2, rxEnd - rx);
         const rh = Math.max(2, Math.abs(g.y2 - g.y1));
         if (fillAlpha > 0) {
-          ctx.fillStyle = hexToRgba(col, fillAlpha);
+          ctx.fillStyle = hexToRgba(fillCol, fillAlpha);
           ctx.fillRect(rx, ry, rw, rh);
         }
         ctx.strokeRect(rx, ry, rw, rh);
+        if (d.showMidline) {
+          ctx.save();
+          ctx.setLineDash([4, 4]);
+          ctx.strokeStyle = hexToRgba(col, Math.min(1, lineAlpha * 0.85));
+          ctx.lineWidth = Math.max(1, baseW * 0.75);
+          const midY = ry + rh / 2;
+          ctx.beginPath();
+          ctx.moveTo(rx, midY);
+          ctx.lineTo(rx + rw, midY);
+          ctx.stroke();
+          ctx.restore();
+        }
         if (isSel || isDraft) {
           ctx.setLineDash([]);
           drawHandleCircle(ctx, g.x1, g.y1, col, handleBg);
           drawHandleCircle(ctx, g.x2, g.y2, col, handleBg);
           drawHandleCircle(ctx, g.x1, g.y2, col, handleBg);
           drawHandleCircle(ctx, g.x2, g.y1, col, handleBg);
+        }
+      } else if (g.type === "fib") {
+        const xL = Math.min(g.x1, g.x2);
+        const xR = d.extendRight ? rightX : Math.max(g.x1, g.x2);
+        const levelsRaw = Array.isArray(d.fibLevels) && d.fibLevels.length ? d.fibLevels : state.fibLevels;
+        const activeLvls = levelsRaw
+          .filter((l) => l && l.enabled !== false && Number.isFinite(Number(l.ratio)))
+          .map((l) => ({ ratio: Number(l.ratio), color: l.color || "#94a3b8" }))
+          .sort((a, b) => a.ratio - b.ratio);
+        const vStart = d.fibReverse ? d.p1.value : d.p2.value; // level 0 price (Point 2 by default, exact TradingView!)
+        const vEnd = d.fibReverse ? d.p2.value : d.p1.value;   // level 1 price (Point 1 by default, exact TradingView!)
+        const vSpan = vEnd - vStart;
+        const series = meta.getSeries(d.oscScale);
+        const fibShowBg = Boolean(d.fibShowBg);
+        const fibShowPrices = d.fibShowPrices !== false;
+        const fibShowTrend = Boolean(d.fibShowTrendline);
+        const fibFillA = Math.max(0, Math.min(1, Number(d.fillOpacity ?? state.fibFillOpacity ?? 12) / 100));
+        const ptsY = activeLvls
+          .map((l) => {
+            const pVal = vStart + vSpan * l.ratio;
+            const py = series.priceToCoordinate(pVal);
+            return py !== null && Number.isFinite(py) ? { ...l, price: pVal, y: py } : null;
+          })
+          .filter(Boolean);
+
+        // 1. Optional shaded bands between consecutive Fibonacci levels (OFF by default like TradingView)
+        if (fibShowBg && fibFillA > 0 && ptsY.length >= 2 && (xR - xL) >= 2) {
+          for (let i = 1; i < ptsY.length; i++) {
+            const prev = ptsY[i - 1];
+            const cur = ptsY[i];
+            const topY = Math.min(prev.y, cur.y);
+            const bandH = Math.abs(cur.y - prev.y);
+            if (bandH < 0.5) continue;
+            ctx.fillStyle = hexToRgba(cur.color, fibFillA);
+            ctx.fillRect(xL, topY, xR - xL, bandH);
+          }
+        }
+
+        // 2. Optional diagonal dashed anchor line between p1 and p2 (OFF by default like in user's TradingView video)
+        if (fibShowTrend) {
+          ctx.save();
+          ctx.setLineDash([4, 4]);
+          ctx.strokeStyle = hexToRgba("#94a3b8", 0.55 * lineAlpha);
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(g.x1, g.y1);
+          ctx.lineTo(g.x2, g.y2);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        // 3. Crisp horizontal Fibonacci level lines & clean right-side labels (TradingView style!)
+        const fibW = Math.max(1, Math.min(4, d.lineWidth !== undefined ? Number(d.lineWidth) : 1));
+        ctx.font = "600 10.5px ui-monospace, SFMono-Regular, Consolas, monospace";
+        for (const lv of ptsY) {
+          if (lv.y < -12 || lv.y > plotH + 12) continue;
+          const drawY = Math.round(lv.y) + 0.5;
+          ctx.save();
+          ctx.strokeStyle = hexToRgba(lv.color, lineAlpha * (isSel ? 0.96 : 0.82));
+          ctx.lineWidth = isSel ? Math.max(1.25, fibW) : fibW;
+          if (dashPat.length) ctx.setLineDash(dashPat);
+          else ctx.setLineDash([]);
+          ctx.beginPath();
+          ctx.moveTo(xL, drawY);
+          ctx.lineTo(xR, drawY);
+          ctx.stroke();
+          ctx.restore();
+
+          if (showLabels && lv.y > 7 && lv.y < plotH - 7) {
+            const ratioTxt = String(Number(lv.ratio.toFixed(4)));
+            const txt = fibShowPrices ? `${ratioTxt} (${meta.fmtVal(lv.price)})` : ratioTxt;
+            const tw = ctx.measureText(txt).width;
+            const fitsOutsideRight = (xR + 8 + tw) <= (rightX - 4);
+            ctx.save();
+            ctx.fillStyle = hexToRgba(lv.color, Math.min(1, lineAlpha + 0.1));
+            ctx.textBaseline = "middle";
+            if (fitsOutsideRight) {
+              ctx.textAlign = "left";
+              ctx.fillText(txt, xR + 7, drawY);
+            } else {
+              ctx.textAlign = "right";
+              ctx.fillText(txt, Math.min(xR, rightX) - 6, drawY - 8);
+            }
+            ctx.restore();
+          }
+        }
+
+        if (isSel || isDraft) {
+          ctx.setLineDash([]);
+          drawHandleCircle(ctx, g.x1, g.y1, "#3b82f6", handleBg);
+          drawHandleCircle(ctx, g.x2, g.y2, "#3b82f6", handleBg);
+          // Blue TradingView-style price badges on the right edge for Point 1 & Point 2
+          const drawAxisTag = (py, priceVal) => {
+            if (py < 8 || py > plotH - 8) return;
+            const txt = meta.fmtVal(priceVal);
+            ctx.save();
+            ctx.font = "700 10px ui-monospace, Consolas, monospace";
+            const tw = ctx.measureText(txt).width;
+            const bx = rightX - tw - 10;
+            ctx.fillStyle = "#2563eb";
+            ctx.fillRect(bx, py - 8, tw + 10, 16);
+            ctx.fillStyle = "#ffffff";
+            ctx.textAlign = "left";
+            ctx.textBaseline = "middle";
+            ctx.fillText(txt, bx + 5, py);
+            ctx.restore();
+          };
+          drawAxisTag(g.y1, d.p1.value);
+          drawAxisTag(g.y2, d.p2.value);
         }
       } else if (g.type === "long" || g.type === "short") {
         const xL = Math.min(g.x1, g.x2);
@@ -3652,26 +3815,28 @@
         const cx = xL + w / 2;
         const posFillA = d.fillOpacity !== undefined ? fillAlpha : 0.22;
         const posLineW = Math.max(1, baseW * 0.8);
+        const tpCol = d.tpColor || "#10b981";
+        const slCol = d.slColor || "#ef4444";
 
-        // Green Take Profit zone (between yEntry and yTp)
+        // Take Profit zone (between yEntry and yTp)
         const tpTop = Math.min(g.yEntry, g.yTp);
         const tpH = Math.abs(g.yTp - g.yEntry);
         if (posFillA > 0) {
-          ctx.fillStyle = `rgba(16, 185, 129, ${posFillA})`;
+          ctx.fillStyle = hexToRgba(tpCol, posFillA);
           ctx.fillRect(xL, tpTop, w, tpH);
         }
-        ctx.strokeStyle = "rgba(16, 185, 129, 0.85)";
+        ctx.strokeStyle = hexToRgba(tpCol, Math.min(1, lineAlpha * 0.9));
         ctx.lineWidth = isSel ? posLineW + 0.5 : posLineW;
         ctx.strokeRect(xL, tpTop, w, tpH);
 
-        // Red Stop Loss zone (between yEntry and ySl)
+        // Stop Loss zone (between yEntry and ySl)
         const slTop = Math.min(g.yEntry, g.ySl);
         const slH = Math.abs(g.ySl - g.yEntry);
         if (posFillA > 0) {
-          ctx.fillStyle = `rgba(239, 68, 68, ${posFillA})`;
+          ctx.fillStyle = hexToRgba(slCol, posFillA);
           ctx.fillRect(xL, slTop, w, slH);
         }
-        ctx.strokeStyle = "rgba(239, 68, 68, 0.85)";
+        ctx.strokeStyle = hexToRgba(slCol, Math.min(1, lineAlpha * 0.9));
         ctx.strokeRect(xL, slTop, w, slH);
 
         // Entry divider line
@@ -3683,33 +3848,35 @@
         ctx.stroke();
 
         // TradingView-style TP, R/R, and SL labels
-        ctx.setLineDash([]);
-        const isLong = g.type === "long";
-        const rewDiff = isLong ? (d.tp - d.entry) : (d.entry - d.tp);
-        const riskDiff = isLong ? (d.entry - d.sl) : (d.sl - d.entry);
-        const rewPct = d.entry > 0 ? (rewDiff / d.entry) * 100 : 0;
-        const riskPct = d.entry > 0 ? (riskDiff / d.entry) * 100 : 0;
-        const rr = riskDiff > 1e-12 ? (rewDiff / riskDiff) : 0;
+        if (showLabels) {
+          ctx.setLineDash([]);
+          const isLong = g.type === "long";
+          const rewDiff = isLong ? (d.tp - d.entry) : (d.entry - d.tp);
+          const riskDiff = isLong ? (d.entry - d.sl) : (d.sl - d.entry);
+          const rewPct = d.entry > 0 ? (rewDiff / d.entry) * 100 : 0;
+          const riskPct = d.entry > 0 ? (riskDiff / d.entry) * 100 : 0;
+          const rr = riskDiff > 1e-12 ? (rewDiff / riskDiff) : 0;
 
-        const tpTxt = chartKey === "btc"
-          ? `Цель: ${fmtSignedDeltaPrice(Math.abs(rewDiff), d.entry)} (+${Math.abs(rewPct).toFixed(2)}%)`
-          : `Цель: +${Math.abs(rewDiff).toFixed(1)}`;
-        const slTxt = chartKey === "btc"
-          ? `Стоп: -${fmtSignedDeltaPrice(Math.abs(riskDiff), d.entry).slice(1)} (-${Math.abs(riskPct).toFixed(2)}%)`
-          : `Стоп: -${Math.abs(riskDiff).toFixed(1)}`;
-        const rrTxt = `R/R: ${rr > 0 ? rr.toFixed(2) : "—"} • ${meta.fmtVal(d.entry)}`;
+          const tpTxt = chartKey === "btc"
+            ? `Цель: ${fmtSignedDeltaPrice(Math.abs(rewDiff), d.entry)} (+${Math.abs(rewPct).toFixed(2)}%)`
+            : `Цель: +${Math.abs(rewDiff).toFixed(1)}`;
+          const slTxt = chartKey === "btc"
+            ? `Стоп: -${fmtSignedDeltaPrice(Math.abs(riskDiff), d.entry).slice(1)} (-${Math.abs(riskPct).toFixed(2)}%)`
+            : `Стоп: -${Math.abs(riskDiff).toFixed(1)}`;
+          const rrTxt = `R/R: ${rr > 0 ? rr.toFixed(2) : "—"} • ${meta.fmtVal(d.entry)}`;
 
-        const tpLabelY = isLong ? Math.max(11, g.yTp - 11) : Math.min(plotH - 11, g.yTp + 11);
-        const slLabelY = isLong ? Math.min(plotH - 11, g.ySl + 11) : Math.max(11, g.ySl - 11);
-        drawPillCentered(ctx, cx, tpLabelY, tpTxt, "rgba(16, 185, 129, 0.92)", "#ffffff", "700 9.5px ui-monospace, Consolas, sans-serif");
-        drawPillCentered(ctx, cx, slLabelY, slTxt, "rgba(239, 68, 68, 0.92)", "#ffffff", "700 9.5px ui-monospace, Consolas, sans-serif");
-        drawPillCentered(ctx, cx, g.yEntry, rrTxt, "rgba(15, 23, 42, 0.92)", "#f8fafc", "700 9.5px ui-monospace, Consolas, sans-serif");
+          const tpLabelY = isLong ? Math.max(11, g.yTp - 11) : Math.min(plotH - 11, g.yTp + 11);
+          const slLabelY = isLong ? Math.min(plotH - 11, g.ySl + 11) : Math.max(11, g.ySl - 11);
+          drawPillCentered(ctx, cx, tpLabelY, tpTxt, hexToRgba(tpCol, 0.92), isLightHex(tpCol) ? "#0b0f17" : "#ffffff", "700 9.5px ui-monospace, Consolas, sans-serif");
+          drawPillCentered(ctx, cx, slLabelY, slTxt, hexToRgba(slCol, 0.92), isLightHex(slCol) ? "#0b0f17" : "#ffffff", "700 9.5px ui-monospace, Consolas, sans-serif");
+          drawPillCentered(ctx, cx, g.yEntry, rrTxt, "rgba(15, 23, 42, 0.92)", "#f8fafc", "700 9.5px ui-monospace, Consolas, sans-serif");
+        }
 
         // 4 Draggable Handles when selected: TP, SL, Entry(left), Width(right)
         if (isSel) {
           ctx.setLineDash([]);
-          drawHandleCircle(ctx, xL, g.yTp, "#10b981", handleBg);
-          drawHandleCircle(ctx, xL, g.ySl, "#ef4444", handleBg);
+          drawHandleCircle(ctx, xL, g.yTp, tpCol, handleBg);
+          drawHandleCircle(ctx, xL, g.ySl, slCol, handleBg);
           drawHandleCircle(ctx, xL, g.yEntry, "#38bdf8", handleBg);
           drawHandleCircle(ctx, xL + w, g.yEntry, "#38bdf8", handleBg);
         }
@@ -3721,13 +3888,14 @@
         const diff = d.p2.value - d.p1.value;
         const isUp = diff >= 0;
         const rCol = d.customColor && d.color ? d.color : (isUp ? "#10b981" : "#ef4444");
+        const rFillCol = d.customFillColor && d.fillColor ? d.fillColor : rCol;
 
         if (fillAlpha > 0) {
-          ctx.fillStyle = hexToRgba(rCol, fillAlpha);
+          ctx.fillStyle = hexToRgba(rFillCol, fillAlpha);
           ctx.fillRect(xL, Math.min(g.y1, g.y2), w, Math.abs(g.y2 - g.y1));
         }
 
-        ctx.strokeStyle = rCol;
+        ctx.strokeStyle = hexToRgba(rCol, lineAlpha);
         ctx.lineWidth = isSel ? Math.max(baseW + 0.4, 2) : Math.max(1, baseW * 0.85);
         // Top & bottom caps
         ctx.beginPath();
@@ -3749,12 +3917,14 @@
         ctx.lineTo(cx + 5, g.y2 - dirY * 7);
         ctx.stroke();
 
-        const pct = d.p1.value !== 0 ? (diff / d.p1.value) * 100 : 0;
-        const pTxt = chartKey === "btc"
-          ? `${fmtSignedDeltaPrice(diff, d.p1.value)} (${pct >= 0 ? "+" : ""}${pct.toFixed(2)}%)`
-          : `${diff >= 0 ? "+" : ""}${diff.toFixed(1)}`;
-        const lblY = g.y2 >= g.y1 ? Math.min(plotH - 12, g.y2 + 13) : Math.max(12, g.y2 - 13);
-        drawPillCentered(ctx, cx, lblY, pTxt, rCol, isLightHex(rCol) ? "#0b0f17" : "#ffffff");
+        if (showLabels) {
+          const pct = d.p1.value !== 0 ? (diff / d.p1.value) * 100 : 0;
+          const pTxt = chartKey === "btc"
+            ? `${fmtSignedDeltaPrice(diff, d.p1.value)} (${pct >= 0 ? "+" : ""}${pct.toFixed(2)}%)`
+            : `${diff >= 0 ? "+" : ""}${diff.toFixed(1)}`;
+          const lblY = g.y2 >= g.y1 ? Math.min(plotH - 12, g.y2 + 13) : Math.max(12, g.y2 - 13);
+          drawPillCentered(ctx, cx, lblY, pTxt, rCol, isLightHex(rCol) ? "#0b0f17" : "#ffffff");
+        }
 
         if (isSel || isDraft) {
           ctx.setLineDash([]);
@@ -3767,13 +3937,14 @@
         const h = Math.max(18, yB - yT);
         const cy = yT + h / 2;
         const tCol = d.customColor && d.color ? d.color : "#3b82f6";
+        const tFillCol = d.customFillColor && d.fillColor ? d.fillColor : tCol;
 
         if (fillAlpha > 0) {
-          ctx.fillStyle = hexToRgba(tCol, fillAlpha);
+          ctx.fillStyle = hexToRgba(tFillCol, fillAlpha);
           ctx.fillRect(Math.min(g.x1, g.x2), yT, Math.abs(g.x2 - g.x1), h);
         }
 
-        ctx.strokeStyle = tCol;
+        ctx.strokeStyle = hexToRgba(tCol, lineAlpha);
         ctx.lineWidth = isSel ? Math.max(baseW + 0.4, 2) : Math.max(1, baseW * 0.85);
         // Left & right vertical caps
         ctx.beginPath();
@@ -3795,12 +3966,14 @@
         ctx.lineTo(g.x2 - dirX * 7, cy + 5);
         ctx.stroke();
 
-        const stepSec = TF_SEC_MAP[state.loadedTf || state.tf] || 3600;
-        const dtSec = Math.abs(d.p2.time - d.p1.time);
-        const bars = Math.max(1, Math.round(dtSec / stepSec));
-        const tTxt = `${fmtBarsRu(bars)}, ${fmtDurationRu(dtSec)}`;
-        const cx = (g.x1 + g.x2) / 2;
-        drawPillCentered(ctx, cx, Math.min(plotH - 12, yT + h + 13), tTxt, tCol, isLightHex(tCol) ? "#0b0f17" : "#ffffff");
+        if (showLabels) {
+          const stepSec = TF_SEC_MAP[state.loadedTf || state.tf] || 3600;
+          const dtSec = Math.abs(d.p2.time - d.p1.time);
+          const bars = Math.max(1, Math.round(dtSec / stepSec));
+          const tTxt = `${fmtBarsRu(bars)}, ${fmtDurationRu(dtSec)}`;
+          const cx = (g.x1 + g.x2) / 2;
+          drawPillCentered(ctx, cx, Math.min(plotH - 12, yT + h + 13), tTxt, tCol, isLightHex(tCol) ? "#0b0f17" : "#ffffff");
+        }
 
         if (isSel || isDraft) {
           ctx.setLineDash([]);
@@ -3810,7 +3983,7 @@
       } else {
         let ex = g.x2;
         let ey = g.y2;
-        if (g.type === "ray") {
+        if (g.type === "ray" || (g.type === "trend" && d.extendRight)) {
           const dx = g.x2 - g.x1;
           const dy = g.y2 - g.y1;
           const len = Math.hypot(dx, dy);
@@ -3833,6 +4006,43 @@
         }
       }
       ctx.restore();
+    }
+
+    // Live TradingView-style aiming crosshair + price tag while drawing any tool!
+    if (state.drawTool !== "cursor" && drawHoverPos && drawHoverPos.chartKey === chartKey) {
+      const hx = drawHoverPos.x;
+      const hy = drawHoverPos.y;
+      if (hx >= leftX && hx <= rightX && hy >= 0 && hy <= plotH) {
+        const isLightTheme = isLightHex(theme.btcBg);
+        ctx.save();
+        ctx.setLineDash([4, 4]);
+        ctx.strokeStyle = isLightTheme ? "rgba(15, 23, 42, 0.45)" : "rgba(226, 232, 240, 0.45)";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(Math.round(hx) + 0.5, 0);
+        ctx.lineTo(Math.round(hx) + 0.5, plotH);
+        ctx.moveTo(leftX, Math.round(hy) + 0.5);
+        ctx.lineTo(rightX, Math.round(hy) + 0.5);
+        ctx.stroke();
+
+        // Live price pill on the right edge
+        const series = meta.getSeries(chartKey === "cci" ? "cci" : chartKey === "rsi" ? "rsi" : undefined);
+        const hVal = series.coordinateToPrice(hy);
+        if (hVal !== null && Number.isFinite(hVal)) {
+          ctx.setLineDash([]);
+          const txt = meta.fmtVal(hVal);
+          ctx.font = "700 10px ui-monospace, Consolas, monospace";
+          const tw = ctx.measureText(txt).width;
+          const bx = rightX - tw - 10;
+          ctx.fillStyle = isLightTheme ? "#1e293b" : "#334155";
+          ctx.fillRect(bx, hy - 8, tw + 10, 16);
+          ctx.fillStyle = "#f8fafc";
+          ctx.textAlign = "left";
+          ctx.textBaseline = "middle";
+          ctx.fillText(txt, bx + 5, hy);
+        }
+        ctx.restore();
+      }
     }
   }
 
@@ -4072,11 +4282,11 @@
           const yMax = Math.max(g.yTp, g.ySl, g.yEntry);
           if (y >= yMin && y <= yMax) return { d, part: "body" };
         }
-      } else if (g.type === "rect" || g.type === "prange" || g.type === "trange") {
+      } else if (g.type === "rect" || g.type === "fib" || g.type === "prange" || g.type === "trange") {
         if (Math.hypot(x - g.x1, y - g.y1) <= handleRad) return { d, part: "p1" };
         if (Math.hypot(x - g.x2, y - g.y2) <= handleRad) return { d, part: "p2" };
         const xMin = Math.min(g.x1, g.x2);
-        const xMax = Math.max(g.x1, g.x2);
+        const xMax = d.extendRight ? meta.rightX : Math.max(g.x1, g.x2);
         const yMin = Math.min(g.y1, g.y2);
         const yMax = Math.max(g.y1, g.y2);
         if (x >= xMin - 6 && x <= xMax + 6 && y >= yMin - 6 && y <= yMax + 6) {
@@ -4124,10 +4334,11 @@
   function setDrawTool(tool) {
     state.drawTool = tool;
     draftDrawing = null;
+    if (tool === "cursor") drawHoverPos = null;
     if (tool !== "cursor") {
       state.selectedDrawId = null;
-      updateDrawButtons();
     }
+    updateDrawButtons();
     $("draw-tool-group").querySelectorAll("button[data-tool]").forEach((b) => {
       b.classList.toggle("active", b.dataset.tool === tool);
     });
@@ -4139,6 +4350,7 @@
       hline: "― Уровень",
       brush: "✎ Кисть",
       rect: "▭ Прям.",
+      fib: "≡ Фибо",
       long: "⫴ Лонг",
       short: "⫵ Шорт",
       prange: "↕ Цена",
@@ -4168,6 +4380,7 @@
       hline: "Уровень: 1 клик по графику",
       brush: "Кисть: зажмите и рисуйте свободно по графику",
       rect: "Прямоугольник: протяните или 2 клика по углам",
+      fib: "Фибоначчи: протяните от минимума до максимума (или 2 клика)",
       long: "Длинная позиция: 1 клик по цене входа (потом тяните TP/SL)",
       short: "Короткая позиция: 1 клик по цене входа (потом тяните TP/SL)",
       prange: "Диапазон цены: протяните от точки до точки",
@@ -4178,9 +4391,42 @@
     scheduleOverlayDraw();
   }
 
-  const DRAW_STYLE_KEY = "mexc_radar_draw_style_v1";
-  const DRAW_FILL_TYPES = new Set(["rect", "long", "short", "prange", "trange"]);
+  const DRAW_STYLE_KEY = "mexc_radar_draw_style_v2";
+  const DRAW_FIB_KEY = "mexc_radar_fib_cfg_v2";
+  let drawHoverPos = null;
+  const DEFAULT_FIB_LEVELS = [
+    { ratio: 0, color: "#94a3b8", enabled: true },
+    { ratio: 0.236, color: "#94a3b8", enabled: true },
+    { ratio: 0.382, color: "#94a3b8", enabled: true },
+    { ratio: 0.5, color: "#94a3b8", enabled: true },
+    { ratio: 0.618, color: "#94a3b8", enabled: true },
+    { ratio: 0.786, color: "#94a3b8", enabled: true },
+    { ratio: 1, color: "#94a3b8", enabled: true },
+    { ratio: 1.272, color: "#94a3b8", enabled: true },
+    { ratio: 1.618, color: "#94a3b8", enabled: true },
+  ];
+  const DRAW_FILL_TYPES = new Set(["rect", "fib", "long", "short", "prange", "trange"]);
   const DRAW_STYLE_SYM = { solid: "───", dashed: "- -", dotted: "···" };
+  const DRAW_TYPE_NAMES = {
+    trend: "Линия тренда",
+    ray: "Луч",
+    hline: "Гориз. уровень",
+    brush: "Кисть",
+    rect: "Прямоугольник",
+    fib: "Фибоначчи (Fib)",
+    long: "Длинная позиция",
+    short: "Короткая позиция",
+    prange: "Диапазон цены",
+    trange: "Диапазон времени",
+  };
+
+  function cloneFibLevels(arr) {
+    return (Array.isArray(arr) ? arr : DEFAULT_FIB_LEVELS).map((l) => ({
+      ratio: Number(l.ratio),
+      color: l.color || "#38bdf8",
+      enabled: l.enabled !== false,
+    }));
+  }
 
   function saveDrawStylePrefs() {
     try {
@@ -4188,8 +4434,76 @@
         width: state.drawWidth,
         style: state.drawLineStyle,
         opacity: state.drawFillOpacity,
+        lineOpacity: state.drawLineOpacity,
+        fillColor: state.drawFillColor,
+        fillSynced: state.drawFillSynced,
+        midline: state.drawMidline,
+        extendRight: state.drawExtendRight,
+        showLabels: state.drawShowLabels,
+        tpColor: state.drawPosTpColor,
+        slColor: state.drawPosSlColor,
+      }));
+      localStorage.setItem(DRAW_FIB_KEY, JSON.stringify({
+        levels: state.fibLevels,
+        showBg: state.fibShowBg,
+        showPrices: state.fibShowPrices,
+        showTrendline: state.fibShowTrendline,
+        reverse: state.fibReverse,
+        fillOpacity: state.fibFillOpacity,
       }));
     } catch (_) {}
+  }
+
+  function getActiveFibTarget() {
+    const sel = state.selectedDrawId ? state.drawings.find((d) => d.id === state.selectedDrawId) : null;
+    return sel && sel.type === "fib" ? sel : null;
+  }
+
+  function renderFibLevelsEditor() {
+    const listEl = $("fib-levels-list");
+    if (!listEl) return;
+    const fibObj = getActiveFibTarget();
+    const levels = fibObj ? (fibObj.fibLevels || state.fibLevels) : state.fibLevels;
+    const showBg = fibObj ? Boolean(fibObj.fibShowBg) : Boolean(state.fibShowBg);
+    const showPrices = fibObj ? (fibObj.fibShowPrices !== false) : state.fibShowPrices;
+    const showTrend = fibObj ? Boolean(fibObj.fibShowTrendline) : Boolean(state.fibShowTrendline);
+    if ($("draw-fib-bg")) $("draw-fib-bg").checked = showBg;
+    if ($("draw-fib-prices")) $("draw-fib-prices").checked = showPrices;
+    if ($("draw-fib-trendline")) $("draw-fib-trendline").checked = showTrend;
+
+    listEl.innerHTML = "";
+    levels.forEach((lv, idx) => {
+      const row = document.createElement("div");
+      row.className = "fib-lvl-row";
+      row.dataset.fibIdx = String(idx);
+      row.innerHTML = `
+        <input type="checkbox" class="fib-lvl-chk" ${lv.enabled !== false ? "checked" : ""} title="Включить / выключить уровень" />
+        <input type="number" class="fib-lvl-val" step="0.001" value="${Number(lv.ratio)}" title="Значение уровня (напр. 0.618)" />
+        <input type="color" class="fib-lvl-color" value="${/^#[0-9a-f]{6}$/i.test(lv.color || "") ? lv.color.toLowerCase() : "#38bdf8"}" title="Цвет уровня" />
+        <button type="button" class="fib-lvl-del" title="Удалить уровень">✕</button>
+      `;
+      listEl.appendChild(row);
+    });
+  }
+
+  function commitFibLevelsUpdate(mutator) {
+    const fibObj = getActiveFibTarget();
+    if (fibObj) {
+      if (!Array.isArray(fibObj.fibLevels)) fibObj.fibLevels = cloneFibLevels(state.fibLevels);
+      mutator(fibObj.fibLevels, fibObj);
+      // Also update default template so newly drawn Fib inherits user's preferred setup
+      state.fibLevels = cloneFibLevels(fibObj.fibLevels);
+      state.fibShowBg = Boolean(fibObj.fibShowBg);
+      state.fibShowPrices = fibObj.fibShowPrices !== false;
+      state.fibShowTrendline = Boolean(fibObj.fibShowTrendline);
+      state.fibReverse = Boolean(fibObj.fibReverse);
+      saveDrawings();
+    } else {
+      mutator(state.fibLevels, null);
+    }
+    saveDrawStylePrefs();
+    renderFibLevelsEditor();
+    scheduleOverlayDraw();
   }
 
   function updateDrawButtons() {
@@ -4201,17 +4515,66 @@
     if (delBtn) delBtn.disabled = !state.selectedDrawId;
 
     const sel = state.selectedDrawId ? state.drawings.find((d) => d.id === state.selectedDrawId) : null;
+    const activeType = sel ? sel.type : state.drawTool; // "cursor" | "trend" | "ray" | "hline" | "brush" | "rect" | "fib" | "long" | "short" | "prange" | "trange"
+    const targetLbl = $("draw-pop-target-lbl");
+    if (targetLbl) {
+      targetLbl.textContent = sel
+        ? `Настройки: ${DRAW_TYPE_NAMES[sel.type] || sel.type}`
+        : state.drawTool !== "cursor"
+          ? `Настройки: ${DRAW_TYPE_NAMES[state.drawTool] || state.drawTool}`
+          : "Базовый стиль линий";
+    }
+
+    // Strictly context-sensitive settings per drawing element (ZERO irrelevant controls!)
+    const isPos = activeType === "long" || activeType === "short";
+    const isFib = activeType === "fib";
+    const isRect = activeType === "rect";
+    const isRange = activeType === "prange" || activeType === "trange";
+    const showStrokePicker = !isPos && !isFib;
+    const showFillSec = isRect || isRange || isPos || isFib;
+    const showFillColorPicker = isRect || isRange;
+    const showMidline = isRect;
+    const showExtend = isRect || activeType === "trend" || isFib;
+    const showLabels = activeType === "hline" || isPos || isRange;
+    const showExtraSec = showMidline || showExtend || showLabels || isPos;
+
+    $("draw-stroke-sec")?.classList.toggle("hidden", !showStrokePicker);
+    $("draw-fill-sec")?.classList.toggle("hidden", !showFillSec);
+    $("draw-fill-color-wrap")?.classList.toggle("hidden", !showFillColorPicker);
+    $("draw-extra-opts-sec")?.classList.toggle("hidden", !showExtraSec);
+    $("draw-opt-midline-wrap")?.classList.toggle("hidden", !showMidline);
+    $("draw-opt-extend-wrap")?.classList.toggle("hidden", !showExtend);
+    $("draw-opt-labels-wrap")?.classList.toggle("hidden", !showLabels);
+    $("draw-pos-colors")?.classList.toggle("hidden", !isPos);
+    $("draw-fib-sec")?.classList.toggle("hidden", !isFib);
+    const strokeLbl = $("draw-stroke-lbl");
+    if (strokeLbl) strokeLbl.textContent = isRect ? "Цвет обводки прямоугольника" : "Цвет линии";
+
     if (sel) {
       if (sel.color) syncDrawColorUi(sel.color);
+      syncDrawFillColorUi(sel.fillColor || sel.color || state.drawFillColor);
       syncDrawStyleUi(
         sel.lineWidth ?? state.drawWidth,
         sel.lineStyle || state.drawLineStyle,
-        sel.fillOpacity ?? state.drawFillOpacity
+        sel.fillOpacity ?? state.drawFillOpacity,
+        sel.lineOpacity ?? state.drawLineOpacity
       );
+      if ($("draw-opt-midline")) $("draw-opt-midline").checked = Boolean(sel.showMidline);
+      if ($("draw-opt-extend")) $("draw-opt-extend").checked = Boolean(sel.extendRight);
+      if ($("draw-opt-labels")) $("draw-opt-labels").checked = sel.showLabels !== false;
+      if ($("draw-pos-tp-color")) $("draw-pos-tp-color").value = (sel.tpColor || state.drawPosTpColor || "#10b981").toLowerCase();
+      if ($("draw-pos-sl-color")) $("draw-pos-sl-color").value = (sel.slColor || state.drawPosSlColor || "#ef4444").toLowerCase();
     } else {
       syncDrawColorUi(state.drawColor);
-      syncDrawStyleUi(state.drawWidth, state.drawLineStyle, state.drawFillOpacity);
+      syncDrawFillColorUi(state.drawFillSynced ? state.drawColor : state.drawFillColor);
+      syncDrawStyleUi(state.drawWidth, state.drawLineStyle, state.drawFillOpacity, state.drawLineOpacity);
+      if ($("draw-opt-midline")) $("draw-opt-midline").checked = Boolean(state.drawMidline);
+      if ($("draw-opt-extend")) $("draw-opt-extend").checked = Boolean(state.drawExtendRight);
+      if ($("draw-opt-labels")) $("draw-opt-labels").checked = state.drawShowLabels !== false;
+      if ($("draw-pos-tp-color")) $("draw-pos-tp-color").value = state.drawPosTpColor;
+      if ($("draw-pos-sl-color")) $("draw-pos-sl-color").value = state.drawPosSlColor;
     }
+    renderFibLevelsEditor();
     syncFloatingDrawBar(sel);
   }
 
@@ -4225,6 +4588,7 @@
     bar.classList.remove("hidden");
     bar.classList.toggle("has-fill", DRAW_FILL_TYPES.has(sel.type));
     const col = sel.color || state.drawColor;
+    const fCol = sel.fillColor || col;
     const w = Number(sel.lineWidth || state.drawWidth || 2);
     const st = sel.lineStyle || state.drawLineStyle || "solid";
     const op = Number(sel.fillOpacity ?? state.drawFillOpacity ?? 16);
@@ -4232,20 +4596,27 @@
     if (dfbDot) dfbDot.style.background = col;
     const dfbInp = $("dfb-color-input");
     if (dfbInp && /^#[0-9a-f]{6}$/i.test(col)) dfbInp.value = col.toLowerCase();
+    const dfbFillDot = $("dfb-fill-dot");
+    if (dfbFillDot) dfbFillDot.style.background = fCol;
+    const dfbFillInp = $("dfb-fill-input");
+    if (dfbFillInp && /^#[0-9a-f]{6}$/i.test(fCol)) dfbFillInp.value = fCol.toLowerCase();
     $("dfb-width-group")?.querySelectorAll("[data-dwidth]").forEach((b) => {
       b.classList.toggle("active", Number(b.dataset.dwidth) === w);
     });
     $("dfb-lstyle-group")?.querySelectorAll("[data-dstyle]").forEach((b) => {
       b.classList.toggle("active", b.dataset.dstyle === st);
     });
-    const opBtn = $("dfb-opacity-cycle");
-    if (opBtn) opBtn.textContent = `${op}%`;
+    const opRng = $("dfb-opacity-range");
+    if (opRng) opRng.value = String(op);
+    const opVal = $("dfb-opacity-val");
+    if (opVal) opVal.textContent = `${op}%`;
   }
 
-  function syncDrawStyleUi(widthVal, styleVal, opacityVal) {
-    const w = Math.max(1, Math.min(4, Number(widthVal || 2)));
+  function syncDrawStyleUi(widthVal, styleVal, opacityVal, lineOpacityVal = state.drawLineOpacity) {
+    const w = Math.max(1, Math.min(6, Number(widthVal || 2)));
     const st = ["solid", "dashed", "dotted"].includes(styleVal) ? styleVal : "solid";
-    const op = Math.max(0, Math.min(50, Number(opacityVal ?? 16)));
+    const op = Math.max(0, Math.min(100, Number(opacityVal ?? 16)));
+    const lop = Math.max(10, Math.min(100, Number(lineOpacityVal ?? 100)));
     const prevTxt = $("draw-style-preview-txt");
     if (prevTxt) prevTxt.textContent = `${w}px`;
     $("draw-width-group")?.querySelectorAll("[data-dwidth]").forEach((b) => {
@@ -4254,9 +4625,14 @@
     $("draw-lstyle-group")?.querySelectorAll("[data-dstyle]").forEach((b) => {
       b.classList.toggle("active", b.dataset.dstyle === st);
     });
-    $("draw-opacity-group")?.querySelectorAll("[data-dopacity]").forEach((b) => {
-      b.classList.toggle("active", Number(b.dataset.dopacity) === op);
-    });
+    const fillRng = $("draw-fill-opacity-range");
+    if (fillRng) fillRng.value = String(op);
+    const fillVal = $("draw-fill-opacity-val");
+    if (fillVal) fillVal.textContent = `${op}%`;
+    const lineRng = $("draw-line-opacity");
+    if (lineRng) lineRng.value = String(lop);
+    const lineVal = $("draw-line-opacity-val");
+    if (lineVal) lineVal.textContent = `${lop}%`;
     const mwBtn = $("mdb-width-cycle");
     if (mwBtn) mwBtn.textContent = `${w}px`;
     const msBtn = $("mdb-lstyle-cycle");
@@ -4270,22 +4646,41 @@
     }
     const prevDot = $("draw-color-preview");
     if (prevDot) prevDot.style.background = colorHex;
-    $("draw-color-group").querySelectorAll(".color-dot").forEach((b) => {
+    $("draw-stroke-dots")?.querySelectorAll(".color-dot").forEach((b) => {
       b.classList.toggle("active", b.dataset.color.toLowerCase() === colorHex.toLowerCase());
+    });
+  }
+
+  function syncDrawFillColorUi(fillHex) {
+    const customInp = $("draw-custom-fill-color");
+    if (customInp && /^#[0-9a-f]{6}$/i.test(fillHex)) {
+      customInp.value = fillHex.toLowerCase();
+    }
+    $("draw-fill-dots")?.querySelectorAll(".color-dot").forEach((b) => {
+      b.classList.toggle("active", b.dataset.fillcolor.toLowerCase() === fillHex.toLowerCase());
     });
   }
 
   function applyDrawColor(colorHex) {
     state.drawColor = colorHex;
     syncDrawColorUi(colorHex);
+    if (state.drawFillSynced) {
+      state.drawFillColor = colorHex;
+      syncDrawFillColorUi(colorHex);
+    }
     try {
       localStorage.setItem("mexc_radar_draw_color_v1", colorHex);
     } catch (_) {}
+    saveDrawStylePrefs();
     if (state.selectedDrawId) {
       const sel = state.drawings.find((d) => d.id === state.selectedDrawId);
       if (sel) {
         sel.color = colorHex;
         sel.customColor = true;
+        if (!sel.customFillColor) {
+          sel.fillColor = colorHex;
+          syncDrawFillColorUi(colorHex);
+        }
         saveDrawings();
         syncFloatingDrawBar(sel);
         scheduleOverlayDraw();
@@ -4293,11 +4688,43 @@
     }
   }
 
+  function applyDrawFillColor(fillHex, syncedToLine = false) {
+    state.drawFillColor = fillHex;
+    state.drawFillSynced = Boolean(syncedToLine);
+    syncDrawFillColorUi(fillHex);
+    saveDrawStylePrefs();
+    if (state.selectedDrawId) {
+      const sel = state.drawings.find((d) => d.id === state.selectedDrawId);
+      if (sel) {
+        sel.fillColor = syncedToLine ? (sel.color || fillHex) : fillHex;
+        sel.customFillColor = !syncedToLine;
+        saveDrawings();
+        syncFloatingDrawBar(sel);
+        scheduleOverlayDraw();
+      }
+    }
+  }
+
+  function applyDrawLineOpacity(opVal) {
+    const lop = Math.max(10, Math.min(100, Number(opVal ?? 100)));
+    state.drawLineOpacity = lop;
+    saveDrawStylePrefs();
+    syncDrawStyleUi(state.drawWidth, state.drawLineStyle, state.drawFillOpacity, lop);
+    if (state.selectedDrawId) {
+      const sel = state.drawings.find((d) => d.id === state.selectedDrawId);
+      if (sel) {
+        sel.lineOpacity = lop;
+        saveDrawings();
+        scheduleOverlayDraw();
+      }
+    }
+  }
+
   function applyDrawWidth(wVal) {
-    const w = Math.max(1, Math.min(4, Number(wVal || 2)));
+    const w = Math.max(1, Math.min(6, Number(wVal || 2)));
     state.drawWidth = w;
     saveDrawStylePrefs();
-    syncDrawStyleUi(w, state.drawLineStyle, state.drawFillOpacity);
+    syncDrawStyleUi(w, state.drawLineStyle, state.drawFillOpacity, state.drawLineOpacity);
     if (state.selectedDrawId) {
       const sel = state.drawings.find((d) => d.id === state.selectedDrawId);
       if (sel) {
@@ -4313,7 +4740,7 @@
     const st = ["solid", "dashed", "dotted"].includes(styleVal) ? styleVal : "solid";
     state.drawLineStyle = st;
     saveDrawStylePrefs();
-    syncDrawStyleUi(state.drawWidth, st, state.drawFillOpacity);
+    syncDrawStyleUi(state.drawWidth, st, state.drawFillOpacity, state.drawLineOpacity);
     if (state.selectedDrawId) {
       const sel = state.drawings.find((d) => d.id === state.selectedDrawId);
       if (sel) {
@@ -4326,35 +4753,71 @@
   }
 
   function applyDrawFillOpacity(opVal) {
-    const op = Math.max(0, Math.min(50, Number(opVal ?? 16)));
-    state.drawFillOpacity = op;
-    saveDrawStylePrefs();
-    syncDrawStyleUi(state.drawWidth, state.drawLineStyle, op);
-    if (state.selectedDrawId) {
-      const sel = state.drawings.find((d) => d.id === state.selectedDrawId);
+    const op = Math.max(0, Math.min(100, Number(opVal ?? 16)));
+    const sel = state.selectedDrawId ? state.drawings.find((d) => d.id === state.selectedDrawId) : null;
+    const isFibCtx = (sel && sel.type === "fib") || (!sel && state.drawTool === "fib");
+    if (isFibCtx) {
+      state.fibFillOpacity = op;
+      state.fibShowBg = op > 0;
+      if ($("draw-fib-bg")) $("draw-fib-bg").checked = op > 0;
       if (sel) {
         sel.fillOpacity = op;
+        sel.fibShowBg = op > 0;
         saveDrawings();
         syncFloatingDrawBar(sel);
-        scheduleOverlayDraw();
       }
+      saveDrawStylePrefs();
+      syncDrawStyleUi(sel?.lineWidth ?? state.drawWidth, sel?.lineStyle || state.drawLineStyle, op, sel?.lineOpacity ?? state.drawLineOpacity);
+      scheduleOverlayDraw();
+      return;
+    }
+    state.drawFillOpacity = op;
+    saveDrawStylePrefs();
+    syncDrawStyleUi(state.drawWidth, state.drawLineStyle, op, state.drawLineOpacity);
+    if (sel) {
+      sel.fillOpacity = op;
+      saveDrawings();
+      syncFloatingDrawBar(sel);
+      scheduleOverlayDraw();
     }
   }
 
-  // Restore last chosen drawing color & style
+  // Restore last chosen drawing color, style & custom Fibonacci levels
   try {
     const savedDrawCol = localStorage.getItem("mexc_radar_draw_color_v1");
     if (savedDrawCol && /^#[0-9a-f]{6}$/i.test(savedDrawCol)) {
       state.drawColor = savedDrawCol;
+      state.drawFillColor = savedDrawCol;
       syncDrawColorUi(savedDrawCol);
     }
-    const savedStyle = JSON.parse(localStorage.getItem(DRAW_STYLE_KEY) || "null");
+    const savedStyle = JSON.parse(localStorage.getItem(DRAW_STYLE_KEY) || localStorage.getItem("mexc_radar_draw_style_v1") || "null");
     if (savedStyle && typeof savedStyle === "object") {
-      if (savedStyle.width) state.drawWidth = Math.max(1, Math.min(4, Number(savedStyle.width)));
+      if (savedStyle.width) state.drawWidth = Math.max(1, Math.min(6, Number(savedStyle.width)));
       if (["solid", "dashed", "dotted"].includes(savedStyle.style)) state.drawLineStyle = savedStyle.style;
-      if (savedStyle.opacity !== undefined) state.drawFillOpacity = Math.max(0, Math.min(50, Number(savedStyle.opacity)));
+      if (savedStyle.opacity !== undefined) state.drawFillOpacity = Math.max(0, Math.min(100, Number(savedStyle.opacity)));
+      if (savedStyle.lineOpacity !== undefined) state.drawLineOpacity = Math.max(10, Math.min(100, Number(savedStyle.lineOpacity)));
+      if (savedStyle.fillColor && /^#[0-9a-f]{6}$/i.test(savedStyle.fillColor)) state.drawFillColor = savedStyle.fillColor;
+      if (savedStyle.fillSynced !== undefined) state.drawFillSynced = Boolean(savedStyle.fillSynced);
+      if (savedStyle.midline !== undefined) state.drawMidline = Boolean(savedStyle.midline);
+      if (savedStyle.extendRight !== undefined) state.drawExtendRight = Boolean(savedStyle.extendRight);
+      if (savedStyle.showLabels !== undefined) state.drawShowLabels = Boolean(savedStyle.showLabels);
+      if (savedStyle.tpColor) state.drawPosTpColor = savedStyle.tpColor;
+      if (savedStyle.slColor) state.drawPosSlColor = savedStyle.slColor;
     }
-    syncDrawStyleUi(state.drawWidth, state.drawLineStyle, state.drawFillOpacity);
+    const savedFib = JSON.parse(localStorage.getItem(DRAW_FIB_KEY) || "null");
+    if (savedFib && typeof savedFib === "object") {
+      if (Array.isArray(savedFib.levels) && savedFib.levels.length) {
+        state.fibLevels = cloneFibLevels(savedFib.levels);
+      }
+      if (savedFib.showBg !== undefined) state.fibShowBg = Boolean(savedFib.showBg);
+      if (savedFib.showPrices !== undefined) state.fibShowPrices = Boolean(savedFib.showPrices);
+      if (savedFib.showTrendline !== undefined) state.fibShowTrendline = Boolean(savedFib.showTrendline);
+      if (savedFib.reverse !== undefined) state.fibReverse = Boolean(savedFib.reverse);
+      if (savedFib.fillOpacity !== undefined) state.fibFillOpacity = Math.max(0, Math.min(100, Number(savedFib.fillOpacity)));
+    }
+    syncDrawFillColorUi(state.drawFillSynced ? state.drawColor : state.drawFillColor);
+    syncDrawStyleUi(state.drawWidth, state.drawLineStyle, state.drawFillOpacity, state.drawLineOpacity);
+    renderFibLevelsEditor();
   } catch (_) {}
 
   function attachDrawingHandlers(chartKey) {
@@ -4388,8 +4851,10 @@
           chart: chartKey,
           type: "hline",
           color: state.drawColor,
+          lineOpacity: state.drawLineOpacity,
           lineWidth: state.drawWidth,
           lineStyle: state.drawLineStyle,
+          showLabels: state.drawShowLabels,
           value: roundDrawVal(chartKey, val),
           oscScale,
         };
@@ -4415,10 +4880,14 @@
           id: "d_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6),
           chart: chartKey,
           type: state.drawTool,
-          color: isLong ? "#10b981" : "#ef4444",
+          color: isLong ? state.drawPosTpColor : state.drawPosSlColor,
+          tpColor: state.drawPosTpColor,
+          slColor: state.drawPosSlColor,
+          lineOpacity: state.drawLineOpacity,
           lineWidth: state.drawWidth,
           lineStyle: state.drawLineStyle,
           fillOpacity: state.drawFillOpacity,
+          showLabels: state.drawShowLabels,
           oscScale,
           t1: tSec,
           t2: tSec + stepSec * 16,
@@ -4441,6 +4910,7 @@
           chart: chartKey,
           type: "brush",
           color: state.drawColor,
+          lineOpacity: state.drawLineOpacity,
           lineWidth: state.drawWidth,
           lineStyle: state.drawLineStyle,
           oscScale,
@@ -4452,14 +4922,30 @@
 
       if (!draftDrawing) {
         draftDownScreen = { x, y };
+        const fillCol = state.drawFillSynced ? state.drawColor : state.drawFillColor;
         draftDrawing = {
           id: "d_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6),
           chart: chartKey,
-          type: state.drawTool, // trend | ray | rect | prange | trange
+          type: state.drawTool, // trend | ray | rect | fib | prange | trange
           color: state.drawColor,
+          fillColor: fillCol,
+          customFillColor: !state.drawFillSynced,
+          lineOpacity: state.drawLineOpacity,
           lineWidth: state.drawWidth,
           lineStyle: state.drawLineStyle,
           fillOpacity: state.drawFillOpacity,
+          showMidline: state.drawMidline,
+          extendRight: state.drawExtendRight,
+          showLabels: state.drawShowLabels,
+          ...(state.drawTool === "fib" ? {
+            lineWidth: 1,
+            fillOpacity: state.fibFillOpacity,
+            fibLevels: cloneFibLevels(state.fibLevels),
+            fibShowBg: state.fibShowBg,
+            fibShowPrices: state.fibShowPrices,
+            fibShowTrendline: state.fibShowTrendline,
+            fibReverse: state.fibReverse,
+          } : {}),
           oscScale,
           p1: { time: tSec, value: roundDrawVal(chartKey, val) },
           p2: { time: tSec, value: roundDrawVal(chartKey, val) },
@@ -4477,6 +4963,17 @@
     });
 
     canvas.addEventListener("pointermove", (e) => {
+      if (state.drawTool !== "cursor") {
+        const metaH = getTargetMeta(chartKey);
+        const rectH = canvas.getBoundingClientRect();
+        const hx = Math.max(metaH.leftX, Math.min(metaH.rightX, e.clientX - rectH.left));
+        const hy = Math.max(0, Math.min(metaH.plotH, e.clientY - rectH.top));
+        drawHoverPos = { chartKey, x: hx, y: hy };
+        if (!draftDrawing) {
+          scheduleOverlayDraw();
+          return;
+        }
+      }
       if (!draftDrawing || draftDrawing.chart !== chartKey) return;
       e.preventDefault();
       const meta = getTargetMeta(chartKey);
@@ -4499,6 +4996,13 @@
         } else {
           draftDrawing.p2 = { time: tSec, value: roundDrawVal(chartKey, val) };
         }
+        scheduleOverlayDraw();
+      }
+    });
+
+    canvas.addEventListener("pointerleave", () => {
+      if (drawHoverPos && drawHoverPos.chartKey === chartKey) {
+        drawHoverPos = null;
         scheduleOverlayDraw();
       }
     });
@@ -6860,9 +7364,20 @@
   });
 
   $("draw-color-group").addEventListener("click", (e) => {
+    e.stopPropagation();
     const dot = e.target.closest("button[data-color]");
     if (dot) {
       applyDrawColor(dot.dataset.color);
+      return;
+    }
+    const fDot = e.target.closest("button[data-fillcolor]");
+    if (fDot) {
+      applyDrawFillColor(fDot.dataset.fillcolor, false);
+      return;
+    }
+    if (e.target.closest("#btn-draw-fill-sync")) {
+      const sel = state.selectedDrawId ? state.drawings.find((d) => d.id === state.selectedDrawId) : null;
+      applyDrawFillColor(sel?.color || state.drawColor, true);
       return;
     }
     const wBtn = e.target.closest("button[data-dwidth]");
@@ -6875,14 +7390,178 @@
       applyDrawLineStyle(sBtn.dataset.dstyle);
       return;
     }
-    const oBtn = e.target.closest("button[data-dopacity]");
-    if (oBtn) {
-      applyDrawFillOpacity(Number(oBtn.dataset.dopacity));
+    if (e.target.closest("#btn-fib-reverse")) {
+      commitFibLevelsUpdate((_lvls, fibObj) => {
+        if (fibObj) fibObj.fibReverse = !fibObj.fibReverse;
+        else state.fibReverse = !state.fibReverse;
+      });
+      return;
+    }
+    if (e.target.closest("#btn-fib-reset")) {
+      commitFibLevelsUpdate((lvls, fibObj) => {
+        const fresh = cloneFibLevels(DEFAULT_FIB_LEVELS);
+        lvls.length = 0;
+        fresh.forEach((x) => lvls.push(x));
+        if (fibObj) {
+          fibObj.fibShowBg = false;
+          fibObj.fibShowPrices = true;
+          fibObj.fibShowTrendline = false;
+          fibObj.fibReverse = false;
+        } else {
+          state.fibShowBg = false;
+          state.fibShowPrices = true;
+          state.fibShowTrendline = false;
+          state.fibReverse = false;
+        }
+      });
+      return;
+    }
+    if (e.target.closest("#btn-fib-add")) {
+      const valInp = $("fib-add-val");
+      const colInp = $("fib-add-color");
+      const raw = valInp ? parseFloat(String(valInp.value).replace(",", ".")) : NaN;
+      if (!Number.isFinite(raw)) {
+        valInp?.focus();
+        return;
+      }
+      const newCol = colInp?.value || "#38bdf8";
+      commitFibLevelsUpdate((lvls) => {
+        lvls.push({ ratio: Number(raw.toFixed(4)), color: newCol, enabled: true });
+        lvls.sort((a, b) => a.ratio - b.ratio);
+      });
+      if (valInp) valInp.value = "";
+      return;
+    }
+    const delBtn = e.target.closest("button.fib-lvl-del");
+    if (delBtn) {
+      const row = delBtn.closest(".fib-lvl-row");
+      const idx = Number(row?.dataset.fibIdx);
+      if (Number.isInteger(idx)) {
+        commitFibLevelsUpdate((lvls) => {
+          if (lvls.length > 1) lvls.splice(idx, 1);
+        });
+      }
     }
   });
 
-  $("draw-custom-color").addEventListener("input", (e) => {
+  $("draw-custom-color")?.addEventListener("input", (e) => {
     applyDrawColor(e.target.value);
+  });
+  $("draw-custom-fill-color")?.addEventListener("input", (e) => {
+    applyDrawFillColor(e.target.value, false);
+  });
+  $("draw-line-opacity")?.addEventListener("input", (e) => {
+    applyDrawLineOpacity(Number(e.target.value));
+  });
+  $("draw-fill-opacity-range")?.addEventListener("input", (e) => {
+    applyDrawFillOpacity(Number(e.target.value));
+  });
+  $("draw-opt-midline")?.addEventListener("change", (e) => {
+    state.drawMidline = Boolean(e.target.checked);
+    saveDrawStylePrefs();
+    const sel = state.selectedDrawId ? state.drawings.find((d) => d.id === state.selectedDrawId) : null;
+    if (sel) {
+      sel.showMidline = state.drawMidline;
+      saveDrawings();
+      scheduleOverlayDraw();
+    }
+  });
+  $("draw-opt-extend")?.addEventListener("change", (e) => {
+    state.drawExtendRight = Boolean(e.target.checked);
+    saveDrawStylePrefs();
+    const sel = state.selectedDrawId ? state.drawings.find((d) => d.id === state.selectedDrawId) : null;
+    if (sel) {
+      sel.extendRight = state.drawExtendRight;
+      saveDrawings();
+      scheduleOverlayDraw();
+    }
+  });
+  $("draw-opt-labels")?.addEventListener("change", (e) => {
+    state.drawShowLabels = Boolean(e.target.checked);
+    saveDrawStylePrefs();
+    const sel = state.selectedDrawId ? state.drawings.find((d) => d.id === state.selectedDrawId) : null;
+    if (sel) {
+      sel.showLabels = state.drawShowLabels;
+      saveDrawings();
+      scheduleOverlayDraw();
+    }
+  });
+  $("draw-pos-tp-color")?.addEventListener("input", (e) => {
+    state.drawPosTpColor = e.target.value;
+    saveDrawStylePrefs();
+    const sel = state.selectedDrawId ? state.drawings.find((d) => d.id === state.selectedDrawId) : null;
+    if (sel && (sel.type === "long" || sel.type === "short")) {
+      sel.tpColor = e.target.value;
+      saveDrawings();
+      scheduleOverlayDraw();
+    }
+  });
+  $("draw-pos-sl-color")?.addEventListener("input", (e) => {
+    state.drawPosSlColor = e.target.value;
+    saveDrawStylePrefs();
+    const sel = state.selectedDrawId ? state.drawings.find((d) => d.id === state.selectedDrawId) : null;
+    if (sel && (sel.type === "long" || sel.type === "short")) {
+      sel.slColor = e.target.value;
+      saveDrawings();
+      scheduleOverlayDraw();
+    }
+  });
+  $("draw-fib-bg")?.addEventListener("change", (e) => {
+    commitFibLevelsUpdate((_lvls, fibObj) => {
+      if (fibObj) fibObj.fibShowBg = Boolean(e.target.checked);
+      else state.fibShowBg = Boolean(e.target.checked);
+    });
+  });
+  $("draw-fib-prices")?.addEventListener("change", (e) => {
+    commitFibLevelsUpdate((_lvls, fibObj) => {
+      if (fibObj) fibObj.fibShowPrices = Boolean(e.target.checked);
+      else state.fibShowPrices = Boolean(e.target.checked);
+    });
+  });
+  $("draw-fib-trendline")?.addEventListener("change", (e) => {
+    commitFibLevelsUpdate((_lvls, fibObj) => {
+      if (fibObj) fibObj.fibShowTrendline = Boolean(e.target.checked);
+      else state.fibShowTrendline = Boolean(e.target.checked);
+    });
+  });
+  $("fib-levels-list")?.addEventListener("change", (e) => {
+    const row = e.target.closest(".fib-lvl-row");
+    const idx = Number(row?.dataset.fibIdx);
+    if (!Number.isInteger(idx)) return;
+    if (e.target.classList.contains("fib-lvl-chk")) {
+      commitFibLevelsUpdate((lvls) => {
+        if (lvls[idx]) lvls[idx].enabled = Boolean(e.target.checked);
+      });
+    } else if (e.target.classList.contains("fib-lvl-val")) {
+      const v = parseFloat(String(e.target.value).replace(",", "."));
+      if (Number.isFinite(v)) {
+        commitFibLevelsUpdate((lvls) => {
+          if (lvls[idx]) lvls[idx].ratio = Number(v.toFixed(4));
+          lvls.sort((a, b) => a.ratio - b.ratio);
+        });
+      }
+    }
+  });
+  $("fib-levels-list")?.addEventListener("input", (e) => {
+    if (!e.target.classList.contains("fib-lvl-color")) return;
+    const row = e.target.closest(".fib-lvl-row");
+    const idx = Number(row?.dataset.fibIdx);
+    if (!Number.isInteger(idx)) return;
+    const fibObj = getActiveFibTarget();
+    const lvls = fibObj ? (fibObj.fibLevels || state.fibLevels) : state.fibLevels;
+    if (lvls[idx]) {
+      lvls[idx].color = e.target.value;
+      state.fibLevels = cloneFibLevels(lvls);
+      if (fibObj) saveDrawings();
+      saveDrawStylePrefs();
+      scheduleOverlayDraw();
+    }
+  });
+  $("fib-add-val")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      $("btn-fib-add")?.click();
+    }
   });
 
   // Floating TradingView-style Selection Toolbar (edit selected drawing live!)
@@ -6901,12 +7580,16 @@
         applyDrawLineStyle(sBtn.dataset.dstyle);
         return;
       }
-      if (e.target.closest("#dfb-opacity-cycle")) {
-        const steps = [0, 16, 30, 50];
-        const sel = state.drawings.find((d) => d.id === state.selectedDrawId);
-        const cur = Number(sel?.fillOpacity ?? state.drawFillOpacity ?? 16);
-        const idx = steps.indexOf(cur);
-        applyDrawFillOpacity(steps[(idx + 1) % steps.length]);
+      if (e.target.closest("#dfb-settings")) {
+        const menu = $("draw-color-group");
+        if (menu) {
+          const wasHidden = menu.classList.contains("hidden");
+          closeAllDropdowns();
+          if (wasHidden) {
+            updateDrawButtons();
+            menu.classList.remove("hidden");
+          }
+        }
         return;
       }
       if (e.target.closest("#dfb-clone")) {
@@ -6919,6 +7602,12 @@
     });
     $("dfb-color-input")?.addEventListener("input", (e) => {
       applyDrawColor(e.target.value);
+    });
+    $("dfb-fill-input")?.addEventListener("input", (e) => {
+      applyDrawFillColor(e.target.value, false);
+    });
+    $("dfb-opacity-range")?.addEventListener("input", (e) => {
+      applyDrawFillOpacity(Number(e.target.value));
     });
   }
 
@@ -7057,6 +7746,7 @@
       else if (k === "r") setDrawTool("ray");
       else if (k === "h") setDrawTool("hline");
       else if (k === "b") setDrawTool("brush");
+      else if (k === "f") setDrawTool("fib");
       else if (k === "l") setDrawTool("long");
       else if (k === "s") setDrawTool("short");
       else if (k === "p") setDrawTool("prange");
@@ -7192,6 +7882,7 @@
     const adxBgCol = theme.adxBg || oscBgCol;
     const deltaBgCol = theme.deltaBg || oscBgCol;
     const whaleDomBgCol = theme.whaledomBg || oscBgCol;
+    const instFlowBgCol = theme.instflowBg || oscBgCol;
 
     rsiChart.applyOptions(mkSubOpts(oscBgCol));
     cciChart.applyOptions(mkSubOpts(cciBgCol));
@@ -7202,7 +7893,7 @@
     adxChart.applyOptions(mkSubOpts(adxBgCol));
     deltaChart.applyOptions(mkSubOpts(deltaBgCol));
     whaleDomChart.applyOptions(mkSubOpts(whaleDomBgCol));
-    instFlowChart.applyOptions(mkSubOpts(oscBgCol));
+    instFlowChart.applyOptions(mkSubOpts(instFlowBgCol));
 
     if (chartWrap) chartWrap.style.background = theme.btcBg;
     if (rsiWrap) rsiWrap.style.background = oscBgCol;
@@ -7214,7 +7905,14 @@
     if (adxWrap) adxWrap.style.background = adxBgCol;
     if (deltaWrap) deltaWrap.style.background = deltaBgCol;
     if (whaleDomWrap) whaleDomWrap.style.background = whaleDomBgCol;
-    if (instFlowWrap) instFlowWrap.style.background = oscBgCol;
+    if (instFlowWrap) instFlowWrap.style.background = instFlowBgCol;
+
+    // v98: Sync unified indicator panel toggles (chart markers, levels, balance strip)
+    state.rinSigShowBtcArrows = Number(theme.rinsigShowChart ?? 1) === 1;
+    state.instFlowShowChart = Number(theme.instflowShowChart ?? 1) === 1;
+    state.instFlowShowLevels = Number(theme.instflowShowLevels ?? 1) === 1;
+    const wdStripEl = $("whaledom-strip");
+    if (wdStripEl) wdStripEl.classList.toggle("hidden", Number(theme.whaledomShowStrip ?? 1) !== 1);
     if (oiWrap) oiWrap.style.background = theme.oiBg;
     if (fundingWrap) fundingWrap.style.background = theme.frBg || theme.oiBg;
 
@@ -7349,7 +8047,7 @@
     btn.addEventListener("click", (e) => {
       e.stopPropagation();
       const targetId = btn.dataset.openIndColor;
-      const indMap = { rsi: "rsi", cci: "cci", rinsignal: "rinsignal", macd: "macd", stoch: "stoch", squeeze: "squeeze", adx: "adx", delta: "delta", whaledom: "whaledom" };
+      const indMap = { rsi: "rsi", cci: "cci", rinsignal: "rinsignal", macd: "macd", stoch: "stoch", squeeze: "squeeze", adx: "adx", delta: "delta", instflow: "instflow", whaledom: "whaledom" };
       if (indMap[targetId] && typeof openIndicatorsDrawer === "function") {
         openIndicatorsDrawer(true, indMap[targetId]);
       } else {
@@ -7377,6 +8075,7 @@
         adxBg: p.oscBg,
         deltaBg: p.oscBg,
         whaledomBg: p.oscBg,
+        instflowBg: p.oscBg,
         liqBidColor: p.bull,
         liqAskColor: p.bear,
         zoneSupColor: p.bull,
@@ -9933,7 +10632,8 @@
       if (isOiLongSurge || isVolLongWhale) {
         const instUsd = Math.max(Math.abs(barDelta[i]), hasOi ? Math.abs(dOiArr[i]) : 0, vols[i] * 0.45);
         const strength = Math.min(3, Math.max(1, (volRatio - 1.2) * 0.8 + (isOiLongSurge ? 0.9 : 0)));
-        hist[i] = { time: c.time, value: Math.round(instUsd), color: isOiLongSurge ? "#00f0ff" : "#06d6a0" };
+        const longCol = theme.instflowLong || "#00e5ff";
+        hist[i] = { time: c.time, value: Math.round(instUsd), color: isOiLongSurge ? longCol : hexToRgba(longCol, 0.78) };
         deals.push({
           time: c.time,
           barIdx: i,
@@ -9953,7 +10653,8 @@
       } else if (isOiShortSurge || isVolShortWhale) {
         const instUsd = Math.max(Math.abs(barDelta[i]), hasOi ? Math.abs(dOiArr[i]) : 0, vols[i] * 0.45);
         const strength = Math.min(3, Math.max(1, (volRatio - 1.2) * 0.8 + (isOiShortSurge ? 0.9 : 0)));
-        hist[i] = { time: c.time, value: -Math.round(instUsd), color: isOiShortSurge ? "#ff1744" : "#f43f5e" };
+        const shortCol = theme.instflowShort || "#ff2e55";
+        hist[i] = { time: c.time, value: -Math.round(instUsd), color: isOiShortSurge ? shortCol : hexToRgba(shortCol, 0.78) };
         deals.push({
           time: c.time,
           barIdx: i,
@@ -10045,8 +10746,8 @@
         ctx.fillText(txt, bx + 4, by + 7);
         ctx.restore();
       };
-      drawInstLine(data.supLevel, "#facc15", "Юрлица BUY");
-      drawInstLine(data.resLevel, "#f43f5e", "Юрлица SELL");
+      drawInstLine(data.supLevel, theme.instflowSup || "#facc15", "Юрлица BUY");
+      drawInstLine(data.resLevel, theme.instflowRes || "#f43f5e", "Юрлица SELL");
     }
 
     // 2. Institutional Cluster Arrows & Numeric Flow Labels (Cyan +$... / Red -$...)
@@ -10067,7 +10768,7 @@
       const isLong = d.side === "long";
       const anchorY = candleSeries.priceToCoordinate(isLong ? d.low : d.high);
       if (anchorY === null || anchorY < -14 || anchorY > plotH + 14) continue;
-      const col = isLong ? "#00e5ff" : "#ff2e55";
+      const col = isLong ? (theme.instflowLong || "#00e5ff") : (theme.instflowShort || "#ff2e55");
       const cy = isLong ? Math.min(plotH - 12, anchorY + 10) : Math.max(12, anchorY - 10);
 
       // Draw crisp directional whale triangle arrow (always shown!)
@@ -10630,7 +11331,10 @@
     },
     rinsignal: {
       dotKey: null,
+      alertKey: "rinsignal",
+      alertLabel: "Добавить уведомление на RinSignal Pro",
       fields: [
+        { type: "choice", key: "rinsigShowChart", label: "Точки входа на графике", opts: [{ v: 1, txt: "Вкл" }, { v: 0, txt: "Скрыть" }] },
         { type: "color", key: "rinsigBg", label: "Фон панели" },
         { type: "color", key: "rinsigLine", label: "Линия осциллятора" },
         { type: "width", key: "rinsigW", label: "Толщина линии", opts: [1, 2, 3, 4] },
@@ -10647,6 +11351,8 @@
     },
     rsi: {
       dotKey: "rsiColor",
+      alertKey: "rsi",
+      alertLabel: "Добавить уведомление на RSI",
       fields: [
         { type: "color", key: "oscBg", label: "Фон панели RSI" },
         { type: "color", key: "rsiColor", label: "Линия RSI (14)" },
@@ -10661,6 +11367,8 @@
     },
     cci: {
       dotKey: "cciColor",
+      alertKey: "cci",
+      alertLabel: "Добавить уведомление на CCI",
       fields: [
         { type: "color", key: "cciBg", label: "Фон панели CCI" },
         { type: "color", key: "cciColor", label: "Линия CCI (20)" },
@@ -10746,6 +11454,8 @@
     },
     adx: {
       dotKey: "adxColor",
+      alertKey: "adx",
+      alertLabel: "Уведомление на пересечение ADX (DI±)",
       fields: [
         { type: "color", key: "adxBg", label: "Фон панели ADX" },
         { type: "color", key: "adxColor", label: "Линия силы тренда ADX" },
@@ -10764,9 +11474,22 @@
         { type: "color", key: "deltaLineColor", label: "Тренд дельты (EMA)" },
       ],
     },
+    instflow: {
+      dotKey: "instflowLong",
+      fields: [
+        { type: "choice", key: "instflowShowChart", label: "Кластеры на графике", opts: [{ v: 1, txt: "Вкл" }, { v: 0, txt: "Скрыть" }] },
+        { type: "choice", key: "instflowShowLevels", label: "Уровни юрлиц (BUY / SELL)", opts: [{ v: 1, txt: "Вкл" }, { v: 0, txt: "Скрыть" }] },
+        { type: "color", key: "instflowBg", label: "Фон панели" },
+        { type: "color", key: "instflowLong", label: "Сделки ЛОНГ (+)" },
+        { type: "color", key: "instflowShort", label: "Сделки ШОРТ (-)" },
+        { type: "color", key: "instflowSup", label: "Уровень Юрлица BUY" },
+        { type: "color", key: "instflowRes", label: "Уровень Юрлица SELL" },
+      ],
+    },
     whaledom: {
       dotKey: "whaledomLong",
       fields: [
+        { type: "choice", key: "whaledomShowStrip", label: "Панель баланса ЛОНГ/ШОРТ", opts: [{ v: 1, txt: "Вкл" }, { v: 0, txt: "Скрыть" }] },
         { type: "color", key: "whaledomBg", label: "Фон панели Доминации" },
         { type: "color", key: "whaledomLong", label: "Доминация лонгистов" },
         { type: "color", key: "whaledomShort", label: "Доминация шортистов" },
@@ -10786,6 +11509,8 @@
     },
     rinai: {
       dotKey: "rinaiLong",
+      alertKey: "ai",
+      alertLabel: "Добавить уведомление на ИИ-сигналы",
       fields: [
         { type: "choice", key: "rinaiMinConf", label: "Строгость ИИ-фильтра", opts: [{ v: 56, txt: "Больше" }, { v: 62, txt: "Баланс" }, { v: 69, txt: "Строго" }] },
         { type: "choice", key: "rinaiShowPlan", label: "Уровни TP1 / TP2 / SL", opts: [{ v: 1, txt: "Вкл" }, { v: 0, txt: "Скрыть" }] },
@@ -10866,8 +11591,16 @@
 
       const head = document.createElement("div");
       head.className = "ind-cfg-head";
-      head.innerHTML = `<span class="ind-cfg-title">Элементы индикатора</span><button type="button" class="ind-cfg-reset" data-reset-ind-cfg="${indId}">↺ Сбросить</button>`;
+      head.innerHTML = `<span class="ind-cfg-title">Параметры и дизайн</span><button type="button" class="ind-cfg-reset" data-reset-ind-cfg="${indId}">↺ Сбросить</button>`;
       panel.appendChild(head);
+
+      // v98: Unified Alert shortcut button right inside the indicator's ⚙ parameters panel!
+      const alertBtn = document.createElement("button");
+      alertBtn.type = "button";
+      alertBtn.className = "ind-cfg-alert-btn";
+      alertBtn.dataset.cfgAlertKey = schema.alertKey || "futures";
+      alertBtn.innerHTML = `<svg class="ui-ico" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg><span>${schema.alertLabel || "Добавить уведомление"}</span>`;
+      panel.appendChild(alertBtn);
 
       for (const f of schema.fields) {
         const r = document.createElement("div");
@@ -10962,6 +11695,16 @@
         return;
       }
 
+      const alertCfgBtn = e.target.closest("button.ind-cfg-alert-btn[data-cfg-alert-key]");
+      if (alertCfgBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        const aKey = alertCfgBtn.dataset.cfgAlertKey;
+        openIndicatorsDrawer(false);
+        openAlertsDrawer(true, aKey);
+        return;
+      }
+
       const pill = e.target.closest("button.ind-cfg-pill[data-cfg-key]");
       if (pill) {
         e.preventDefault();
@@ -10985,7 +11728,7 @@
         for (const f of schema.fields) {
           const k = f.key;
           if (k === "oscBg") patch[k] = theme.btcBg || basePreset.oscBg;
-          else if (k === "rinsigBg" || k === "macdBg" || k === "stochBg" || k === "squeezeBg") {
+          else if (k === "rinsigBg" || k === "macdBg" || k === "stochBg" || k === "squeezeBg" || k === "adxBg" || k === "deltaBg" || k === "instflowBg" || k === "whaledomBg") {
             patch[k] = theme.oscBg || theme.btcBg || basePreset.oscBg;
           } else if (k in basePreset) {
             patch[k] = basePreset[k];
@@ -11387,6 +12130,10 @@
       const nextS = styles[(styles.indexOf(curS) + 1) % styles.length];
       applyDrawLineStyle(nextS);
       syncTvMobileBar();
+    } else if (e.target.closest("#mdb-settings")) {
+      e.stopPropagation();
+      updateDrawButtons();
+      openMobileMenuAboveTvBar($("draw-color-group"));
     } else if (e.target.closest("#mdb-clone")) {
       $("btn-draw-clone")?.click();
       syncTvMobileBar();
@@ -14333,7 +15080,225 @@
     notifyNativeTabMeta(state.lastFutPrice, null);
   };
 
+  // ------------------------------------------------------------------
+  // v98: Native-Feeling Swipe-to-Dismiss for ALL Drawers
+  // (Mobile bottom sheets: swipe DOWN from pill/header or top of body;
+  //  Desktop side drawers: swipe/drag RIGHT from header or touch swipe)
+  // ------------------------------------------------------------------
+  function initDrawerSwipeDismiss() {
+    const configs = [
+      { id: "alerts-drawer", backdropId: "alerts-backdrop", close: () => openAlertsDrawer(false) },
+      { id: "theme-drawer", backdropId: "theme-backdrop", close: () => openThemeDrawer(false) },
+      { id: "install-drawer", backdropId: "install-backdrop", close: () => openInstallDrawer(false) },
+      { id: "indicators-drawer", backdropId: "indicators-backdrop", close: () => openIndicatorsDrawer(false) },
+      { id: "coin-drawer", backdropId: "coin-backdrop", close: () => openCoinDrawer(false) },
+      { id: "news-drawer", backdropId: "news-backdrop", close: () => typeof openNewsDrawer === "function" && openNewsDrawer(false) },
+    ];
+
+    const isInteractiveControl = (el) => {
+      if (!el || !el.closest) return false;
+      return Boolean(el.closest('input, textarea, select, option, button, a, label.tv-switch, .ind-cfg-range-wrap'));
+    };
+
+    const isBottomSheetMode = (drawer) => {
+      try {
+        const cs = getComputedStyle(drawer);
+        return cs.bottom === "0px" && (cs.top === "auto" || window.innerWidth <= 768);
+      } catch (_) {
+        return window.innerWidth <= 768;
+      }
+    };
+
+    const findScrollParent = (el, stopAt) => {
+      let cur = el;
+      while (cur && cur !== stopAt && cur !== document.body) {
+        try {
+          const cs = getComputedStyle(cur);
+          if ((cs.overflowY === "auto" || cs.overflowY === "scroll") && cur.scrollHeight > cur.clientHeight + 2) {
+            return cur;
+          }
+        } catch (_) {}
+        cur = cur.parentElement;
+      }
+      return null;
+    };
+
+    configs.forEach(({ id, backdropId, close }) => {
+      const drawer = $(id);
+      if (!drawer || drawer.dataset.swipeInit === "1") return;
+      drawer.dataset.swipeInit = "1";
+      const backdrop = $(backdropId);
+
+      let tracking = false;
+      let dragging = false;
+      let bottomMode = false;
+      let fromHandle = false;
+      let scrollEl = null;
+      let startX = 0;
+      let startY = 0;
+      let lastDelta = 0;
+      let lastTime = 0;
+      let velocity = 0;
+
+      const clearInlineStyles = () => {
+        drawer.style.transition = "";
+        drawer.style.transform = "";
+        drawer.classList.remove("is-swiping");
+        if (backdrop) {
+          backdrop.style.transition = "";
+          backdrop.style.opacity = "";
+        }
+      };
+
+      const startTrack = (clientX, clientY, target, allowFromBody) => {
+        if (!drawer.classList.contains("is-open")) return false;
+        const onPill = Boolean(target && target.closest && target.closest(".drawer-sheet-pill"));
+        const onHead = Boolean(target && target.closest && target.closest(".theme-drawer-head"));
+        if (!onPill && isInteractiveControl(target)) return false;
+        if (!allowFromBody && !onPill && !onHead) return false;
+
+        bottomMode = isBottomSheetMode(drawer);
+        fromHandle = onPill || onHead;
+        scrollEl = fromHandle ? null : findScrollParent(target, drawer);
+        if (bottomMode && !fromHandle && scrollEl && scrollEl.scrollTop > 3) return false;
+
+        tracking = true;
+        dragging = false;
+        startX = clientX;
+        startY = clientY;
+        lastDelta = 0;
+        lastTime = performance.now();
+        velocity = 0;
+        return true;
+      };
+
+      const moveTrack = (clientX, clientY, ev) => {
+        if (!tracking) return;
+        const dx = clientX - startX;
+        const dy = clientY - startY;
+
+        if (!dragging) {
+          if (bottomMode) {
+            // Pull DOWN to dismiss bottom sheet
+            if (dy < -6) {
+              tracking = false;
+              return;
+            }
+            if (Math.abs(dx) > 12 && Math.abs(dx) > dy * 1.15 && !fromHandle) {
+              tracking = false;
+              return;
+            }
+            if (dy > 7 && (fromHandle || !scrollEl || scrollEl.scrollTop <= 2)) {
+              dragging = true;
+              drawer.classList.add("is-swiping");
+              drawer.style.transition = "none";
+              if (backdrop) backdrop.style.transition = "none";
+            } else {
+              return;
+            }
+          } else {
+            // Pull RIGHT to dismiss desktop side drawer
+            if (dx < -6) {
+              tracking = false;
+              return;
+            }
+            if (Math.abs(dy) > 12 && Math.abs(dy) > dx * 1.15) {
+              tracking = false;
+              return;
+            }
+            if (dx > 8) {
+              dragging = true;
+              drawer.classList.add("is-swiping");
+              drawer.style.transition = "none";
+              if (backdrop) backdrop.style.transition = "none";
+            } else {
+              return;
+            }
+          }
+        }
+
+        if (dragging) {
+          if (ev && ev.cancelable) ev.preventDefault();
+          const now = performance.now();
+          const delta = Math.max(0, bottomMode ? dy : dx);
+          const dt = Math.max(1, now - lastTime);
+          velocity = (delta - lastDelta) / dt;
+          lastDelta = delta;
+          lastTime = now;
+
+          const size = Math.max(180, bottomMode ? drawer.offsetHeight : drawer.offsetWidth);
+          const progress = Math.min(1, delta / size);
+          drawer.style.transform = bottomMode
+            ? `translate3d(0, ${Math.round(delta)}px, 0)`
+            : `translate3d(${Math.round(delta)}px, 0, 0)`;
+          if (backdrop) {
+            backdrop.style.opacity = String(Math.max(0, 1 - progress * 0.92).toFixed(3));
+          }
+        }
+      };
+
+      const endTrack = () => {
+        if (!tracking) return;
+        tracking = false;
+        if (!dragging) return;
+        dragging = false;
+
+        const size = Math.max(180, bottomMode ? drawer.offsetHeight : drawer.offsetWidth);
+        const shouldClose =
+          lastDelta >= Math.min(110, size * 0.24) ||
+          (velocity > 0.35 && lastDelta > 28);
+
+        drawer.style.transition = "transform 220ms cubic-bezier(0.22, 1, 0.36, 1)";
+        if (backdrop) backdrop.style.transition = "opacity 220ms ease";
+
+        if (shouldClose) {
+          drawer.style.transform = bottomMode ? "translate3d(0, 105%, 0)" : "translate3d(105%, 0, 0)";
+          if (backdrop) backdrop.style.opacity = "0";
+          setTimeout(() => {
+            close();
+            requestAnimationFrame(clearInlineStyles);
+          }, 200);
+        } else {
+          drawer.style.transform = "translate3d(0, 0, 0)";
+          if (backdrop) backdrop.style.opacity = "";
+          setTimeout(clearInlineStyles, 230);
+        }
+      };
+
+      // Touch events (works on smartphones, tablets & touch laptops anywhere on drawer)
+      drawer.addEventListener("touchstart", (e) => {
+        if (e.touches.length !== 1) return;
+        const t = e.touches[0];
+        startTrack(t.clientX, t.clientY, e.target, true);
+      }, { passive: true });
+
+      drawer.addEventListener("touchmove", (e) => {
+        if (!tracking || e.touches.length !== 1) return;
+        const t = e.touches[0];
+        moveTrack(t.clientX, t.clientY, e);
+      }, { passive: false });
+
+      drawer.addEventListener("touchend", endTrack, { passive: true });
+      drawer.addEventListener("touchcancel", endTrack, { passive: true });
+
+      // Mouse drag on pill / header (works on PC mouse & DevTools touch preview!)
+      drawer.addEventListener("mousedown", (e) => {
+        if (e.button !== 0) return;
+        if (!startTrack(e.clientX, e.clientY, e.target, false)) return;
+        const onMove = (me) => moveTrack(me.clientX, me.clientY, me);
+        const onUp = () => {
+          window.removeEventListener("mousemove", onMove);
+          window.removeEventListener("mouseup", onUp);
+          endTrack();
+        };
+        window.addEventListener("mousemove", onMove);
+        window.addEventListener("mouseup", onUp);
+      });
+    });
+  }
+
   // Boot — prioritize instant WS snapshot first (no duplicate /api/state storm on startup!)
+  initDrawerSwipeDismiss();
   applyTheme(theme, false);
   notifyNativeTabMeta(0, null);
   resizeChart();
